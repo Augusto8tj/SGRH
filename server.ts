@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import fs from 'fs';
+import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
@@ -111,12 +112,46 @@ app.post('/api/payroll/simulate', (req: Request, res: Response) => {
 });
 
 // =============================================================================
-// MIGRADOR DIRETO DE MICROSOFT ACCESS (.accdb / .mdb) — PROCESSAMENTO EM MEMÓRIA
+// MIGRADOR DIRETO DE MICROSOFT ACCESS (.accdb / .mdb) — UPLOAD EM PARTES ATÉ 200 MB
 // =============================================================================
 
-const ACCDB_MAX_BYTES = 50 * 1024 * 1024; // 50 MB
+const ACCDB_MAX_BYTES = 200 * 1024 * 1024; // 200 MB total
+const ACCDB_SINGLE_MAX_BYTES = 20 * 1024 * 1024; // 20 MB envio direto
+const ACCDB_CHUNK_MAX_BYTES = 6 * 1024 * 1024; // 6 MB por parte (seguro no Cloud Run)
+const ACCDB_MAX_CHUNKS = 100;
 const ACCDB_MAX_ROWS_PER_TABLE = 15000;
+const ACCDB_SESSION_TTL_MS = 5 * 60 * 1000; // 5 minutos
+const ACCDB_MAX_SESSIONS = 3;
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UUID_REGEX = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+
+interface AccdbUploadSession {
+  ownerHash: string;
+  totalChunks: number;
+  declaredBytes: number;
+  receivedBytes: number;
+  chunks: Map<number, Buffer>;
+  createdAt: number;
+}
+
+const accdbUploadSessions = new Map<string, AccdbUploadSession>();
+
+function limparSessoesExpiradasAccdb() {
+  const agora = Date.now();
+  for (const [id, sess] of accdbUploadSessions.entries()) {
+    if (agora - sess.createdAt > ACCDB_SESSION_TTL_MS) {
+      accdbUploadSessions.delete(id);
+    }
+  }
+}
+
+function extrairOwnerHashBearer(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (token.length < 20) return null;
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
 
 function sanitizarValorAccess(val: unknown): string | number | boolean | null {
   if (val === null || val === undefined) return null;
@@ -135,15 +170,82 @@ function sanitizarValorAccess(val: unknown): string | number | boolean | null {
   return String(val).trim();
 }
 
+function parseAccdbBufferToResponse(bodyBuf: Buffer, password?: string) {
+  const reader = new MDBReader(bodyBuf, password ? { password } : undefined);
+  const tableNames = reader
+    .getTableNames({ normalTables: true, systemTables: false, linkedTables: false })
+    .filter((name) => !name.startsWith('MSys') && !name.startsWith('~TMP'));
+
+  const tables = tableNames.map((name) => {
+    try {
+      const table = reader.getTable(name);
+      const columns = table.getColumnNames().filter((c) => !BLOCKED_KEYS.has(c));
+      const totalRowCount = table.rowCount;
+      const rawRows = table.getData({ rowLimit: ACCDB_MAX_ROWS_PER_TABLE });
+
+      const rows = rawRows.map((rawRow) => {
+        const clean: Record<string, string | number | boolean | null> = {};
+        for (const col of columns) {
+          clean[col] = sanitizarValorAccess(rawRow[col]);
+        }
+        return clean;
+      });
+
+      return {
+        name,
+        rowCount: totalRowCount,
+        truncated: totalRowCount > ACCDB_MAX_ROWS_PER_TABLE,
+        columns,
+        rows,
+      };
+    } catch (tableErr) {
+      return {
+        name,
+        rowCount: 0,
+        truncated: false,
+        columns: [] as string[],
+        rows: [] as Record<string, string | number | boolean | null>[],
+        readError:
+          tableErr instanceof Error
+            ? tableErr.message.slice(0, 180)
+            : 'Não foi possível ler esta tabela.',
+      };
+    }
+  });
+
+  return {
+    ok: true,
+    totalTables: tables.length,
+    tables,
+  };
+}
+
+function responderErroParseAccdb(res: Response, error: unknown) {
+  const msg = error instanceof Error ? error.message : String(error);
+  console.error('[API /api/import/accdb] falha ao ler arquivo Access:', msg);
+  const looksEncrypted =
+    msg.toLowerCase().includes('password') ||
+    msg.toLowerCase().includes('encrypt') ||
+    msg.toLowerCase().includes('crypt') ||
+    msg.toLowerCase().includes('cipher');
+
+  res.status(looksEncrypted ? 422 : 400).json({
+    error: looksEncrypted
+      ? 'O arquivo Access está criptografado ou a senha informada não confere. Informe a senha do banco ou salve uma cópia descriptografada no Access (Abrir Exclusivo → Arquivo → Informações → Descriptografar Banco de Dados).'
+      : 'Não foi possível ler o arquivo .accdb/.mdb. Verifique se é um banco de dados Microsoft Access válido e sem corrupção.',
+  });
+}
+
+// 1. Envio direto para arquivos menores (até 20 MB)
 app.post(
   '/api/import/accdb',
   express.raw({
     type: ['application/octet-stream', 'application/x-msaccess', 'application/vnd.ms-access'],
-    limit: '50mb',
+    limit: '20mb',
   }),
   (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ') || authHeader.slice(7).trim().length < 20) {
+    const ownerHash = extrairOwnerHashBearer(req);
+    if (!ownerHash) {
       res.status(401).json({ error: 'Autenticação necessária para ler arquivos Access (.accdb).' });
       return;
     }
@@ -156,9 +258,9 @@ app.post(
       return;
     }
 
-    if (bodyBuf.length > ACCDB_MAX_BYTES) {
+    if (bodyBuf.length > ACCDB_SINGLE_MAX_BYTES) {
       res.status(413).json({
-        error: 'O arquivo excede o limite de 50 MB suportado para leitura em memória.',
+        error: 'Arquivo acima de 20 MB deve ser enviado em partes pelo migrador automático.',
       });
       return;
     }
@@ -170,70 +272,171 @@ app.post(
         : undefined;
 
     try {
-      const reader = new MDBReader(bodyBuf, password ? { password } : undefined);
-      const tableNames = reader
-        .getTableNames({ normalTables: true, systemTables: false, linkedTables: false })
-        .filter((name) => !name.startsWith('MSys') && !name.startsWith('~TMP'));
-
-      const tables = tableNames.map((name) => {
-        try {
-          const table = reader.getTable(name);
-          const columns = table.getColumnNames().filter((c) => !BLOCKED_KEYS.has(c));
-          const totalRowCount = table.rowCount;
-          const rawRows = table.getData({ rowLimit: ACCDB_MAX_ROWS_PER_TABLE });
-
-          const rows = rawRows.map((rawRow) => {
-            const clean: Record<string, string | number | boolean | null> = {};
-            for (const col of columns) {
-              clean[col] = sanitizarValorAccess(rawRow[col]);
-            }
-            return clean;
-          });
-
-          return {
-            name,
-            rowCount: totalRowCount,
-            truncated: totalRowCount > ACCDB_MAX_ROWS_PER_TABLE,
-            columns,
-            rows,
-          };
-        } catch (tableErr) {
-          return {
-            name,
-            rowCount: 0,
-            truncated: false,
-            columns: [] as string[],
-            rows: [] as Record<string, string | number | boolean | null>[],
-            readError:
-              tableErr instanceof Error
-                ? tableErr.message.slice(0, 180)
-                : 'Não foi possível ler esta tabela.',
-          };
-        }
-      });
-
-      res.json({
-        ok: true,
-        totalTables: tables.length,
-        tables,
-      });
+      res.json(parseAccdbBufferToResponse(bodyBuf, password));
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      console.error('[API /api/import/accdb] falha ao ler arquivo Access:', msg);
-      const looksEncrypted =
-        msg.toLowerCase().includes('password') ||
-        msg.toLowerCase().includes('encrypt') ||
-        msg.toLowerCase().includes('crypt') ||
-        msg.toLowerCase().includes('cipher');
-
-      res.status(looksEncrypted ? 422 : 400).json({
-        error: looksEncrypted
-          ? 'O arquivo Access está criptografado ou a senha informada não confere. Informe a senha do banco ou salve uma cópia descriptografada no Access (Abrir Exclusivo → Arquivo → Informações → Descriptografar Banco de Dados).'
-          : 'Não foi possível ler o arquivo .accdb/.mdb. Verifique se é um banco de dados Microsoft Access válido e sem corrupção.',
-      });
+      responderErroParseAccdb(res, error);
     }
   }
 );
+
+// 2. Inicia sessão de envio em partes (suporta bancos Access de até 200 MB)
+app.post('/api/import/accdb/init', (req: Request, res: Response) => {
+  const ownerHash = extrairOwnerHashBearer(req);
+  if (!ownerHash) {
+    res.status(401).json({ error: 'Autenticação necessária para iniciar o envio do arquivo Access.' });
+    return;
+  }
+
+  limparSessoesExpiradasAccdb();
+  if (accdbUploadSessions.size >= ACCDB_MAX_SESSIONS) {
+    res.status(429).json({
+      error: 'Há outra leitura de banco Access em andamento. Aguarde alguns segundos e tente novamente.',
+    });
+    return;
+  }
+
+  const body = req.body as { totalChunks?: unknown; totalBytes?: unknown };
+  const totalChunks = Number(body.totalChunks);
+  const totalBytes = Number(body.totalBytes);
+
+  if (
+    !Number.isInteger(totalChunks) ||
+    totalChunks < 1 ||
+    totalChunks > ACCDB_MAX_CHUNKS ||
+    !Number.isFinite(totalBytes) ||
+    totalBytes < 1024 ||
+    totalBytes > ACCDB_MAX_BYTES
+  ) {
+    res.status(400).json({
+      error: 'Tamanho inválido para envio em partes (limite máximo: 200 MB).',
+    });
+    return;
+  }
+
+  const uploadId = crypto.randomUUID();
+  accdbUploadSessions.set(uploadId, {
+    ownerHash,
+    totalChunks,
+    declaredBytes: totalBytes,
+    receivedBytes: 0,
+    chunks: new Map(),
+    createdAt: Date.now(),
+  });
+
+  res.json({ ok: true, uploadId });
+});
+
+// 3. Recebe cada parte binária (4 MB por envio — contorna limite de 32 MB do proxy)
+app.post(
+  '/api/import/accdb/chunk/:uploadId/:chunkIndex',
+  express.raw({
+    type: ['application/octet-stream', 'application/x-msaccess', 'application/vnd.ms-access'],
+    limit: '6mb',
+  }),
+  (req: Request, res: Response) => {
+    const ownerHash = extrairOwnerHashBearer(req);
+    if (!ownerHash) {
+      res.status(401).json({ error: 'Autenticação necessária.' });
+      return;
+    }
+
+    const uploadId = String(req.params.uploadId || '');
+    const chunkIndex = Number(req.params.chunkIndex);
+    if (!UUID_REGEX.test(uploadId)) {
+      res.status(400).json({ error: 'Identificador de envio inválido.' });
+      return;
+    }
+
+    const session = accdbUploadSessions.get(uploadId);
+    if (!session || session.ownerHash !== ownerHash) {
+      res.status(404).json({ error: 'Sessão de envio expirada ou não encontrada. Tente enviar novamente.' });
+      return;
+    }
+
+    if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= session.totalChunks) {
+      res.status(400).json({ error: 'Índice de parte inválido.' });
+      return;
+    }
+
+    const chunkBuf = req.body;
+    if (!Buffer.isBuffer(chunkBuf) || chunkBuf.length === 0 || chunkBuf.length > ACCDB_CHUNK_MAX_BYTES) {
+      res.status(400).json({ error: 'Parte binária vazia ou acima de 6 MB.' });
+      return;
+    }
+
+    const prevLen = session.chunks.get(chunkIndex)?.length ?? 0;
+    const novoTotal = session.receivedBytes - prevLen + chunkBuf.length;
+    if (novoTotal > ACCDB_MAX_BYTES) {
+      accdbUploadSessions.delete(uploadId);
+      res.status(413).json({ error: 'O arquivo excede o limite de 200 MB.' });
+      return;
+    }
+
+    session.chunks.set(chunkIndex, chunkBuf);
+    session.receivedBytes = novoTotal;
+    res.json({
+      ok: true,
+      receivedChunks: session.chunks.size,
+      totalChunks: session.totalChunks,
+    });
+  }
+);
+
+// 4. Monta o buffer completo em memória, lê com MDBReader e libera imediatamente a RAM
+app.post('/api/import/accdb/finalize/:uploadId', (req: Request, res: Response) => {
+  const ownerHash = extrairOwnerHashBearer(req);
+  if (!ownerHash) {
+    res.status(401).json({ error: 'Autenticação necessária.' });
+    return;
+  }
+
+  const uploadId = String(req.params.uploadId || '');
+  if (!UUID_REGEX.test(uploadId)) {
+    res.status(400).json({ error: 'Identificador de envio inválido.' });
+    return;
+  }
+
+  const session = accdbUploadSessions.get(uploadId);
+  if (!session || session.ownerHash !== ownerHash) {
+    res.status(404).json({ error: 'Sessão de envio expirada ou não encontrada.' });
+    return;
+  }
+
+  if (session.chunks.size !== session.totalChunks) {
+    accdbUploadSessions.delete(uploadId);
+    res.status(400).json({
+      error: `Envio incompleto (${session.chunks.size} de ${session.totalChunks} partes recebidas). Tente novamente.`,
+    });
+    return;
+  }
+
+  const rawPasswordHeader = req.headers['x-access-password'];
+  const password =
+    typeof rawPasswordHeader === 'string' && rawPasswordHeader.trim().length > 0
+      ? rawPasswordHeader.trim().slice(0, 128)
+      : undefined;
+
+  try {
+    const orderedBuffers: Buffer[] = [];
+    for (let i = 0; i < session.totalChunks; i++) {
+      const part = session.chunks.get(i);
+      if (!part) {
+        res.status(400).json({ error: `Parte ${i + 1} ausente. Repita o envio.` });
+        return;
+      }
+      orderedBuffers.push(part);
+    }
+    const fullBuffer = Buffer.concat(orderedBuffers);
+    // Libera imediatamente os chunks da sessão antes de parsear
+    accdbUploadSessions.delete(uploadId);
+
+    const parsed = parseAccdbBufferToResponse(fullBuffer, password);
+    res.json(parsed);
+  } catch (error) {
+    accdbUploadSessions.delete(uploadId);
+    responderErroParseAccdb(res, error);
+  }
+});
 
 // Assistente de IA contextual para orientar operadores do RH em qualquer tela
 const ASSISTANT_SYSTEM_INSTRUCTION = `Você é o Assistente Técnico do SGRH — Sistema de Gerenciamento de Recursos Humanos da Prefeitura Municipal de Rio Claro/RJ (Divisão de Recursos Humanos / Secretaria Municipal de Administração, CNPJ 29.051.216/0001-68).
@@ -360,7 +563,7 @@ app.post('/api/assistant', async (req: Request, res: Response) => {
 app.use('/api', (err: { status?: number; type?: string; message?: string }, _req: Request, res: Response, next: express.NextFunction) => {
   if (err?.type === 'entity.too.large' || err?.status === 413) {
     res.status(413).json({
-      error: 'O arquivo enviado excede o limite de 50 MB permitido para leitura em memória.',
+      error: 'O arquivo ou parte enviada excede o limite permitido para leitura em memória (máximo 200 MB no total).',
     });
     return;
   }

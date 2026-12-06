@@ -93,6 +93,8 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
   );
   const [modoDuplicados, setModoDuplicados] = useState<ModoDuplicados>('atualizar');
   const [lendoAccdb, setLendoAccdb] = useState(false);
+  const [progressoLeituraAccdb, setProgressoLeituraAccdb] = useState('');
+  const [percentualLeituraAccdb, setPercentualLeituraAccdb] = useState(0);
   const [tabelasAccdb, setTabelasAccdb] = useState<AccdbRawTable[]>([]);
   const [mapaDestinos, setMapaDestinos] = useState<Record<string, DestinoAccdb>>({});
   const [tabelaExpandida, setTabelaExpandida] = useState<string | null>(null);
@@ -181,12 +183,19 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
     if (!file) return;
 
     setLendoAccdb(true);
+    setProgressoLeituraAccdb('Preparando arquivo Access para envio...');
+    setPercentualLeituraAccdb(0);
     setAccdbNomeArquivo(file.name);
     setResultadoMigracao(null);
     setTabelaExpandida(null);
 
     try {
-      const parsed = await enviarArquivoAccdbParaLeitura(file, accdbSenha);
+      const parsed = await enviarArquivoAccdbParaLeitura(file, accdbSenha, (mensagem, pct) => {
+        setProgressoLeituraAccdb(mensagem);
+        if (typeof pct === 'number') {
+          setPercentualLeituraAccdb(Math.max(0, Math.min(100, Math.round(pct))));
+        }
+      });
       setTabelasAccdb(parsed.tables);
 
       const autoMap: Record<string, DestinoAccdb> = {};
@@ -209,6 +218,9 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
       );
     } finally {
       setLendoAccdb(false);
+      setProgressoLeituraAccdb('');
+      setPercentualLeituraAccdb(0);
+      if (accdbInputRef.current) accdbInputRef.current.value = '';
     }
   }
 
@@ -400,28 +412,54 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
                     {accdbNomeArquivo || 'Selecione o arquivo Sistema do RH_be.accdb'}
                   </p>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Leitura 100% em memória (até 50 MB). Descarta automaticamente tabelas de senha,
-                    temporárias e duplicatas por chave natural (CPF, Código ou Processo).
+                    Leitura 100% em memória (até 200 MB, com envio automático em partes de 4 MB).
+                    Descarta automaticamente tabelas de senha, temporárias e duplicatas por chave
+                    natural (CPF, Código ou Processo).
                   </p>
                 </div>
               </div>
 
-              <label className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg cursor-pointer whitespace-nowrap shrink-0">
+              <label
+                className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0 ${
+                  lendoAccdb ? 'opacity-70 cursor-wait pointer-events-none' : 'cursor-pointer'
+                }`}
+              >
                 {lendoAccdb ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <Upload className="w-4 h-4" />
                 )}
-                <span>{lendoAccdb ? 'Lendo banco Access...' : 'Selecionar .accdb / .mdb'}</span>
+                <span>{lendoAccdb ? 'Processando Access...' : 'Selecionar .accdb / .mdb'}</span>
                 <input
                   ref={accdbInputRef}
                   type="file"
                   accept=".accdb,.mdb"
+                  disabled={lendoAccdb}
                   onChange={handleSelecionarAccdb}
                   className="hidden"
                 />
               </label>
             </div>
+
+            {lendoAccdb && (
+              <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-4 space-y-2">
+                <div className="flex items-center justify-between gap-3 text-xs font-medium text-blue-950">
+                  <span className="inline-flex items-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-900 shrink-0" />
+                    {progressoLeituraAccdb || 'Lendo banco Access...'}
+                  </span>
+                  <span className="font-mono tabular-nums text-blue-900 font-semibold">
+                    {percentualLeituraAccdb}%
+                  </span>
+                </div>
+                <div className="w-full h-2 bg-blue-100 rounded-sm overflow-hidden">
+                  <div
+                    className="h-full bg-blue-900 transition-all duration-200"
+                    style={{ width: `${Math.max(4, percentualLeituraAccdb)}%` }}
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="flex items-start gap-2.5 text-xs text-slate-500">
               <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />

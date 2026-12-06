@@ -291,40 +291,118 @@ function limparCamposVazios(obj: Record<string, unknown>): Record<string, unknow
 }
 
 // =============================================================================
-// 2. ENVIO DO ARQUIVO .ACCDB AO SERVIDOR (EM MEMÓRIA)
+// 2. ENVIO DO ARQUIVO .ACCDB AO SERVIDOR (AUTOMÁTICO EM PARTES DE 4 MB ATÉ 200 MB)
 // =============================================================================
+
+const ACCDB_CLIENT_MAX_BYTES = 200 * 1024 * 1024; // 200 MB
+const ACCDB_SINGLE_SHOT_THRESHOLD = 12 * 1024 * 1024; // 12 MB
+const ACCDB_CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB por parte (seguro sob proxy 32 MB)
 
 export async function enviarArquivoAccdbParaLeitura(
   file: File,
-  password?: string
+  password?: string,
+  onProgress?: (mensagem: string, percentual?: number) => void
 ): Promise<AccdbParseResponse> {
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Faça login para utilizar o Migrador Direto de Access (.accdb).');
   }
 
-  const token = await user.getIdToken();
-  const buffer = await file.arrayBuffer();
+  if (file.size < 1024) {
+    throw new Error('O arquivo selecionado está vazio ou não é um banco Access válido.');
+  }
+  if (file.size > ACCDB_CLIENT_MAX_BYTES) {
+    const mb = (file.size / (1024 * 1024)).toFixed(1);
+    throw new Error(
+      `O arquivo tem ${mb} MB (limite: 200 MB). No Access, use "Ferramentas de Banco de Dados → Compactar e Reparar Banco de Dados" para reduzir o tamanho.`
+    );
+  }
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/octet-stream',
+  const token = await user.getIdToken();
+  const baseHeaders: Record<string, string> = {
     Authorization: `Bearer ${token}`,
   };
   if (password && password.trim().length > 0) {
-    headers['X-Access-Password'] = password.trim();
+    baseHeaders['X-Access-Password'] = password.trim();
   }
 
-  const response = await fetch('/api/import/accdb', {
+  // Envio direto em 1 requisição para bancos menores (<= 12 MB)
+  if (file.size <= ACCDB_SINGLE_SHOT_THRESHOLD) {
+    onProgress?.('Enviando banco Access e lendo tabelas...', 40);
+    const buffer = await file.arrayBuffer();
+    const response = await fetch('/api/import/accdb', {
+      method: 'POST',
+      headers: {
+        ...baseHeaders,
+        'Content-Type': 'application/octet-stream',
+      },
+      body: buffer,
+    });
+    const data = (await response.json()) as AccdbParseResponse & { error?: string };
+    if (!response.ok) {
+      throw new Error(data.error || 'Erro ao ler o banco de dados Access (.accdb).');
+    }
+    onProgress?.('Tabelas carregadas!', 100);
+    return data;
+  }
+
+  // Envio fracionado em partes de 4 MB para bancos grandes (ex.: 78 MB)
+  const totalChunks = Math.ceil(file.size / ACCDB_CHUNK_SIZE);
+  const tamanhoMb = (file.size / (1024 * 1024)).toFixed(1);
+  onProgress?.(`Iniciando envio de ${tamanhoMb} MB em ${totalChunks} partes...`, 2);
+
+  const initRes = await fetch('/api/import/accdb/init', {
     method: 'POST',
-    headers,
-    body: buffer,
+    headers: {
+      ...baseHeaders,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      totalChunks,
+      totalBytes: file.size,
+    }),
   });
-
-  const data = (await response.json()) as AccdbParseResponse & { error?: string };
-  if (!response.ok) {
-    throw new Error(data.error || 'Erro ao ler o banco de dados Access (.accdb).');
+  const initData = (await initRes.json()) as { uploadId?: string; error?: string };
+  if (!initRes.ok || !initData.uploadId) {
+    throw new Error(initData.error || 'Não foi possível iniciar o envio do arquivo Access.');
   }
-  return data;
+
+  const uploadId = initData.uploadId;
+  for (let i = 0; i < totalChunks; i++) {
+    const start = i * ACCDB_CHUNK_SIZE;
+    const end = Math.min(file.size, start + ACCDB_CHUNK_SIZE);
+    const chunkBlob = file.slice(start, end);
+    const pct = Math.round(((i + 1) / totalChunks) * 85);
+    onProgress?.(`Enviando parte ${i + 1} de ${totalChunks} (${tamanhoMb} MB)...`, pct);
+
+    const chunkRes = await fetch(`/api/import/accdb/chunk/${uploadId}/${i}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/octet-stream',
+      },
+      body: await chunkBlob.arrayBuffer(),
+    });
+    const chunkData = (await chunkRes.json()) as { error?: string };
+    if (!chunkRes.ok) {
+      throw new Error(
+        chunkData.error || `Falha ao enviar a parte ${i + 1} de ${totalChunks} do arquivo.`
+      );
+    }
+  }
+
+  onProgress?.('Montando banco em memória e extraindo tabelas do Access 2010...', 92);
+  const finRes = await fetch(`/api/import/accdb/finalize/${uploadId}`, {
+    method: 'POST',
+    headers: baseHeaders,
+  });
+  const finData = (await finRes.json()) as AccdbParseResponse & { error?: string };
+  if (!finRes.ok) {
+    throw new Error(finData.error || 'Erro ao extrair as tabelas do banco de dados Access.');
+  }
+
+  onProgress?.('Leitura concluída!', 100);
+  return finData;
 }
 
 // =============================================================================
