@@ -1,0 +1,509 @@
+import type { FieldValue, Timestamp } from 'firebase/firestore';
+
+export type FirestoreDate = Timestamp | FieldValue;
+
+/**
+ * Constantes de validação sincronizadas 1:1 com firebase-blueprint.json e firestore.rules
+ */
+export const SCHEMA_LIMITS = {
+  ID_REGEX: /^[a-zA-Z0-9_-]+$/,
+  CPF_DIGITS_REGEX: /^\d{11}$/,
+  ISO_DATE_REGEX: /^\d{4}-\d{2}-\d{2}$/,
+  COMPETENCIA_REGEX: /^\d{4}-\d{2}$/,
+  ID_MAX: 128,
+  NOME_MAX: 180,
+  EMAIL_MAX: 180,
+  TELEFONE_MAX: 40,
+  ENDERECO_MAX: 300,
+  SECRETARIA_MAX: 160,
+  SEI_NUP_MAX: 60,
+  OBSERVACAO_MAX: 2000,
+  TEXTO_HTML_MAX: 40000,
+  RESUMO_AUDIT_MAX: 500,
+} as const;
+
+export type PerfilUsuario =
+  | 'admin_rh'
+  | 'operador_concursos'
+  | 'operador_estagios'
+  | 'operador_comunitario'
+  | 'consulta_secretaria';
+
+export interface UsuarioPerfil {
+  id?: string;
+  uid: string;
+  nome: string;
+  email: string;
+  perfil: PerfilUsuario;
+  secretaria?: string;
+  ativo: boolean;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type RegimeCargo = 'estatutario' | 'temporario' | 'comissionado' | 'celetista';
+
+export interface CargoVaga {
+  id?: string;
+  codigo: string;
+  nome: string;
+  totalVagas: number;
+  vagasOcupadas: number;
+  nivelEscolaridade?: string;
+  regime: RegimeCargo;
+  cargaHorariaSemanal?: number;
+  salarioBase?: number;
+  exigeConselho?: boolean;
+  ativo: boolean;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type StatusSolicitacao =
+  | 'aberta'
+  | 'em_analise'
+  | 'aprovada'
+  | 'parcialmente_atendida'
+  | 'atendida'
+  | 'arquivada';
+
+export interface SolicitacaoPleito {
+  id?: string;
+  protocolo: string;
+  seiNup?: string;
+  secretaria: string;
+  solicitante?: string;
+  justificativa?: string;
+  dataSolicitacao: string;
+  status: StatusSolicitacao;
+  totalSolicitado: number;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type TipoProvimento = 'efetivo' | 'temporario' | 'processo_seletivo';
+
+export interface ItemSolicitacao {
+  id?: string;
+  solicitacaoId: string;
+  cargoId: string;
+  cargoNome: string;
+  quantidadeSolicitada: number;
+  quantidadeAtendida: number;
+  tipoProvimento: TipoProvimento;
+  observacao?: string;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type StatusCandidato =
+  | 'habilitado'
+  | 'convocado'
+  | 'compareceu'
+  | 'nao_compareceu'
+  | 'desistente'
+  | 'documentacao_pendente'
+  | 'apto_posse'
+  | 'empossado'
+  | 'reclassificado'
+  | 'eliminado';
+
+export type TipoConvocacao = 'efetiva' | 'temporaria' | 'nao_convocado';
+
+export interface Candidato {
+  id?: string;
+  editalCodigo: string;
+  inscricao?: string;
+  nome: string;
+  cpf: string;
+  cpfMascarado: string;
+  rg?: string;
+  dataNascimento?: string;
+  sexo?: string;
+  email?: string;
+  telefone?: string;
+  endereco?: string;
+  cargoId?: string;
+  cargoNome: string;
+  posicaoAmpla?: number;
+  posicaoCotaRacial?: number;
+  posicaoPcd?: number;
+  notaFinal?: number;
+  status: StatusCandidato;
+  convocado: boolean;
+  compareceu: boolean;
+  naoCompareceu: boolean;
+  documentacaoOk: boolean;
+  exameMedicoOk?: boolean;
+  tipoConvocacao: TipoConvocacao;
+  processoSolicitacao?: string;
+  seiNup?: string;
+  secretariaDestino?: string;
+  numeracaoConvocacao?: string;
+  eventoComparecimento?: string;
+  observacoes?: string;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type ModuloRH = 'concursos' | 'estagios' | 'apenados' | 'geral';
+export type StatusDocumentoRH = 'rascunho' | 'emitido' | 'enviado_sei' | 'arquivado';
+
+export interface DocumentoRH {
+  id?: string;
+  modulo: ModuloRH;
+  tipoDocumento: string;
+  numero?: string;
+  ano: number;
+  seiNup?: string;
+  secretaria?: string;
+  assunto: string;
+  textoHtml?: string;
+  candidatoId?: string;
+  candidatoNome?: string;
+  solicitacaoId?: string;
+  processoSolicitacao?: string;
+  editalCodigo?: string;
+  eventoComparecimento?: string;
+  dataEmissao: string;
+  status: StatusDocumentoRH;
+  externalDocId?: string;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export interface TutorEstagio {
+  id?: string;
+  nome: string;
+  matricula?: string;
+  cargo?: string;
+  formacao?: string;
+  registroConselho?: string;
+  secretaria: string;
+  email?: string;
+  telefone?: string;
+  ativo: boolean;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type NivelEstagio = 'medio' | 'tecnico' | 'superior' | 'pos_graduacao';
+export type RegimeRemuneracaoEstagio = 'remunerado' | 'nao_remunerado';
+export type StatusEstagiario = 'ativo' | 'desligado' | 'suspenso';
+
+export interface Estagiario {
+  id?: string;
+  nome: string;
+  cpf: string;
+  cpfMascarado: string;
+  rg?: string;
+  dataNascimento?: string;
+  pcd: boolean;
+  email?: string;
+  telefone?: string;
+  endereco?: string;
+  curso?: string;
+  instituicaoEnsino?: string;
+  nivel: NivelEstagio;
+  secretaria: string;
+  setor?: string;
+  tutorId?: string;
+  tutorNome?: string;
+  tipoRemuneracao: RegimeRemuneracaoEstagio;
+  status: StatusEstagiario;
+  mesesAcumuladosCnpj: number;
+  ultimaFolhaPonto?: string;
+  seiNup?: string;
+  observacoes?: string;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type TipoContratoEstagio = 'inicial' | 'aditivo' | 'renovacao';
+
+export interface ContratoEstagio {
+  id?: string;
+  estagiarioId: string;
+  numeroContrato: string;
+  tipoContrato: TipoContratoEstagio;
+  dataInicio: string;
+  dataFinal: string;
+  prazoMeses: number;
+  cargaHorariaDiaria?: number;
+  valorBolsa: number;
+  valorTransporte: number;
+  valorTaxaCiee: number;
+  regime: RegimeRemuneracaoEstagio;
+  ativo: boolean;
+  seiNup?: string;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type StatusOportunidade = 'aberta' | 'preenchida' | 'cancelada';
+
+export interface OportunidadeEstagio {
+  id?: string;
+  codigoCiee?: string;
+  titulo: string;
+  secretaria: string;
+  cursoRequerido?: string;
+  vagas: number;
+  cargaHorariaDiaria?: number;
+  valorBolsa?: number;
+  valorTransporte?: number;
+  status: StatusOportunidade;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type StatusFolhaEstagio = 'aberta' | 'em_conferencia' | 'finalizada';
+export type FormulaFolhaEstagio =
+  | 'reformulada_recesso'
+  | 'proporcional_total'
+  | 'bolsa_proporcional_transporte_integral';
+
+export interface FolhaEstagio {
+  id?: string;
+  competencia: string;
+  ano: number;
+  mes: number;
+  status: StatusFolhaEstagio;
+  formulaRegra: FormulaFolhaEstagio;
+  valorBolsaPadrao: number;
+  valorTransportePadrao: number;
+  valorTaxaCieePadrao: number;
+  totalEstagiarios: number;
+  totalLiquido: number;
+  totalTaxaCiee: number;
+  seiNup?: string;
+  observacoes?: string;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export interface LancamentoFolhaEstagio {
+  id?: string;
+  folhaId: string;
+  estagiarioId: string;
+  estagiarioNome: string;
+  estagiarioCpfMascarado: string;
+  contratoId?: string;
+  numeroContrato?: string;
+  secretaria: string;
+  diasTrabalhados: number;
+  faltas: number;
+  diasRecessoRemunerado: number;
+  valorBolsaBase: number;
+  valorTransporteBase: number;
+  valorBolsaCalculado?: number;
+  valorTransporteCalculado?: number;
+  valorRecessoCalculado?: number;
+  valorLiquido: number;
+  taxaCiee: number;
+  foraDaFolha: boolean;
+  conferido: boolean;
+  justificativa?: string;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type StatusApenado = 'ativo' | 'concluido' | 'devolvido_tj' | 'suspenso';
+
+export interface Apenado {
+  id?: string;
+  nome: string;
+  cpf: string;
+  cpfMascarado: string;
+  rg?: string;
+  processoJudicial: string;
+  varaComarca?: string;
+  seiNup?: string;
+  secretariaLotacao?: string;
+  localLotacao?: string;
+  responsavelLocal?: string;
+  dataInicio: string;
+  tempoPenaDias: number;
+  dataFinalPrevista: string;
+  cargaHorariaTotalPena: number;
+  horasCumpridasTotal: number;
+  status: StatusApenado;
+  telefone?: string;
+  endereco?: string;
+  observacoes?: string;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export interface FrequenciaApenado {
+  id?: string;
+  apenadoId: string;
+  competencia: string;
+  ano: number;
+  mes: number;
+  horasTrabalhadas: number;
+  faltas: number;
+  conferido: boolean;
+  observacoes?: string;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type TipoDocumentoApenado =
+  | 'despacho'
+  | 'telegrama'
+  | 'memorando'
+  | 'oficio'
+  | 'oficio_frequencia'
+  | 'termo_compromisso'
+  | 'capa_envelope'
+  | 'folha_frequencia';
+
+export interface DocumentoApenado {
+  id?: string;
+  apenadoId: string;
+  tipoDocumento: TipoDocumentoApenado;
+  numero?: string;
+  ano: number;
+  seiNup?: string;
+  destinatario?: string;
+  assunto: string;
+  textoHtml?: string;
+  dataEmissao: string;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type StatusEstagioProbatorio =
+  | 'pendente_integracao'
+  | 'em_andamento'
+  | 'homologado'
+  | 'nao_aplicavel';
+
+export interface ServidorAdmissao {
+  id?: string;
+  candidatoId?: string;
+  nome: string;
+  cpf: string;
+  cpfMascarado: string;
+  matricula?: string;
+  cargoId?: string;
+  cargoNome: string;
+  secretaria: string;
+  editalCodigo?: string;
+  regimeJuridico: 'estatutario' | 'temporario' | 'comissionado';
+  dataNomeacao?: string;
+  dataPosse: string;
+  dataExercicio: string;
+  estagioProbatorioFimPrevisto?: string;
+  estagioProbatorioStatus: StatusEstagioProbatorio;
+  sgepExternalId?: string;
+  seiNup?: string;
+  createdBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type FormatoModeloDocumento = 'pdf_oficial' | 'html_sei' | 'whatsapp';
+
+export interface ModeloDocumento {
+  id?: string;
+  codigo: string;
+  titulo: string;
+  modulo: ModuloRH;
+  formato: FormatoModeloDocumento;
+  versao: number;
+  corpoTemplate: string;
+  cabecalhoBrasao: boolean;
+  ativo: boolean;
+  externalGeneratorSlug?: string;
+  updatedBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type TipoFeriado =
+  | 'nacional'
+  | 'estadual_rj'
+  | 'municipal_rc'
+  | 'ponto_facultativo'
+  | 'movel';
+
+export interface FeriadoMunicipal {
+  id?: string;
+  data: string;
+  ano: number;
+  nome: string;
+  tipo: TipoFeriado;
+  ativo: boolean;
+  observacao?: string;
+  updatedBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type ChaveConfiguracaoRH =
+  | 'parametros_estagio'
+  | 'institucional_prefeitura'
+  | 'comissao_heteroidentificacao'
+  | 'assinantes_oficiais'
+  | 'lembretes_mural';
+
+export interface ConfiguracaoRH {
+  id?: string;
+  chave: ChaveConfiguracaoRH;
+  titulo: string;
+  valorBolsa?: number;
+  valorTransporte?: number;
+  valorTaxaCiee?: number;
+  prazoPadraoMeses?: number;
+  tetoMesesCnpj?: number;
+  orgaoNome?: string;
+  cnpj?: string;
+  enderecoInstitucional?: string;
+  textoConteudo?: string;
+  assinanteDiretorNome?: string;
+  assinanteDiretorCargo?: string;
+  assinanteDiretorMatricula?: string;
+  assinanteSecretarioNome?: string;
+  assinanteSecretarioCargo?: string;
+  updatedBy: string;
+  createdAt: FirestoreDate;
+  updatedAt: FirestoreDate;
+}
+
+export type AcaoAuditLog =
+  | 'criar'
+  | 'atualizar'
+  | 'excluir'
+  | 'exportar_pdf'
+  | 'exportar_zip'
+  | 'revelar_cpf'
+  | 'importar_planilha'
+  | 'finalizar_folha'
+  | 'integrar_sgep';
+
+export interface AuditLog {
+  id?: string;
+  usuarioUid: string;
+  usuarioEmail: string;
+  acao: AcaoAuditLog;
+  entidade: string;
+  entidadeId?: string;
+  resumo: string;
+  createdAt: FirestoreDate;
+}

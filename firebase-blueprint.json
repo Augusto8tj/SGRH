@@ -1,0 +1,1563 @@
+{
+  "entities": {
+    "UsuarioPerfil": {
+      "title": "UsuarioPerfil",
+      "description": "Perfil RBAC de acesso ao Sistema de Gerenciamento do RH da Prefeitura de Rio Claro/RJ.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID do Firebase Auth do usuário."
+        },
+        "nome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160,
+          "description": "Nome completo do servidor usuário."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 180,
+          "description": "E-mail institucional autenticado."
+        },
+        "perfil": {
+          "type": "string",
+          "enum": [
+            "admin_rh",
+            "operador_concursos",
+            "operador_estagios",
+            "operador_comunitario",
+            "consulta_secretaria"
+          ],
+          "description": "Papel RBAC atribuído pelo administrador de RH."
+        },
+        "secretaria": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Secretaria vinculada (obrigatória para consulta_secretaria)."
+        },
+        "ativo": {
+          "type": "boolean",
+          "description": "Indica se o acesso do usuário está ativo."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de servidor da criação."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de servidor da última atualização."
+        }
+      },
+      "required": ["uid", "nome", "email", "perfil", "ativo", "createdAt", "updatedAt"]
+    },
+    "CargoVaga": {
+      "title": "CargoVaga",
+      "description": "Quadro oficial de cargos, vagas totais e ocupadas do município (substitui TabelaCargosVagas).",
+      "type": "object",
+      "properties": {
+        "codigo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Código interno ou lei do cargo."
+        },
+        "nome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180,
+          "description": "Denominação oficial do cargo."
+        },
+        "totalVagas": {
+          "type": "integer",
+          "description": "Total de vagas criadas em lei."
+        },
+        "vagasOcupadas": {
+          "type": "integer",
+          "description": "Quantidade atual de vagas ocupadas."
+        },
+        "nivelEscolaridade": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Escolaridade exigida (Fundamental, Médio, Técnico, Superior)."
+        },
+        "regime": {
+          "type": "string",
+          "enum": ["estatutario", "temporario", "comissionado", "celetista"],
+          "description": "Regime jurídico do cargo."
+        },
+        "cargaHorariaSemanal": {
+          "type": "integer",
+          "description": "Carga horária semanal em horas."
+        },
+        "salarioBase": {
+          "type": "number",
+          "description": "Vencimento base em reais."
+        },
+        "exigeConselho": {
+          "type": "boolean",
+          "description": "Indica exigência de registro em conselho de classe."
+        },
+        "ativo": {
+          "type": "boolean",
+          "description": "Indica se o cargo está ativo no quadro."
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["codigo", "nome", "totalVagas", "vagasOcupadas", "regime", "ativo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SolicitacaoPleito": {
+      "title": "SolicitacaoPleito",
+      "description": "Solicitação formal de pessoal enviada por uma Secretaria (substitui Solicitacoes).",
+      "type": "object",
+      "properties": {
+        "protocolo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Número do protocolo administrativo."
+        },
+        "seiNup": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Número Único de Protocolo no SEI."
+        },
+        "secretaria": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160,
+          "description": "Secretaria requisitante."
+        },
+        "solicitante": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Nome do secretário ou requisitante."
+        },
+        "justificativa": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Justificativa da necessidade de provimento."
+        },
+        "dataSolicitacao": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10,
+          "description": "Data do pleito (YYYY-MM-DD)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["aberta", "em_analise", "aprovada", "parcialmente_atendida", "atendida", "arquivada"],
+          "description": "Situação do pleito."
+        },
+        "totalSolicitado": {
+          "type": "integer",
+          "description": "Soma das quantidades solicitadas nos itens."
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["protocolo", "secretaria", "dataSolicitacao", "status", "totalSolicitado", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ItemSolicitacao": {
+      "title": "ItemSolicitacao",
+      "description": "Item de cargo e quantidade vinculado a uma Solicitação de Secretaria (substitui DetalhesSolicitacao).",
+      "type": "object",
+      "properties": {
+        "solicitacaoId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cargoId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cargoNome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180
+        },
+        "quantidadeSolicitada": {
+          "type": "integer"
+        },
+        "quantidadeAtendida": {
+          "type": "integer"
+        },
+        "tipoProvimento": {
+          "type": "string",
+          "enum": ["efetivo", "temporario", "processo_seletivo"]
+        },
+        "observacao": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["solicitacaoId", "cargoId", "cargoNome", "quantidadeSolicitada", "quantidadeAtendida", "tipoProvimento", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Candidato": {
+      "title": "Candidato",
+      "description": "Candidato de Concurso Público ou Processo Seletivo (unifica BaseConcurso e BaseConcursoTotal).",
+      "type": "object",
+      "properties": {
+        "editalCodigo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "inscricao": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "nome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180
+        },
+        "cpf": {
+          "type": "string",
+          "pattern": "^\\d{11}$",
+          "maxLength": 11
+        },
+        "cpfMascarado": {
+          "type": "string",
+          "maxLength": 18
+        },
+        "rg": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "dataNascimento": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "sexo": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "telefone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "endereco": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "cargoId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "cargoNome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180
+        },
+        "posicaoAmpla": {
+          "type": "integer"
+        },
+        "posicaoCotaRacial": {
+          "type": "integer"
+        },
+        "posicaoPcd": {
+          "type": "integer"
+        },
+        "notaFinal": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "habilitado",
+            "convocado",
+            "compareceu",
+            "nao_compareceu",
+            "desistente",
+            "documentacao_pendente",
+            "apto_posse",
+            "empossado",
+            "reclassificado",
+            "eliminado"
+          ]
+        },
+        "convocado": {
+          "type": "boolean"
+        },
+        "compareceu": {
+          "type": "boolean"
+        },
+        "naoCompareceu": {
+          "type": "boolean"
+        },
+        "documentacaoOk": {
+          "type": "boolean"
+        },
+        "exameMedicoOk": {
+          "type": "boolean"
+        },
+        "tipoConvocacao": {
+          "type": "string",
+          "enum": ["efetiva", "temporaria", "nao_convocado"]
+        },
+        "processoSolicitacao": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "seiNup": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "secretariaDestino": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "numeracaoConvocacao": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "eventoComparecimento": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "observacoes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["editalCodigo", "nome", "cpf", "cpfMascarado", "cargoNome", "status", "convocado", "compareceu", "naoCompareceu", "documentacaoOk", "tipoConvocacao", "createdBy", "createdAt", "updatedAt"]
+    },
+    "DocumentoRH": {
+      "title": "DocumentoRH",
+      "description": "Central de documentos oficiais de Concursos, Estágios e RH com preparo para SEI e Gerador de Documentos.",
+      "type": "object",
+      "properties": {
+        "modulo": {
+          "type": "string",
+          "enum": ["concursos", "estagios", "apenados", "geral"]
+        },
+        "tipoDocumento": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "numero": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "ano": {
+          "type": "integer"
+        },
+        "seiNup": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "secretaria": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "assunto": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 240
+        },
+        "textoHtml": {
+          "type": "string",
+          "maxLength": 40000
+        },
+        "candidatoId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "candidatoNome": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "solicitacaoId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "processoSolicitacao": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "editalCodigo": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "eventoComparecimento": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "dataEmissao": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "status": {
+          "type": "string",
+          "enum": ["rascunho", "emitido", "enviado_sei", "arquivado"]
+        },
+        "externalDocId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "ID de integração com o Gerador Oficial de Documentos da Prefeitura."
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["modulo", "tipoDocumento", "ano", "assunto", "dataEmissao", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "TutorEstagio": {
+      "title": "TutorEstagio",
+      "description": "Supervisor/Tutor de estágio vinculado ao município (substitui Tutor).",
+      "type": "object",
+      "properties": {
+        "nome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "matricula": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "cargo": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "formacao": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "registroConselho": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "secretaria": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "telefone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "ativo": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["nome", "secretaria", "ativo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Estagiario": {
+      "title": "Estagiario",
+      "description": "Cadastro principal de estagiários (CIEE e estágio obrigatório), com controle legal de 24 meses no CNPJ.",
+      "type": "object",
+      "properties": {
+        "nome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180
+        },
+        "cpf": {
+          "type": "string",
+          "pattern": "^\\d{11}$",
+          "maxLength": 11
+        },
+        "cpfMascarado": {
+          "type": "string",
+          "maxLength": 18
+        },
+        "rg": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "dataNascimento": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "pcd": {
+          "type": "boolean",
+          "description": "Exceção legal ao teto de 24 meses (Art. 11 da Lei 11.788/2008)."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "telefone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "endereco": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "curso": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "instituicaoEnsino": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "nivel": {
+          "type": "string",
+          "enum": ["medio", "tecnico", "superior", "pos_graduacao"]
+        },
+        "secretaria": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "setor": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "tutorId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tutorNome": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "tipoRemuneracao": {
+          "type": "string",
+          "enum": ["remunerado", "nao_remunerado"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ativo", "desligado", "suspenso"]
+        },
+        "mesesAcumuladosCnpj": {
+          "type": "number",
+          "description": "Soma dos prazos em meses de todos os contratos do estagiário no CNPJ do município."
+        },
+        "ultimaFolhaPonto": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "seiNup": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "observacoes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["nome", "cpf", "cpfMascarado", "pcd", "nivel", "secretaria", "tipoRemuneracao", "status", "mesesAcumuladosCnpj", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ContratoEstagio": {
+      "title": "ContratoEstagio",
+      "description": "Termo de Compromisso de Estágio (TCE) ou aditivo vinculado a um estagiário.",
+      "type": "object",
+      "properties": {
+        "estagiarioId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "numeroContrato": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "tipoContrato": {
+          "type": "string",
+          "enum": ["inicial", "aditivo", "renovacao"]
+        },
+        "dataInicio": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "dataFinal": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "prazoMeses": {
+          "type": "number"
+        },
+        "cargaHorariaDiaria": {
+          "type": "integer"
+        },
+        "valorBolsa": {
+          "type": "number"
+        },
+        "valorTransporte": {
+          "type": "number"
+        },
+        "valorTaxaCiee": {
+          "type": "number"
+        },
+        "regime": {
+          "type": "string",
+          "enum": ["remunerado", "nao_remunerado"]
+        },
+        "ativo": {
+          "type": "boolean"
+        },
+        "seiNup": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["estagiarioId", "numeroContrato", "tipoContrato", "dataInicio", "dataFinal", "prazoMeses", "valorBolsa", "valorTransporte", "valorTaxaCiee", "regime", "ativo", "createdBy", "createdAt", "updatedAt"]
+    },
+    "OportunidadeEstagio": {
+      "title": "OportunidadeEstagio",
+      "description": "Vaga/Oportunidade aberta junto ao CIEE (substitui DadosOportunidade).",
+      "type": "object",
+      "properties": {
+        "codigoCiee": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "titulo": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "secretaria": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "cursoRequerido": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "vagas": {
+          "type": "integer"
+        },
+        "cargaHorariaDiaria": {
+          "type": "integer"
+        },
+        "valorBolsa": {
+          "type": "number"
+        },
+        "valorTransporte": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["aberta", "preenchida", "cancelada"]
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["titulo", "secretaria", "vagas", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "FolhaEstagio": {
+      "title": "FolhaEstagio",
+      "description": "Competência mensal da Folha de Pagamento de Estagiários (substitui FolhaPagEstagiário).",
+      "type": "object",
+      "properties": {
+        "competencia": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$",
+          "maxLength": 7,
+          "description": "Competência no formato YYYY-MM."
+        },
+        "ano": {
+          "type": "integer"
+        },
+        "mes": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["aberta", "em_conferencia", "finalizada"]
+        },
+        "formulaRegra": {
+          "type": "string",
+          "enum": [
+            "reformulada_recesso",
+            "proporcional_total",
+            "bolsa_proporcional_transporte_integral"
+          ]
+        },
+        "valorBolsaPadrao": {
+          "type": "number"
+        },
+        "valorTransportePadrao": {
+          "type": "number"
+        },
+        "valorTaxaCieePadrao": {
+          "type": "number"
+        },
+        "totalEstagiarios": {
+          "type": "integer"
+        },
+        "totalLiquido": {
+          "type": "number"
+        },
+        "totalTaxaCiee": {
+          "type": "number"
+        },
+        "seiNup": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "observacoes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["competencia", "ano", "mes", "status", "formulaRegra", "valorBolsaPadrao", "valorTransportePadrao", "valorTaxaCieePadrao", "totalEstagiarios", "totalLiquido", "totalTaxaCiee", "createdBy", "createdAt", "updatedAt"]
+    },
+    "LancamentoFolhaEstagio": {
+      "title": "LancamentoFolhaEstagio",
+      "description": "Lançamento mensal de frequência e cálculo de bolsa por estagiário (separa Frequencia do legado).",
+      "type": "object",
+      "properties": {
+        "folhaId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "estagiarioId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "estagiarioNome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180
+        },
+        "estagiarioCpfMascarado": {
+          "type": "string",
+          "maxLength": 18
+        },
+        "contratoId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "numeroContrato": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "secretaria": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "diasTrabalhados": {
+          "type": "integer"
+        },
+        "faltas": {
+          "type": "integer"
+        },
+        "diasRecessoRemunerado": {
+          "type": "integer"
+        },
+        "valorBolsaBase": {
+          "type": "number"
+        },
+        "valorTransporteBase": {
+          "type": "number"
+        },
+        "valorBolsaCalculado": {
+          "type": "number"
+        },
+        "valorTransporteCalculado": {
+          "type": "number"
+        },
+        "valorRecessoCalculado": {
+          "type": "number"
+        },
+        "valorLiquido": {
+          "type": "number"
+        },
+        "taxaCiee": {
+          "type": "number"
+        },
+        "foraDaFolha": {
+          "type": "boolean"
+        },
+        "conferido": {
+          "type": "boolean"
+        },
+        "justificativa": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["folhaId", "estagiarioId", "estagiarioNome", "estagiarioCpfMascarado", "secretaria", "diasTrabalhados", "faltas", "diasRecessoRemunerado", "valorBolsaBase", "valorTransporteBase", "valorLiquido", "taxaCiee", "foraDaFolha", "conferido", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Apenado": {
+      "title": "Apenado",
+      "description": "Prestador de Serviços à Comunidade encaminhado pelo TJ-RJ (substitui Apenados).",
+      "type": "object",
+      "properties": {
+        "nome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180
+        },
+        "cpf": {
+          "type": "string",
+          "pattern": "^\\d{11}$",
+          "maxLength": 11
+        },
+        "cpfMascarado": {
+          "type": "string",
+          "maxLength": 18
+        },
+        "rg": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "processoJudicial": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "varaComarca": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "seiNup": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "secretariaLotacao": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "localLotacao": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "responsavelLocal": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "dataInicio": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "tempoPenaDias": {
+          "type": "integer"
+        },
+        "dataFinalPrevista": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "cargaHorariaTotalPena": {
+          "type": "number"
+        },
+        "horasCumpridasTotal": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ativo", "concluido", "devolvido_tj", "suspenso"]
+        },
+        "telefone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "endereco": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "observacoes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["nome", "cpf", "cpfMascarado", "processoJudicial", "dataInicio", "tempoPenaDias", "dataFinalPrevista", "cargaHorariaTotalPena", "horasCumpridasTotal", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "FrequenciaApenado": {
+      "title": "FrequenciaApenado",
+      "description": "Registro mensal de horas cumpridas por apenado (desmembrado da antiga tabela polimórfica Frequencia).",
+      "type": "object",
+      "properties": {
+        "apenadoId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "competencia": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$",
+          "maxLength": 7
+        },
+        "ano": {
+          "type": "integer"
+        },
+        "mes": {
+          "type": "integer"
+        },
+        "horasTrabalhadas": {
+          "type": "number"
+        },
+        "faltas": {
+          "type": "integer"
+        },
+        "conferido": {
+          "type": "boolean"
+        },
+        "observacoes": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["apenadoId", "competencia", "ano", "mes", "horasTrabalhadas", "faltas", "conferido", "createdBy", "createdAt", "updatedAt"]
+    },
+    "DocumentoApenado": {
+      "title": "DocumentoApenado",
+      "description": "Expedientes oficiais vinculados ao apenado (substitui Documentos1 corrigindo o JOIN quebrado do legado).",
+      "type": "object",
+      "properties": {
+        "apenadoId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tipoDocumento": {
+          "type": "string",
+          "enum": [
+            "despacho",
+            "telegrama",
+            "memorando",
+            "oficio",
+            "oficio_frequencia",
+            "termo_compromisso",
+            "capa_envelope",
+            "folha_frequencia"
+          ]
+        },
+        "numero": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "ano": {
+          "type": "integer"
+        },
+        "seiNup": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "destinatario": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "assunto": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 240
+        },
+        "textoHtml": {
+          "type": "string",
+          "maxLength": 40000
+        },
+        "dataEmissao": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["apenadoId", "tipoDocumento", "ano", "assunto", "dataEmissao", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ServidorAdmissao": {
+      "title": "ServidorAdmissao",
+      "description": "Ponte de admissão e vínculo funcional para integração nativa com o Sistema de Estágio Probatório (SGEP).",
+      "type": "object",
+      "properties": {
+        "candidatoId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "nome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180
+        },
+        "cpf": {
+          "type": "string",
+          "pattern": "^\\d{11}$",
+          "maxLength": 11
+        },
+        "cpfMascarado": {
+          "type": "string",
+          "maxLength": 18
+        },
+        "matricula": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "cargoId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "cargoNome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180
+        },
+        "secretaria": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "editalCodigo": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "regimeJuridico": {
+          "type": "string",
+          "enum": ["estatutario", "temporario", "comissionado"]
+        },
+        "dataNomeacao": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "dataPosse": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "dataExercicio": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "estagioProbatorioFimPrevisto": {
+          "type": "string",
+          "maxLength": 10,
+          "description": "Data prevista de conclusão do estágio probatório (+36 meses do efetivo exercício)."
+        },
+        "estagioProbatorioStatus": {
+          "type": "string",
+          "enum": ["pendente_integracao", "em_andamento", "homologado", "nao_aplicavel"]
+        },
+        "sgepExternalId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Chave de sincronização com o módulo SGEP (Estágio Probatório)."
+        },
+        "seiNup": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["nome", "cpf", "cpfMascarado", "cargoNome", "secretaria", "regimeJuridico", "dataPosse", "dataExercicio", "estagioProbatorioStatus", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ModeloDocumento": {
+      "title": "ModeloDocumento",
+      "description": "Catálogo configurável de modelos institucionais (WhatsApp, Declarações, Apenados, Memorandos) pronto para o Gerador Oficial de Documentos.",
+      "type": "object",
+      "properties": {
+        "codigo": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "titulo": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180
+        },
+        "modulo": {
+          "type": "string",
+          "enum": ["concursos", "estagios", "apenados", "geral"]
+        },
+        "formato": {
+          "type": "string",
+          "enum": ["pdf_oficial", "html_sei", "whatsapp"]
+        },
+        "versao": {
+          "type": "integer"
+        },
+        "corpoTemplate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40000
+        },
+        "cabecalhoBrasao": {
+          "type": "boolean"
+        },
+        "ativo": {
+          "type": "boolean"
+        },
+        "externalGeneratorSlug": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Slug de mapeamento para integração futura com o Gerador Oficial de Documentos."
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["codigo", "titulo", "modulo", "formato", "versao", "corpoTemplate", "cabecalhoBrasao", "ativo", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "FeriadoMunicipal": {
+      "title": "FeriadoMunicipal",
+      "description": "Calendário dinâmico anual de feriados nacionais, estaduais (RJ), municipais (Rio Claro) e pontos facultativos.",
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "ano": {
+          "type": "integer"
+        },
+        "nome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "tipo": {
+          "type": "string",
+          "enum": ["nacional", "estadual_rj", "municipal_rc", "ponto_facultativo", "movel"]
+        },
+        "ativo": {
+          "type": "boolean"
+        },
+        "observacao": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["data", "ano", "nome", "tipo", "ativo", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "ConfiguracaoRH": {
+      "title": "ConfiguracaoRH",
+      "description": "Parâmetros institucionais, valores de bolsa/CIEE, assinantes oficiais e mural de lembretes (substitui tabela Banco).",
+      "type": "object",
+      "properties": {
+        "chave": {
+          "type": "string",
+          "enum": [
+            "parametros_estagio",
+            "institucional_prefeitura",
+            "comissao_heteroidentificacao",
+            "assinantes_oficiais",
+            "lembretes_mural"
+          ]
+        },
+        "titulo": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "valorBolsa": {
+          "type": "number"
+        },
+        "valorTransporte": {
+          "type": "number"
+        },
+        "valorTaxaCiee": {
+          "type": "number"
+        },
+        "prazoPadraoMeses": {
+          "type": "integer"
+        },
+        "tetoMesesCnpj": {
+          "type": "integer"
+        },
+        "orgaoNome": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "cnpj": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "enderecoInstitucional": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "textoConteudo": {
+          "type": "string",
+          "maxLength": 10000
+        },
+        "assinanteDiretorNome": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "assinanteDiretorCargo": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "assinanteDiretorMatricula": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "assinanteSecretarioNome": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "assinanteSecretarioCargo": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["chave", "titulo", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Trilha imutável (append-only) de auditoria LGPD para operações em dados pessoais.",
+      "type": "object",
+      "properties": {
+        "usuarioUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "usuarioEmail": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "acao": {
+          "type": "string",
+          "enum": [
+            "criar",
+            "atualizar",
+            "excluir",
+            "exportar_pdf",
+            "exportar_zip",
+            "revelar_cpf",
+            "importar_planilha",
+            "finalizar_folha",
+            "integrar_sgep"
+          ]
+        },
+        "entidade": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "entidadeId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "resumo": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["usuarioUid", "usuarioEmail", "acao", "entidade", "resumo", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/usuarios/{userId}": {
+      "schema": { "$ref": "#/entities/UsuarioPerfil" },
+      "description": "Perfis RBAC dos operadores e administradores do RH (PII restrita ao próprio usuário ou admin_rh)."
+    },
+    "/cargos_vagas/{cargoId}": {
+      "schema": { "$ref": "#/entities/CargoVaga" },
+      "description": "Quadro oficial de cargos e vagas do município."
+    },
+    "/solicitacoes/{solicitacaoId}": {
+      "schema": { "$ref": "#/entities/SolicitacaoPleito" },
+      "description": "Pleitos de pessoal enviados pelas Secretarias."
+    },
+    "/solicitacoes/{solicitacaoId}/itens/{itemId}": {
+      "schema": { "$ref": "#/entities/ItemSolicitacao" },
+      "description": "Cargos e quantidades solicitados em cada pleito."
+    },
+    "/candidatos/{candidatoId}": {
+      "schema": { "$ref": "#/entities/Candidato" },
+      "description": "Base unificada de candidatos de Concursos Públicos e Processos Seletivos."
+    },
+    "/documentos_rh/{documentoId}": {
+      "schema": { "$ref": "#/entities/DocumentoRH" },
+      "description": "Central de documentos oficiais, convocações e memorandos com suporte SEI."
+    },
+    "/tutores/{tutorId}": {
+      "schema": { "$ref": "#/entities/TutorEstagio" },
+      "description": "Cadastro de tutores e supervisores de estágio."
+    },
+    "/estagiarios/{estagiarioId}": {
+      "schema": { "$ref": "#/entities/Estagiario" },
+      "description": "Cadastro principal de estagiários (CIEE e estágio obrigatório)."
+    },
+    "/estagiarios/{estagiarioId}/contratos/{contratoId}": {
+      "schema": { "$ref": "#/entities/ContratoEstagio" },
+      "description": "Termos de compromisso de estágio e aditivos vinculados ao estagiário."
+    },
+    "/oportunidades_estagio/{oportunidadeId}": {
+      "schema": { "$ref": "#/entities/OportunidadeEstagio" },
+      "description": "Vagas e oportunidades de estágio junto ao CIEE."
+    },
+    "/folhas_estagio/{folhaId}": {
+      "schema": { "$ref": "#/entities/FolhaEstagio" },
+      "description": "Cabeçalhos mensais da Folha de Pagamento de Estagiários."
+    },
+    "/folhas_estagio/{folhaId}/lancamentos/{lancamentoId}": {
+      "schema": { "$ref": "#/entities/LancamentoFolhaEstagio" },
+      "description": "Lançamentos mensais de frequência e bolsa-auxílio por estagiário."
+    },
+    "/apenados/{apenadoId}": {
+      "schema": { "$ref": "#/entities/Apenado" },
+      "description": "Cadastro de prestadores de serviços comunitários (TJ-RJ)."
+    },
+    "/apenados/{apenadoId}/frequencias/{frequenciaId}": {
+      "schema": { "$ref": "#/entities/FrequenciaApenado" },
+      "description": "Frequência mensal e horas cumpridas do apenado."
+    },
+    "/apenados/{apenadoId}/documentos/{documentoId}": {
+      "schema": { "$ref": "#/entities/DocumentoApenado" },
+      "description": "Ofícios, despachos, telegramas, memorandos e termos vinculados ao apenado."
+    },
+    "/servidores_admissoes/{admissaoId}": {
+      "schema": { "$ref": "#/entities/ServidorAdmissao" },
+      "description": "Registro de posse/exercício pronto para integração direta com o sistema de Estágio Probatório (SGEP)."
+    },
+    "/document_templates/{templateId}": {
+      "schema": { "$ref": "#/entities/ModeloDocumento" },
+      "description": "Modelos institucionais configuráveis (interoperáveis com o Gerador Oficial de Documentos)."
+    },
+    "/feriados/{feriadoId}": {
+      "schema": { "$ref": "#/entities/FeriadoMunicipal" },
+      "description": "Calendário dinâmico anual de feriados e pontos facultativos de Rio Claro/RJ."
+    },
+    "/configuracoes_rh/{configKey}": {
+      "schema": { "$ref": "#/entities/ConfiguracaoRH" },
+      "description": "Parâmetros financeiros, institucionais, assinantes oficiais e mural de lembretes."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Trilha imutável de auditoria LGPD (somente inserção)."
+    }
+  }
+}
