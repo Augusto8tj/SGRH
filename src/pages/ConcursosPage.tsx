@@ -10,6 +10,7 @@ import {
   X,
   Loader2,
   CheckCircle2,
+  Send,
 } from 'lucide-react';
 import type {
   Candidato,
@@ -39,10 +40,21 @@ import {
 import {
   baixarBlob,
   copiarTextoPlano,
+  gerarPdfAdmissional,
+  gerarPdfTextoOficial,
   gerarZipPacoteAdmissional,
   interpolarTemplate,
 } from '../services/documentEngine.ts';
-import { CATALOGO_MODELOS_PADRAO } from '../services/templatesCatalog.ts';
+import {
+  CATALOGO_MODELOS_PADRAO,
+  OITO_DOCUMENTOS_ADMISSIONAIS,
+  type DocumentoAdmissionalSpec,
+} from '../services/templatesCatalog.ts';
+import { DocsPmrcBridgeModal } from '../components/DocsPmrcBridgeModal.tsx';
+import {
+  inferirCategoriaPmrcPorTipo,
+  type PmrcBridgeDraftInput,
+} from '../services/docsPmrcBridge.ts';
 
 interface ConcursosPageProps {
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
@@ -105,6 +117,9 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
   const [busca, setBusca] = useState('');
   const [revelarCpfIds, setRevelarCpfIds] = useState<Record<string, boolean>>({});
   const [exportandoZipId, setExportandoZipId] = useState<string | null>(null);
+  const [candPickerPmrc, setCandPickerPmrc] = useState<Candidato | null>(null);
+  const [preparandoPmrcKey, setPreparandoPmrcKey] = useState<string | null>(null);
+  const [pmrcDraft, setPmrcDraft] = useState<PmrcBridgeDraftInput | null>(null);
 
   // Drawer de Cadastro/Edição
   const [modalAberto, setModalAberto] = useState(false);
@@ -346,6 +361,140 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
     }
   }
 
+  async function handleEnviarDocAdmissionalDocsPmrc(
+    c: Candidato,
+    spec: DocumentoAdmissionalSpec
+  ) {
+    const key = `${c.id}-${spec.codigoArquivo}`;
+    setPreparandoPmrcKey(key);
+    try {
+      const pdfBlob = await gerarPdfAdmissional(spec, c, {
+        orgaoNome: configs.institucional_prefeitura?.orgaoNome,
+        cnpj: configs.institucional_prefeitura?.cnpj,
+        enderecoInstitucional: configs.institucional_prefeitura?.enderecoInstitucional,
+        comissaoHeteroidentificacao: configs.comissao_heteroidentificacao?.textoConteudo,
+        assinanteDiretorNome: configs.assinantes_oficiais?.assinanteDiretorNome,
+        assinanteDiretorCargo: configs.assinantes_oficiais?.assinanteDiretorCargo,
+      });
+      const inferido = inferirCategoriaPmrcPorTipo(spec.titulo);
+      const nomeLimpo = c.nome.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 40);
+      setCandPickerPmrc(null);
+      setPmrcDraft({
+        idExterno: `SGRH-ADM-${c.id || Date.now()}-${spec.codigoArquivo}`,
+        numeroExterno: c.numeracaoConvocacao || '',
+        titulo: `${spec.titulo} — ${c.nome}`,
+        assunto: `${spec.titulo} (${c.cargoNome} — ${c.editalCodigo})`,
+        processoSei: c.seiNup || c.processoSolicitacao || '',
+        secretaria: c.secretariaDestino || 'Secretaria Municipal de Administração',
+        categoriaOrigem: inferido.categoriaOrigem,
+        tipoDocumentoSugerido: inferido.tipoDocumentoSugerido,
+        servidorAlvo: {
+          nome: c.nome,
+          matricula: '',
+          cargo: c.cargoNome,
+        },
+        dataDocumento: hojeISO(),
+        conteudoTexto: [
+          spec.titulo,
+          spec.subtitulo,
+          `Candidato(a): ${c.nome} | Cargo: ${c.cargoNome} | Edital: ${c.editalCodigo}`,
+          ...spec.paragrafos,
+        ].join('\n\n'),
+        dadosEstruturados: {
+          tipoMovimentacao: spec.titulo,
+          lotacao: c.secretariaDestino || 'Secretaria Municipal de Administração',
+          vinculo: 'Candidato em Processo Admissional',
+          baseLegal: spec.subtitulo,
+        },
+        pdfNomeArquivo: `${nomeLimpo}_${spec.codigoArquivo}.pdf`,
+        pdfBlob,
+      });
+    } catch (err) {
+      onNotify(
+        'erro',
+        err instanceof Error ? err.message : 'Erro ao preparar documento admissional para o Docs PMRC.'
+      );
+    } finally {
+      setPreparandoPmrcKey(null);
+    }
+  }
+
+  async function handleEnviarTermoPosseDocsPmrc(adm: ServidorAdmissao) {
+    const key = `posse-${adm.id || adm.nome}`;
+    setPreparandoPmrcKey(key);
+    try {
+      const corpo = [
+        `TERMO DE POSSE E ENTRADA EM EXERCÍCIO`,
+        '',
+        `Aos ${formatarDataExtensoPTBR(adm.dataPosse)}, na Divisão de Recursos Humanos da Prefeitura Municipal de Rio Claro/RJ, compareceu ${adm.nome.toUpperCase()} (CPF ${adm.cpfMascarado}), aprovado(a) no ${adm.editalCodigo || 'Concurso Público vigente'}, para tomar posse no cargo público de ${adm.cargoNome}, sob o regime jurídico ${adm.regimeJuridico}, matrícula nº ${adm.matricula || 'a atribuir'}, com lotação na ${adm.secretaria}.`,
+        '',
+        `Data de Posse: ${formatarDataBR(adm.dataPosse)}`,
+        `Data de Entrada em Exercício: ${formatarDataBR(adm.dataExercicio)}`,
+        adm.estagioProbatorioFimPrevisto
+          ? `Término previsto do Estágio Probatório (+36 meses, Art. 41 CF/88): ${formatarDataBR(adm.estagioProbatorioFimPrevisto)}`
+          : '',
+        adm.seiNup ? `Processo SEI: ${adm.seiNup}` : '',
+        '',
+        `O(A) empossado(a) prestou o compromisso legal de bem e fielmente desempenhar as atribuições do cargo, nos termos do Estatuto dos Servidores Públicos Municipais de Rio Claro/RJ.`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const pdfBlob = await gerarPdfTextoOficial({
+        titulo: 'TERMO DE POSSE E ENTRADA EM EXERCÍCIO',
+        subtitulo: `${adm.cargoNome} • ${adm.secretaria}`,
+        corpo,
+        config: {
+          orgaoNome: configs.institucional_prefeitura?.orgaoNome,
+          cnpj: configs.institucional_prefeitura?.cnpj,
+          enderecoInstitucional: configs.institucional_prefeitura?.enderecoInstitucional,
+        },
+      });
+      const nomeLimpo = adm.nome.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 40);
+      setPmrcDraft({
+        idExterno: `SGRH-POSSE-${adm.id || Date.now()}`,
+        numeroExterno: adm.matricula || '',
+        titulo: `Termo de Posse e Entrada em Exercício — ${adm.nome}`,
+        assunto: `Posse e Exercício no cargo de ${adm.cargoNome} (${adm.secretaria})`,
+        processoSei: adm.seiNup || '',
+        secretaria: adm.secretaria,
+        categoriaOrigem: 'TERMO_POSSE_EXERCICIO',
+        tipoDocumentoSugerido: 'TERMO',
+        servidorAlvo: {
+          nome: adm.nome,
+          matricula: adm.matricula || '',
+          cargo: adm.cargoNome,
+        },
+        dataDocumento: adm.dataPosse || hojeISO(),
+        conteudoTexto: corpo,
+        dadosEstruturados: {
+          tipoMovimentacao: 'Termo de Posse e Entrada em Exercício',
+          vigenciaInicio: formatarDataBR(adm.dataExercicio),
+          vigenciaFim: adm.estagioProbatorioFimPrevisto
+            ? formatarDataBR(adm.estagioProbatorioFimPrevisto)
+            : '',
+          lotacao: adm.secretaria,
+          vinculo:
+            adm.regimeJuridico === 'estatutario'
+              ? 'Estatutário Efetivo'
+              : adm.regimeJuridico === 'comissionado'
+                ? 'Cargo em Comissão'
+                : 'Contrato Temporário',
+          baseLegal: 'Art. 41 da CF/88 e Estatuto dos Servidores Públicos Municipais',
+        },
+        pdfNomeArquivo: `Termo_Posse_Exercicio_${nomeLimpo}.pdf`,
+        pdfBlob,
+      });
+    } catch (err) {
+      onNotify(
+        'erro',
+        err instanceof Error ? err.message : 'Erro ao gerar Termo de Posse para o Docs PMRC.'
+      );
+    } finally {
+      setPreparandoPmrcKey(null);
+    }
+  }
+
   function abrirModalPosse(c: Candidato) {
     setCandidatoPosse(c);
     setPosseForm({
@@ -464,47 +613,66 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
                   <th className="py-3 px-4">Exercício</th>
                   <th className="py-3 px-4">Término Probatório (+36m)</th>
                   <th className="py-3 px-4">Situação SGEP</th>
+                  <th className="py-3 px-4 text-right">Docs PMRC</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {admissoes.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-slate-500">
+                    <td colSpan={7} className="py-10 text-center text-slate-500">
                       Nenhuma posse registrada ainda. Use o botão "Posse / SGEP" em um candidato
                       aprovado para criar o vínculo automaticamente.
                     </td>
                   </tr>
                 ) : (
-                  admissoes.map((adm) => (
-                    <tr key={adm.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4">
-                        <p className="font-medium text-slate-900">{adm.nome}</p>
-                        <p className="text-xs font-mono text-slate-500 tabular-nums">
-                          {adm.cpfMascarado} {adm.seiNup ? `· SEI ${adm.seiNup}` : ''}
-                        </p>
-                      </td>
-                      <td className="py-3 px-4">
-                        <p className="text-slate-900">{adm.cargoNome}</p>
-                        <p className="text-xs text-slate-500">{adm.secretaria}</p>
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-700 font-mono tabular-nums">
-                        {adm.matricula || 'A gerar'} · {adm.regimeJuridico}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs text-slate-700 tabular-nums">
-                        {formatarDataBR(adm.dataExercicio)}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs font-medium text-blue-900 tabular-nums">
-                        {adm.estagioProbatorioFimPrevisto
-                          ? formatarDataBR(adm.estagioProbatorioFimPrevisto)
-                          : 'Não aplicável'}
-                      </td>
-                      <td className="py-3 px-4 text-xs font-medium text-emerald-700">
-                        {adm.estagioProbatorioStatus === 'pendente_integracao'
-                          ? 'Pronto para SGEP'
-                          : adm.estagioProbatorioStatus}
-                      </td>
-                    </tr>
-                  ))
+                  admissoes.map((adm) => {
+                    const keyPosse = `posse-${adm.id || adm.nome}`;
+                    return (
+                      <tr key={adm.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4">
+                          <p className="font-medium text-slate-900">{adm.nome}</p>
+                          <p className="text-xs font-mono text-slate-500 tabular-nums">
+                            {adm.cpfMascarado} {adm.seiNup ? `· SEI ${adm.seiNup}` : ''}
+                          </p>
+                        </td>
+                        <td className="py-3 px-4">
+                          <p className="text-slate-900">{adm.cargoNome}</p>
+                          <p className="text-xs text-slate-500">{adm.secretaria}</p>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-700 font-mono tabular-nums">
+                          {adm.matricula || 'A gerar'} · {adm.regimeJuridico}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs text-slate-700 tabular-nums">
+                          {formatarDataBR(adm.dataExercicio)}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs font-medium text-blue-900 tabular-nums">
+                          {adm.estagioProbatorioFimPrevisto
+                            ? formatarDataBR(adm.estagioProbatorioFimPrevisto)
+                            : 'Não aplicável'}
+                        </td>
+                        <td className="py-3 px-4 text-xs font-medium text-emerald-700">
+                          {adm.estagioProbatorioStatus === 'pendente_integracao'
+                            ? 'Pronto para SGEP'
+                            : adm.estagioProbatorioStatus}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            disabled={preparandoPmrcKey === keyPosse}
+                            onClick={() => void handleEnviarTermoPosseDocsPmrc(adm)}
+                            className="px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            {preparandoPmrcKey === keyPosse ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Send className="w-3.5 h-3.5" />
+                            )}
+                            Termo Posse
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -630,6 +798,14 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
                                 <Download className="w-3.5 h-3.5" />
                               )}
                               8 PDFs (.zip)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCandPickerPmrc(c)}
+                              className="px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              Docs PMRC
                             </button>
                             {c.status !== 'empossado' && (
                               <button
@@ -1006,6 +1182,68 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
           </div>
         </div>
       )}
+
+      {/* Modal Seletor de Documento Admissional para Docs PMRC */}
+      {candPickerPmrc && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full max-h-[85vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Enviar Documento Admissional ao Docs PMRC
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Candidato: <strong className="text-slate-700">{candPickerPmrc.nome}</strong> ·{' '}
+                  {candPickerPmrc.cargoNome}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCandPickerPmrc(null)}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto divide-y divide-slate-100">
+              {OITO_DOCUMENTOS_ADMISSIONAIS.map((spec) => {
+                const key = `${candPickerPmrc.id}-${spec.codigoArquivo}`;
+                return (
+                  <div
+                    key={spec.codigoArquivo}
+                    className="py-3 px-2 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-slate-900 truncate">{spec.titulo}</p>
+                      <p className="text-xs text-slate-500 truncate">{spec.subtitulo}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={preparandoPmrcKey === key}
+                      onClick={() => void handleEnviarDocAdmissionalDocsPmrc(candPickerPmrc, spec)}
+                      className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      {preparandoPmrcKey === key ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      Preparar PDF
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <DocsPmrcBridgeModal
+        aberto={Boolean(pmrcDraft)}
+        draft={pmrcDraft}
+        onClose={() => setPmrcDraft(null)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ShieldCheck, Lock, LogIn, FileCheck2, Users, Scale } from 'lucide-react';
 import { loginWithGoogle } from '../lib/firebase.ts';
 import { BRASAO_PMRC_URL } from '../services/templatesCatalog.ts';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 export function LoginScreen() {
   const [loading, setLoading] = useState(false);
@@ -133,6 +134,10 @@ export function LoginScreen() {
             <LogIn className="w-4 h-4 shrink-0" />
             {loading ? 'Conectando...' : 'Entrar com conta Google'}
           </button>
+
+          <div className="mt-3 flex justify-center">
+            <PWAInstallButton />
+          </div>
 
           <div className="mt-6 pt-6 border-t border-slate-200 text-xs text-slate-500 space-y-1.5">
             <p>

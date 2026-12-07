@@ -10,7 +10,9 @@ import { LoginScreen } from './components/LoginScreen.tsx';
 import { NAV_ITEMS, SidebarLayout, type NavSectionId } from './components/SidebarLayout.tsx';
 import { AssistantDrawer } from './components/AssistantDrawer.tsx';
 import { ToastBanner, type ToastMessage } from './components/ToastBanner.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
+import { ConvocacoesPage } from './pages/ConvocacoesPage.tsx';
 import { ConcursosPage } from './pages/ConcursosPage.tsx';
 import { CargosPleitosPage } from './pages/CargosPleitosPage.tsx';
 import { CentralDocumentosPage } from './pages/CentralDocumentosPage.tsx';
@@ -192,6 +194,9 @@ function SgrhApplication() {
             onContextSummary={setScreenSummary}
           />
         )}
+        {safeSection === 'convocacoes' && (
+          <ConvocacoesPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
+        )}
         {safeSection === 'concursos' && (
           <ConcursosPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
         )}
@@ -247,6 +252,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <SgrhApplication />
+      <OfflineIndicator />
     </ErrorBoundary>
   );
 }

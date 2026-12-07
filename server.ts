@@ -4,7 +4,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import MDBReader from 'mdb-reader';
 import {
   calcularLancamentoEstagio,
@@ -20,7 +20,14 @@ const isProd = process.env.NODE_ENV === 'production';
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '1mb' }));
+const defaultJsonParser = express.json({ limit: '1mb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/integracao/enviar-docs-pmrc') {
+    next();
+    return;
+  }
+  defaultJsonParser(req, res, next);
+});
 
 // Cliente Gemini exclusivamente no servidor (nunca exposto ao navegador)
 function getGeminiClient(): GoogleGenAI | null {
@@ -559,17 +566,432 @@ app.post('/api/assistant', async (req: Request, res: Response) => {
   }
 });
 
+// Análise inteligente da ordem de convocação (Ampla / Cota Racial / PcD)
+app.post('/api/convocacoes/analisar-lista', async (req: Request, res: Response) => {
+  if (!extrairOwnerHashBearer(req)) {
+    res.status(401).json({ error: 'Autenticação necessária para consultar a análise de convocação.' });
+    return;
+  }
+
+  const body = req.body as Record<string, unknown>;
+  const editalCodigo = typeof body.editalCodigo === 'string' ? body.editalCodigo.trim().slice(0, 160) : '';
+  const cargoNome = typeof body.cargoNome === 'string' ? body.cargoNome.trim().slice(0, 180) : '';
+  if (!editalCodigo || !cargoNome) {
+    res.status(400).json({ error: 'Informe edital e cargo válidos para análise.' });
+    return;
+  }
+
+  const safeNum = (val: unknown, max = 100000): number => {
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), max) : 0;
+  };
+  const safeStr = (val: unknown, max = 220): string =>
+    typeof val === 'string' ? val.trim().slice(0, max) : '';
+
+  const regraTexto = safeStr(body.regraTexto, 240);
+  const proximaVagaNumero = Math.max(1, safeNum(body.proximaVagaNumero, 5000));
+  const listaCalculada = safeStr(body.listaCalculada, 30);
+  const listaEfetiva = safeStr(body.listaEfetiva, 30);
+  const houveFallback = Boolean(body.houveFallback);
+  const ehReposicaoReservada = Boolean(body.ehReposicaoReservada);
+
+  const resumoCounts = {
+    totalVagasCargo: safeNum(body.totalVagasCargo),
+    vagasOcupadasCargo: safeNum(body.vagasOcupadasCargo),
+    remanescenteProcessoSecretaria: safeNum(body.remanescenteProcessoSecretaria),
+    secretariaSolicitante: safeStr(body.secretariaSolicitante, 140),
+    chamadasEfetivasTotal: safeNum(body.chamadasEfetivasTotal),
+    noLoteAtualMesmoCargo: safeNum(body.noLoteAtualMesmoCargo),
+    chamadosAmpla: safeNum(body.chamadosAmpla),
+    chamadosCota: safeNum(body.chamadosCota),
+    chamadosPcd: safeNum(body.chamadosPcd),
+    desistentesOuAusentesAmpla: safeNum(body.desistentesOuAusentesAmpla),
+    desistentesOuAusentesCota: safeNum(body.desistentesOuAusentesCota),
+    desistentesOuAusentesPcd: safeNum(body.desistentesOuAusentesPcd),
+    pendenciaReposicaoCota: Boolean(body.pendenciaReposicaoCota),
+    pendenciaReposicaoPcd: Boolean(body.pendenciaReposicaoPcd),
+    disponiveisAmpla: safeNum(body.disponiveisAmpla),
+    disponiveisCota: safeNum(body.disponiveisCota),
+    disponiveisPcd: safeNum(body.disponiveisPcd),
+    proximoAmpla: safeStr(body.proximoAmpla, 180),
+    proximoCota: safeStr(body.proximoCota, 180),
+    proximoPcd: safeStr(body.proximoPcd, 180),
+  };
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'Serviço de IA indisponível (GEMINI_API_KEY não configurada no servidor).',
+    });
+    return;
+  }
+
+  const prompt = [
+    'Você é especialista jurídico-administrativo em concursos públicos municipais (Prefeitura Municipal de Rio Claro/RJ).',
+    'Analise o estado real das convocações deste cargo e valide qual lista deve ser utilizada agora (ampla, cota_racial ou pcd).',
+    'Regras de referência: alternância configurada no edital; Lei 12.990/2014 e jurisprudência do STF/STJ (desistência/não comparecimento em vaga reservada deve ser reposta por próximo candidato da mesma lista reservada antes de avançar; se uma lista reservada esgotar, a vaga reverte para Ampla Concorrência).',
+    `Edital: ${editalCodigo}`,
+    `Cargo: ${cargoNome}`,
+    `Regra de alternância configurada: ${regraTexto}`,
+    `Número da próxima vaga na ordem sequencial: ${proximaVagaNumero}ª vaga`,
+    `Lista indicada pelo motor determinístico: ${listaCalculada} (lista efetiva com candidatos disponíveis: ${listaEfetiva}${ehReposicaoReservada ? ' — reposição de vaga reservada por desistência/ausência anterior' : ''}${houveFallback ? ' — houve reversão para Ampla por esgotamento da lista reservada' : ''})`,
+    `Quadro quantitativo do cargo e processo: ${JSON.stringify(resumoCounts)}`,
+    'Responda em português do Brasil, de forma objetiva, segura e pronta para apoiar a decisão do servidor do RH (máximo 3 frases no parecer).',
+  ].join('\n');
+
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            listaRecomendada: {
+              type: Type.STRING,
+              description: 'Deve ser exatamente "ampla", "cota_racial" ou "pcd".',
+            },
+            tituloDecisao: {
+              type: Type.STRING,
+              description: 'Resumo curto da ação recomendada em até 90 caracteres.',
+            },
+            parecerTecnico: {
+              type: Type.STRING,
+              description: 'Justificativa objetiva de 2 a 3 frases explicando o motivo legal e numérico.',
+            },
+            alertaRisco: {
+              type: Type.STRING,
+              description:
+                'Alerta prático caso haja desistente/ausente em cota/PcD, esgotamento de lista ou saldo de vagas zerado; vazio se não houver ressalvas.',
+            },
+          },
+          required: ['listaRecomendada', 'tituloDecisao', 'parecerTecnico', 'alertaRisco'],
+        },
+      },
+    });
+
+    const raw = (response.text ?? '').trim();
+    if (!raw) {
+      res.status(502).json({ error: 'A IA não retornou uma análise estruturada. Tente novamente.' });
+      return;
+    }
+
+    const parsed = JSON.parse(raw) as {
+      listaRecomendada?: string;
+      tituloDecisao?: string;
+      parecerTecnico?: string;
+      alertaRisco?: string;
+    };
+
+    const listaNormalizada =
+      parsed.listaRecomendada === 'cota_racial' || parsed.listaRecomendada === 'pcd'
+        ? parsed.listaRecomendada
+        : 'ampla';
+
+    res.json({
+      ok: true,
+      listaRecomendada: listaNormalizada,
+      tituloDecisao: (parsed.tituloDecisao || '').slice(0, 140),
+      parecerTecnico: (parsed.parecerTecnico || '').slice(0, 900),
+      alertaRisco: (parsed.alertaRisco || '').slice(0, 450),
+    });
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : 'Erro desconhecido';
+    console.error('[API /api/convocacoes/analisar-lista] erro:', errMsg);
+    const status = errMsg.includes('429') ? 429 : errMsg.includes('403') ? 403 : 500;
+    res.status(status).json({
+      error:
+        status === 429
+          ? 'Limite temporário de consultas à IA atingido. Aguarde alguns instantes e tente novamente.'
+          : 'Não foi possível concluir a análise pela IA no momento.',
+    });
+  }
+});
+
+// =============================================================================
+// INTEGRAÇÃO PMRC-BRIDGE v1 — ENVIO SERVER-TO-SERVER PARA DOCS PMRC
+// =============================================================================
+
+const DOCS_PMRC_DEFAULT_URL =
+  'https://ais-pre-75pjyrmuyewkptu4x35jsi-54606900009.us-east1.run.app';
+const PMRC_BRIDGE_MAX_PDF_BYTES = 8 * 1024 * 1024; // 8 MB máximo conforme contrato
+const PMRC_CATEGORIAS_VALIDAS = new Set([
+  'PORTARIA_PESSOAL',
+  'CERTIDAO_TEMPO_SERVICO',
+  'DECLARACAO_FUNCIONAL',
+  'CONCESSAO_BENEFICIO_RH',
+  'TERMO_POSSE_EXERCICIO',
+]);
+
+function validarUrlDestinoDocsPmrc(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    // Bloqueia endereços loopback, privados e metadata link-local
+    if (
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizarDadosEstruturados(input: unknown): Record<string, string | number | boolean> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return {};
+  }
+  const out: Record<string, string | number | boolean> = {};
+  const entries = Object.entries(input as Record<string, unknown>).slice(0, 30);
+  for (const [k, v] of entries) {
+    if (!k || BLOCKED_KEYS.has(k) || k.length > 64) continue;
+    if (typeof v === 'string') {
+      out[k] = v.trim().slice(0, 500);
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      out[k] = v;
+    } else if (typeof v === 'boolean') {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+app.post(
+  '/api/integracao/enviar-docs-pmrc',
+  express.json({ limit: '12mb' }),
+  async (req: Request, res: Response) => {
+    if (!extrairOwnerHashBearer(req)) {
+      res.status(401).json({
+        error: 'Autenticação necessária para enviar documentos ao Docs PMRC.',
+      });
+      return;
+    }
+
+    const apiKey = process.env.INTEGRACAO_API_KEY?.trim();
+    if (!apiKey || apiKey === 'MY_DOCS_PMRC_INTEGRACAO_API_KEY') {
+      res.status(503).json({
+        code: 'INTEGRACAO_API_KEY_NAO_CONFIGURADA',
+        error:
+          'A variável INTEGRACAO_API_KEY ainda não está configurada no servidor (Settings > Secrets). Configure a chave ou utilize o botão "Exportar Pacote (.pmrc.json)" para importação offline no Docs PMRC.',
+      });
+      return;
+    }
+
+    const rawBaseUrl = (process.env.DOCS_PMRC_URL?.trim() || DOCS_PMRC_DEFAULT_URL).replace(
+      /\/+$/,
+      ''
+    );
+    const destinoBase = validarUrlDestinoDocsPmrc(rawBaseUrl);
+    if (!destinoBase) {
+      res.status(500).json({
+        error:
+          'A variável DOCS_PMRC_URL configurada no servidor não é um endereço HTTPS externo válido.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const str = (val: unknown, max: number): string =>
+      typeof val === 'string' ? val.trim().slice(0, max) : '';
+
+    const categoriaOrigem = str(body.categoriaOrigem, 60);
+    if (!PMRC_CATEGORIAS_VALIDAS.has(categoriaOrigem)) {
+      res.status(400).json({
+        error: `categoriaOrigem inválida. Use uma das categorias suportadas: ${Array.from(PMRC_CATEGORIAS_VALIDAS).join(', ')}.`,
+      });
+      return;
+    }
+
+    const tipoDocumentoSugerido = str(body.tipoDocumentoSugerido, 60) || 'PORTARIA';
+    const idExterno = str(body.idExterno, 120);
+    const numeroExterno = str(body.numeroExterno, 80);
+    const titulo = str(body.titulo, 240);
+    const assunto = str(body.assunto, 320);
+    const processoSei = str(body.processoSei, 80);
+    const secretaria = str(body.secretaria, 180) || 'Secretaria Municipal de Administração';
+    const departamento = str(body.departamento, 180) || 'Departamento de Recursos Humanos (DRH)';
+    const emissorOrigem = str(body.emissorOrigem, 160) || 'Operador SGRH';
+    const dataDocumentoRaw = str(body.dataDocumento, 20);
+    const dataDocumento = /^\d{4}-\d{2}-\d{2}$/.test(dataDocumentoRaw)
+      ? dataDocumentoRaw
+      : new Date().toISOString().slice(0, 10);
+    const conteudoTexto = str(body.conteudoTexto, 120000);
+
+    if (!idExterno || !titulo || !assunto || !conteudoTexto) {
+      res.status(400).json({
+        error: 'Campos obrigatórios ausentes: idExterno, titulo, assunto e conteudoTexto.',
+      });
+      return;
+    }
+
+    const servidorRaw =
+      body.servidorAlvo && typeof body.servidorAlvo === 'object' && !Array.isArray(body.servidorAlvo)
+        ? (body.servidorAlvo as Record<string, unknown>)
+        : {};
+    const servidorAlvo = {
+      nome: str(servidorRaw.nome, 180),
+      matricula: str(servidorRaw.matricula, 60),
+      cargo: str(servidorRaw.cargo, 160),
+    };
+
+    const dadosEstruturados = sanitizarDadosEstruturados(body.dadosEstruturados);
+
+    const pdfNomeArquivoRaw = str(body.pdfNomeArquivo, 180);
+    const pdfNomeArquivo = pdfNomeArquivoRaw
+      ? pdfNomeArquivoRaw.replace(/[/\\:*?"<>|]/g, '_')
+      : `${idExterno.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+
+    let pdfBase64: string | undefined;
+    let hashSha256Local: string;
+
+    if (typeof body.pdfBase64 === 'string' && body.pdfBase64.trim().length > 0) {
+      const limpo = body.pdfBase64
+        .trim()
+        .replace(/^data:application\/pdf;base64,/i, '')
+        .replace(/\s+/g, '');
+
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(limpo)) {
+        res.status(400).json({ error: 'pdfBase64 inválido.' });
+        return;
+      }
+      const pdfBuffer = Buffer.from(limpo, 'base64');
+      if (pdfBuffer.length > PMRC_BRIDGE_MAX_PDF_BYTES) {
+        res.status(413).json({
+          error: 'O PDF gerado excede o limite de 8 MB aceito pelo protocolo PMRC-BRIDGE v1.',
+        });
+        return;
+      }
+      pdfBase64 = limpo;
+      hashSha256Local = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
+    } else {
+      hashSha256Local = crypto
+        .createHash('sha256')
+        .update(`${idExterno}|${titulo}|${dataDocumento}|${conteudoTexto}`)
+        .digest('hex');
+    }
+
+    const payloadBridge: Record<string, unknown> = {
+      sistemaOrigem: 'SGRH',
+      categoriaOrigem,
+      tipoDocumentoSugerido,
+      idExterno,
+      numeroExterno,
+      titulo,
+      assunto,
+      processoSei,
+      secretaria,
+      departamento,
+      servidorAlvo,
+      emissorOrigem,
+      dataDocumento,
+      conteudoTexto,
+      dadosEstruturados,
+      pdfNomeArquivo,
+      ...(pdfBase64 ? { pdfBase64 } : {}),
+    };
+
+    const endpointUrl = new URL('/api/integracao/receber-documento', destinoBase).toString();
+
+    try {
+      const upstream = await fetch(endpointUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-PMRC-Integration-Key': apiKey,
+        },
+        body: JSON.stringify(payloadBridge),
+        signal: AbortSignal.timeout(25000),
+      });
+
+      const rawText = await upstream.text();
+      let remoteData: Record<string, unknown> = {};
+      try {
+        remoteData = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+      } catch {
+        remoteData = { mensagem: rawText.slice(0, 400) };
+      }
+
+      if (!upstream.ok) {
+        const remoteErr =
+          (typeof remoteData.error === 'string' && remoteData.error) ||
+          (typeof remoteData.message === 'string' && remoteData.message) ||
+          (typeof remoteData.mensagem === 'string' && remoteData.mensagem) ||
+          `Docs PMRC respondeu HTTP ${upstream.status}.`;
+        res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
+          error: `Falha ao enviar ao Docs PMRC: ${remoteErr}`,
+          statusRemoto: upstream.status,
+        });
+        return;
+      }
+
+      const nestedData =
+        remoteData.data && typeof remoteData.data === 'object' && !Array.isArray(remoteData.data)
+          ? (remoteData.data as Record<string, unknown>)
+          : remoteData;
+
+      const protocolo =
+        (typeof nestedData.protocolo === 'string' && nestedData.protocolo) ||
+        (typeof remoteData.protocolo === 'string' && remoteData.protocolo) ||
+        (typeof nestedData.numeroProtocolo === 'string' && nestedData.numeroProtocolo) ||
+        `PMRC-${idExterno.slice(0, 12).toUpperCase()}`;
+
+      const hashSha256 =
+        (typeof nestedData.hashSha256 === 'string' && nestedData.hashSha256) ||
+        (typeof remoteData.hashSha256 === 'string' && remoteData.hashSha256) ||
+        (typeof nestedData.sha256 === 'string' && nestedData.sha256) ||
+        (typeof remoteData.sha256 === 'string' && remoteData.sha256) ||
+        (typeof nestedData.hash === 'string' && nestedData.hash) ||
+        hashSha256Local;
+
+      res.json({
+        ok: true,
+        protocolo,
+        hashSha256,
+        hashSha256Local,
+        pdfAnexado: Boolean(pdfBase64),
+        enviadoEm: new Date().toISOString(),
+        data: {
+          protocolo,
+          hashSha256,
+          ...nestedData,
+        },
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Erro de rede';
+      console.error('[API /api/integracao/enviar-docs-pmrc] erro de comunicação:', msg);
+      res.status(502).json({
+        error:
+          'Não foi possível conectar ao servidor do Docs PMRC no momento. Você pode baixar o pacote offline (.pmrc.json) para importação direta.',
+      });
+    }
+  }
+);
+
 // Tratamento JSON para uploads acima do limite ou corpo malformado em /api/*
 app.use('/api', (err: { status?: number; type?: string; message?: string }, _req: Request, res: Response, next: express.NextFunction) => {
   if (err?.type === 'entity.too.large' || err?.status === 413) {
     res.status(413).json({
-      error: 'O arquivo ou parte enviada excede o limite permitido para leitura em memória (máximo 200 MB no total).',
+      error: 'O arquivo ou pacote enviado excede o limite permitido pelo servidor.',
     });
     return;
   }
   if (err) {
     res.status(err.status || 400).json({
-      error: 'Requisição inválida ao servidor de importação.',
+      error: 'Requisição inválida ao servidor.',
     });
     return;
   }

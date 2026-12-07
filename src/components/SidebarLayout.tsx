@@ -13,12 +13,15 @@ import {
   Menu,
   X,
   ShieldCheck,
+  Megaphone,
 } from 'lucide-react';
 import type { PerfilUsuario, UsuarioPerfil } from '../types/database.ts';
 import { BRASAO_PMRC_URL } from '../services/templatesCatalog.ts';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 export type NavSectionId =
   | 'dashboard'
+  | 'convocacoes'
   | 'concursos'
   | 'cargos_pleitos'
   | 'documentos'
@@ -50,6 +53,14 @@ export const NAV_ITEMS: NavItemDef[] = [
       'operador_comunitario',
       'consulta_secretaria',
     ],
+  },
+  {
+    id: 'convocacoes',
+    label: 'Convocações',
+    screenTitle: 'Rotina de Convocações',
+    grupo: 'Módulos Operacionais',
+    icon: Megaphone,
+    allowedRoles: ['admin_rh', 'operador_concursos'],
   },
   {
     id: 'concursos',
@@ -260,7 +271,8 @@ export function SidebarLayout({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <PWAInstallButton />
             <button
               type="button"
               onClick={onOpenAssistant}

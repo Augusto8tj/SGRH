@@ -6,10 +6,12 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileJson,
   FileText,
   Loader2,
   Plus,
   Search,
+  Send,
   X,
 } from 'lucide-react';
 import type {
@@ -50,6 +52,13 @@ import {
   CATALOGO_MODELOS_PADRAO,
   DADOS_INSTITUCIONAIS_PADRAO,
 } from '../services/templatesCatalog.ts';
+import { DocsPmrcBridgeModal } from '../components/DocsPmrcBridgeModal.tsx';
+import {
+  exportarPacoteOfflinePmrcJson,
+  inferirCategoriaPmrcPorTipo,
+  montarPayloadInicialPmrc,
+  type PmrcBridgeDraftInput,
+} from '../services/docsPmrcBridge.ts';
 
 interface ApenadosPageProps {
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
@@ -149,6 +158,8 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
     assunto: '',
     textoCorpo: '',
   });
+  const [preparandoPmrc, setPreparandoPmrc] = useState(false);
+  const [pmrcDraft, setPmrcDraft] = useState<PmrcBridgeDraftInput | null>(null);
 
   async function carregarTudo() {
     setLoading(true);
@@ -459,6 +470,73 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
         ? 'HTML limpo copiado! Cole diretamente no editor do SEI.'
         : 'Não foi possível copiar para a área de transferência.'
     );
+  }
+
+  async function gerarDraftPmrcExpediente(): Promise<PmrcBridgeDraftInput | null> {
+    if (!docAlvo) return null;
+    const labelTipo =
+      TIPOS_EXPEDIENTE_APENADO.find((t) => t.tipo === formDoc.tipoDocumento)?.label ||
+      'Expediente Oficial';
+    const blob = await gerarPdfTextoOficial({
+      titulo: labelTipo.toUpperCase(),
+      subtitulo: `Processo Judicial ${docAlvo.processoJudicial} • SEI: ${formDoc.seiNup || 'N/I'}`,
+      corpo: formDoc.textoCorpo,
+      config: {
+        orgaoNome: configs.institucional_prefeitura?.orgaoNome,
+        cnpj: configs.institucional_prefeitura?.cnpj,
+        enderecoInstitucional: configs.institucional_prefeitura?.enderecoInstitucional,
+      },
+    });
+    const nomeArquivo = `${formDoc.tipoDocumento}_${docAlvo.nome.replace(/\s+/g, '_')}.pdf`;
+    const inferido = inferirCategoriaPmrcPorTipo(labelTipo);
+    return {
+      idExterno: `SGRH-APENADO-${docAlvo.id || 'REG'}-${formDoc.tipoDocumento}-${Date.now()}`,
+      numeroExterno: formDoc.numero ? `${formDoc.numero}/${formDoc.ano}` : String(formDoc.ano),
+      titulo: `${labelTipo.toUpperCase()}${formDoc.numero ? ` Nº ${formDoc.numero}/${formDoc.ano}` : ''}`,
+      assunto: formDoc.assunto || `${labelTipo} — ${docAlvo.nome}`,
+      processoSei: formDoc.seiNup || docAlvo.seiNup || '',
+      secretaria: docAlvo.secretariaLotacao || 'Secretaria Municipal de Administração',
+      categoriaOrigem: inferido.categoriaOrigem,
+      tipoDocumentoSugerido: inferido.tipoDocumentoSugerido,
+      servidorAlvo: {
+        nome: docAlvo.nome,
+        matricula: '',
+        cargo: `Prestador de Serviços Comunitários (Proc. ${docAlvo.processoJudicial})`,
+      },
+      dataDocumento: hojeISO(),
+      conteudoTexto: formDoc.textoCorpo,
+      dadosEstruturados: {
+        tipoMovimentacao: labelTipo,
+        vigenciaInicio: formatarDataBR(docAlvo.dataInicio),
+        vigenciaFim: formatarDataBR(docAlvo.dataFinalPrevista),
+        lotacao: docAlvo.localLotacao || docAlvo.secretariaLotacao || 'PMRC',
+        vinculo: 'Serviços Comunitários (TJ-RJ)',
+        baseLegal: `Processo Judicial ${docAlvo.processoJudicial} (${docAlvo.varaComarca || 'TJ-RJ'})`,
+      },
+      pdfNomeArquivo: nomeArquivo,
+      pdfBlob: blob,
+    };
+  }
+
+  async function handleIntegrarDocsPmrcExpediente(somenteExportarJson = false) {
+    setPreparandoPmrc(true);
+    try {
+      const draft = await gerarDraftPmrcExpediente();
+      if (!draft) return;
+      if (somenteExportarJson) {
+        const res = await exportarPacoteOfflinePmrcJson(
+          montarPayloadInicialPmrc(draft),
+          draft.pdfBlob
+        );
+        onNotify('sucesso', `Pacote offline ${res.nomeArquivo} baixado (PMRC_BRIDGE_V1).`);
+      } else {
+        setPmrcDraft(draft);
+      }
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao preparar envio ao Docs PMRC.');
+    } finally {
+      setPreparandoPmrc(false);
+    }
   }
 
   async function handleBaixarPdfExpediente() {
@@ -1115,25 +1193,47 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
                     <button
                       type="button"
                       onClick={() => void handleCopiarSei()}
-                      className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg"
+                      className="min-h-[40px] inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg whitespace-nowrap"
                     >
-                      <Copy className="w-4 h-4" />
+                      <Copy className="w-3.5 h-3.5" />
                       Copiar HTML SEI
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleBaixarPdfExpediente()}
-                      className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                      className="min-h-[40px] inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap"
                     >
-                      <Download className="w-4 h-4" />
-                      Baixar PDF com Brasão
+                      <Download className="w-3.5 h-3.5" />
+                      Baixar PDF
+                    </button>
+                    <button
+                      type="button"
+                      disabled={preparandoPmrc}
+                      onClick={() => void handleIntegrarDocsPmrcExpediente(false)}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-lg whitespace-nowrap"
+                    >
+                      {preparandoPmrc ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      Enviar ao Docs PMRC
+                    </button>
+                    <button
+                      type="button"
+                      disabled={preparandoPmrc}
+                      onClick={() => void handleIntegrarDocsPmrcExpediente(true)}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-50 rounded-lg whitespace-nowrap"
+                    >
+                      <FileJson className="w-3.5 h-3.5" />
+                      Exportar (.pmrc.json)
                     </button>
                   </div>
 
                   <button
                     type="submit"
                     disabled={salvandoDoc}
-                    className="min-h-[40px] px-5 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg"
+                    className="min-h-[40px] px-4 py-2 text-sm font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap"
                   >
                     {salvandoDoc ? 'Registrando...' : 'Salvar no Histórico'}
                   </button>
@@ -1185,6 +1285,13 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
           </div>
         </div>
       )}
+
+      <DocsPmrcBridgeModal
+        aberto={Boolean(pmrcDraft)}
+        draft={pmrcDraft}
+        onClose={() => setPmrcDraft(null)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Download, FilePlus2, Loader2, X } from 'lucide-react';
+import { Copy, Download, FileJson, FilePlus2, Loader2, Send, X } from 'lucide-react';
 import type {
   Candidato,
   ConfiguracaoRH,
@@ -26,6 +26,13 @@ import {
   interpolarTemplate,
 } from '../services/documentEngine.ts';
 import { CATALOGO_MODELOS_PADRAO } from '../services/templatesCatalog.ts';
+import { DocsPmrcBridgeModal } from '../components/DocsPmrcBridgeModal.tsx';
+import {
+  exportarPacoteOfflinePmrcJson,
+  inferirCategoriaPmrcPorTipo,
+  montarPayloadInicialPmrc,
+  type PmrcBridgeDraftInput,
+} from '../services/docsPmrcBridge.ts';
 
 interface CentralDocumentosPageProps {
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
@@ -33,6 +40,11 @@ interface CentralDocumentosPageProps {
 }
 
 const TIPOS_DOCUMENTO = [
+  'Portaria de Pessoal',
+  'Certidão de Tempo de Serviço (CTS)',
+  'Declaração Funcional',
+  'Concessão de Benefício RH / Despacho',
+  'Termo de Posse e Entrada em Exercício',
   'Convocação',
   'Convocação CP',
   'Convocação CP - Temporária',
@@ -54,6 +66,8 @@ export function CentralDocumentosPage({
   const [configs, setConfigs] = useState<Record<string, ConfiguracaoRH>>({});
   const [modalNovo, setModalNovo] = useState(false);
   const [salvando, setSalvando] = useState(false);
+  const [preparandoPmrcId, setPreparandoPmrcId] = useState<string | null>(null);
+  const [pmrcDraft, setPmrcDraft] = useState<PmrcBridgeDraftInput | null>(null);
 
   const [form, setForm] = useState({
     modulo: 'concursos' as ModuloRH,
@@ -178,9 +192,16 @@ export function CentralDocumentosPage({
     );
   }
 
-  async function handleBaixarPdf(docItem: DocumentoRH) {
+  async function gerarPdfDocumentoItem(
+    docItem: Omit<DocumentoRH, 'createdBy' | 'createdAt' | 'updatedAt'>
+  ): Promise<{
+    blob: Blob;
+    nomeArquivo: string;
+    titulo: string;
+  }> {
+    const titulo = `${docItem.tipoDocumento.toUpperCase()}${docItem.numero ? ` Nº ${docItem.numero}/${docItem.ano}` : ''}`;
     const blob = await gerarPdfTextoOficial({
-      titulo: `${docItem.tipoDocumento.toUpperCase()}${docItem.numero ? ` Nº ${docItem.numero}/${docItem.ano}` : ''}`,
+      titulo,
       subtitulo: docItem.seiNup ? `Processo SEI: ${docItem.seiNup}` : docItem.assunto,
       corpo: docItem.textoHtml || docItem.assunto,
       config: {
@@ -189,13 +210,109 @@ export function CentralDocumentosPage({
         enderecoInstitucional: configs.institucional_prefeitura?.enderecoInstitucional,
       },
     });
-    baixarBlob(blob, `${docItem.tipoDocumento}_${docItem.numero || docItem.id}.pdf`);
+    const nomeArquivo = `${docItem.tipoDocumento}_${docItem.numero || docItem.id || docItem.ano}`
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .concat('.pdf');
+    return { blob, nomeArquivo, titulo };
+  }
+
+  async function handleBaixarPdf(docItem: DocumentoRH) {
+    const { blob, nomeArquivo } = await gerarPdfDocumentoItem(docItem);
+    baixarBlob(blob, nomeArquivo);
     await registrarAuditoriaLGPD({
       acao: 'exportar_pdf',
       entidade: 'documentos_rh',
       entidadeId: docItem.id,
       resumo: `Exportado PDF oficial: ${docItem.tipoDocumento} — ${docItem.assunto}`,
     });
+  }
+
+  async function montarDraftPmrcDeDocumento(
+    docItem: Omit<DocumentoRH, 'createdBy' | 'createdAt' | 'updatedAt'>
+  ): Promise<PmrcBridgeDraftInput> {
+    const { blob, nomeArquivo, titulo } = await gerarPdfDocumentoItem(docItem);
+    const inferido = inferirCategoriaPmrcPorTipo(docItem.tipoDocumento);
+    const cand = docItem.candidatoId
+      ? candidatos.find((c) => c.id === docItem.candidatoId)
+      : undefined;
+    return {
+      idExterno: docItem.id || `SGRH-DOC-${Date.now()}`,
+      numeroExterno: docItem.numero ? `${docItem.numero}/${docItem.ano}` : String(docItem.ano),
+      titulo,
+      assunto: docItem.assunto,
+      processoSei: docItem.seiNup || '',
+      secretaria: docItem.secretaria || cand?.secretariaDestino || 'Secretaria Municipal de Administração',
+      categoriaOrigem: inferido.categoriaOrigem,
+      tipoDocumentoSugerido: inferido.tipoDocumentoSugerido,
+      servidorAlvo: {
+        nome: docItem.candidatoNome || cand?.nome || '',
+        matricula: '',
+        cargo: cand?.cargoNome || '',
+      },
+      dataDocumento: docItem.dataEmissao || hojeISO(),
+      conteudoTexto: docItem.textoHtml || docItem.assunto,
+      dadosEstruturados: {
+        tipoMovimentacao: docItem.tipoDocumento,
+        lotacao: docItem.secretaria || cand?.secretariaDestino || 'Secretaria Municipal de Administração',
+        vinculo: docItem.modulo === 'estagios' ? 'Estagiário (Lei 11.788/2008)' : 'Estatutário Efetivo',
+      },
+      pdfNomeArquivo: nomeArquivo,
+      pdfBlob: blob,
+    };
+  }
+
+  async function handleAbrirDocsPmrc(docItem: DocumentoRH) {
+    setPreparandoPmrcId(docItem.id || 'novo');
+    try {
+      const draft = await montarDraftPmrcDeDocumento(docItem);
+      setPmrcDraft(draft);
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao preparar envio ao Docs PMRC.');
+    } finally {
+      setPreparandoPmrcId(null);
+    }
+  }
+
+  async function handleAbrirDocsPmrcNovoRascunho(somenteExportarJson = false) {
+    if (!form.assunto.trim()) {
+      onNotify('erro', 'Preencha o Assunto do documento antes de integrar com o Docs PMRC.');
+      return;
+    }
+    setPreparandoPmrcId('novo_modal');
+    try {
+      const cand = candidatos.find((c) => c.id === form.candidatoId);
+      const docSimulado: Omit<DocumentoRH, 'createdBy' | 'createdAt' | 'updatedAt'> = {
+        id: `SGRH-NEW-${Date.now()}`,
+        modulo: form.modulo,
+        tipoDocumento: form.tipoDocumento,
+        numero: form.numero || undefined,
+        ano: form.ano,
+        seiNup: form.seiNup || undefined,
+        secretaria: form.secretaria || cand?.secretariaDestino || undefined,
+        assunto: form.assunto,
+        textoHtml: form.textoHtml || form.assunto,
+        candidatoId: cand?.id,
+        candidatoNome: cand?.nome,
+        editalCodigo: cand?.editalCodigo,
+        eventoComparecimento: form.eventoComparecimento || undefined,
+        dataEmissao: form.dataEmissao || hojeISO(),
+        status: 'emitido',
+      };
+      const draft = await montarDraftPmrcDeDocumento(docSimulado);
+      if (somenteExportarJson) {
+        const res = await exportarPacoteOfflinePmrcJson(
+          montarPayloadInicialPmrc(draft),
+          draft.pdfBlob
+        );
+        onNotify('sucesso', `Pacote offline ${res.nomeArquivo} baixado (PMRC_BRIDGE_V1).`);
+      } else {
+        setPmrcDraft(draft);
+      }
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao preparar pacote Docs PMRC.');
+    } finally {
+      setPreparandoPmrcId(null);
+    }
   }
 
   return (
@@ -271,7 +388,7 @@ export function CentralDocumentosPage({
                       {formatarDataBR(d.dataEmissao)}
                     </td>
                     <td className="py-3 px-4">
-                      <div className="flex items-center justify-end gap-1.5">
+                      <div className="flex items-center justify-end gap-1.5 flex-wrap">
                         <button
                           type="button"
                           onClick={() => handleCopiarSEI(d)}
@@ -287,6 +404,19 @@ export function CentralDocumentosPage({
                         >
                           <Download className="w-3.5 h-3.5" />
                           PDF Brasão
+                        </button>
+                        <button
+                          type="button"
+                          disabled={preparandoPmrcId === d.id}
+                          onClick={() => void handleAbrirDocsPmrc(d)}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                        >
+                          {preparandoPmrcId === d.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
+                          )}
+                          Docs PMRC
                         </button>
                       </div>
                     </td>
@@ -441,27 +571,61 @@ export function CentralDocumentosPage({
                 </div>
               </div>
 
-              <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setModalNovo(false)}
-                  className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={salvando}
-                  className="px-5 py-2 bg-blue-900 hover:bg-blue-800 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2"
-                >
-                  {salvando && <Loader2 className="w-4 h-4 animate-spin" />}
-                  Emitir e salvar
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-200">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={preparandoPmrcId === 'novo_modal'}
+                    onClick={() => void handleAbrirDocsPmrcNovoRascunho(false)}
+                    className="px-3.5 py-2 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    {preparandoPmrcId === 'novo_modal' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    Enviar ao Docs PMRC
+                  </button>
+                  <button
+                    type="button"
+                    disabled={preparandoPmrcId === 'novo_modal'}
+                    onClick={() => void handleAbrirDocsPmrcNovoRascunho(true)}
+                    className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <FileJson className="w-3.5 h-3.5" />
+                    Exportar (.pmrc.json)
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setModalNovo(false)}
+                    className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={salvando}
+                    className="px-5 py-2 bg-blue-900 hover:bg-blue-800 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2"
+                  >
+                    {salvando && <Loader2 className="w-4 h-4 animate-spin" />}
+                    Emitir e salvar
+                  </button>
+                </div>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <DocsPmrcBridgeModal
+        aberto={Boolean(pmrcDraft)}
+        draft={pmrcDraft}
+        onClose={() => setPmrcDraft(null)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

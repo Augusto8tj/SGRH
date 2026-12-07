@@ -5,12 +5,14 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileJson,
   FileText,
   FolderPlus,
   Loader2,
   Lock,
   Plus,
   Search,
+  Send,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -67,6 +69,12 @@ import {
   CATALOGO_MODELOS_PADRAO,
   DADOS_INSTITUCIONAIS_PADRAO,
 } from '../services/templatesCatalog.ts';
+import { DocsPmrcBridgeModal } from '../components/DocsPmrcBridgeModal.tsx';
+import {
+  exportarPacoteOfflinePmrcJson,
+  montarPayloadInicialPmrc,
+  type PmrcBridgeDraftInput,
+} from '../services/docsPmrcBridge.ts';
 
 interface EstagiosPageProps {
   perfil: UsuarioPerfil;
@@ -182,6 +190,8 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
   const [confirmandoFinalizar, setConfirmandoFinalizar] = useState(false);
   const [finalizandoFolha, setFinalizandoFolha] = useState(false);
   const [exportandoZip, setExportandoZip] = useState(false);
+  const [preparandoPmrcKey, setPreparandoPmrcKey] = useState<string | null>(null);
+  const [pmrcDraft, setPmrcDraft] = useState<PmrcBridgeDraftInput | null>(null);
 
   // Modal Lançamento
   const [modalLancAberto, setModalLancAberto] = useState(false);
@@ -487,6 +497,82 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
     }
   }
 
+  async function handleCartaApresentacaoDocsPmrc(est: Estagiario) {
+    const key = `carta-${est.id || est.nome}`;
+    setPreparandoPmrcKey(key);
+    try {
+      const contratos = est.id ? await listarContratosEstagiario(est.id) : [];
+      const ativo = contratos.find((c) => c.ativo) || contratos[0];
+      const tpl = CATALOGO_MODELOS_PADRAO.find((m) => m.codigo === 'estagio_carta_apresentacao');
+      const assinantes = configs.assinantes_oficiais;
+      const corpo = interpolarTemplate(tpl?.corpoTemplate || '', {
+        SECRETARIA: est.secretaria,
+        ESTAGIARIO_NOME: est.nome,
+        ESTAGIARIO_CPF_MASCARADO: est.cpfMascarado || mascararCPF(est.cpf),
+        CURSO: est.curso || 'Não informado',
+        INSTITUICAO_ENSINO: est.instituicaoEnsino || 'Instituição de Ensino',
+        NUMERO_CONTRATO: ativo?.numeroContrato || 'Pendente de registro',
+        DATA_INICIO: ativo ? formatarDataBR(ativo.dataInicio) : '__/__/____',
+        DATA_FINAL: ativo ? formatarDataBR(ativo.dataFinal) : '__/__/____',
+        TUTOR_NOME: est.tutorNome || 'A definir pela Secretaria',
+        DATA_EXTENSO: formatarDataExtensoPTBR(),
+        ASSINANTE_DIRETOR_NOME:
+          assinantes?.assinanteDiretorNome || DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorNome,
+        ASSINANTE_DIRETOR_CARGO:
+          assinantes?.assinanteDiretorCargo || DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorCargo,
+      });
+
+      const blob = await gerarPdfTextoOficial({
+        titulo: 'CARTA DE APRESENTAÇÃO DE ESTAGIÁRIO',
+        subtitulo: `Termo de Compromisso CIEE • ${est.secretaria}`,
+        corpo,
+        config: {
+          orgaoNome: configs.institucional_prefeitura?.orgaoNome,
+          cnpj: configs.institucional_prefeitura?.cnpj,
+          enderecoInstitucional: configs.institucional_prefeitura?.enderecoInstitucional,
+        },
+      });
+
+      setPmrcDraft({
+        idExterno: `SGRH-EST-CARTA-${est.id || Date.now()}`,
+        numeroExterno: ativo?.numeroContrato || '',
+        titulo: `Carta de Apresentação de Estagiário — ${est.nome}`,
+        assunto: `Apresentação de Estagiário CIEE (${est.secretaria})`,
+        processoSei: ativo?.seiNup || est.seiNup || '',
+        secretaria: est.secretaria,
+        categoriaOrigem: 'DECLARACAO_FUNCIONAL',
+        tipoDocumentoSugerido: 'DECLARACAO',
+        servidorAlvo: {
+          nome: est.nome,
+          matricula: ativo?.numeroContrato || '',
+          cargo: `Estagiário — ${est.curso || NIVEL_LABELS[est.nivel]}`,
+        },
+        dataDocumento: hojeISO(),
+        conteudoTexto: corpo,
+        dadosEstruturados: {
+          tipoMovimentacao: 'Carta de Apresentação de Estagiário',
+          vigenciaInicio: ativo ? formatarDataBR(ativo.dataInicio) : '',
+          vigenciaFim: ativo ? formatarDataBR(ativo.dataFinal) : '',
+          lotacao: est.secretaria,
+          vinculo:
+            est.tipoRemuneracao === 'remunerado'
+              ? 'Estagiário Remunerado (CIEE)'
+              : 'Estágio Obrigatório Não Remunerado',
+          baseLegal: 'Lei Federal nº 11.788/2008 (Lei do Estágio)',
+        },
+        pdfNomeArquivo: `Carta_Apresentacao_${est.nome.replace(/\s+/g, '_')}.pdf`,
+        pdfBlob: blob,
+      });
+    } catch (err) {
+      onNotify(
+        'erro',
+        err instanceof Error ? err.message : 'Erro ao preparar Carta de Apresentação para o Docs PMRC.'
+      );
+    } finally {
+      setPreparandoPmrcKey(null);
+    }
+  }
+
   async function handleCriarNovaFolha(e: React.FormEvent) {
     e.preventDefault();
     setCriandoFolha(true);
@@ -651,6 +737,89 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao gerar pacote de transparência.');
     } finally {
       setExportandoZip(false);
+    }
+  }
+
+  async function handleFolhaEstagioDocsPmrc(somenteExportarJson = false) {
+    if (!folhaAtual) return;
+    setPreparandoPmrcKey('folha');
+    try {
+      const compExtenso = `${nomeMesPTBR(folhaAtual.mes)} de ${folhaAtual.ano}`;
+      const custoGlobal = totaisFolhaAtual.totalLiquido + totaisFolhaAtual.totalTaxaCiee;
+      const corpo = [
+        `MEMORANDO — FOLHA DE PAGAMENTO DE ESTAGIÁRIOS (${folhaAtual.competencia})`,
+        '',
+        `Encaminhamos a Folha de Pagamento de Estagiários referente à competência ${compExtenso}, contemplando ${totaisFolhaAtual.totalEstagiarios} estagiário(s) incluído(s) em folha (${totaisFolhaAtual.totalForaDaFolha} marcado(s) fora da folha).`,
+        '',
+        `Total Líquido (Bolsa + Transporte + Recesso): ${formatarMoedaBRL(totaisFolhaAtual.totalLiquido)}`,
+        `Taxa Administrativa CIEE: ${formatarMoedaBRL(totaisFolhaAtual.totalTaxaCiee)}`,
+        `Valor Global do Empenho: ${formatarMoedaBRL(custoGlobal)}`,
+        `Regra aplicada: ${FORMULA_LABELS[folhaAtual.formulaRegra]}`,
+        folhaAtual.seiNup ? `Processo SEI: ${folhaAtual.seiNup}` : '',
+        '',
+        formatarDataExtensoPTBR(),
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const blob = await gerarPdfTextoOficial({
+        titulo: `MEMORANDO — FOLHA DE ESTAGIÁRIOS (${folhaAtual.competencia})`,
+        subtitulo: `Competência: ${compExtenso} • SEI: ${folhaAtual.seiNup || 'A informar'}`,
+        corpo,
+        config: {
+          orgaoNome: configs.institucional_prefeitura?.orgaoNome,
+          cnpj: configs.institucional_prefeitura?.cnpj,
+          enderecoInstitucional: configs.institucional_prefeitura?.enderecoInstitucional,
+        },
+      });
+
+      const draft: PmrcBridgeDraftInput = {
+        idExterno: `SGRH-FOPAG-EST-${folhaAtual.id || folhaAtual.competencia}`,
+        numeroExterno: folhaAtual.competencia,
+        titulo: `Memorando Folha de Pagamento de Estagiários — ${folhaAtual.competencia}`,
+        assunto: `Folha de Pagamento de Estagiários CIEE (${compExtenso})`,
+        processoSei: folhaAtual.seiNup || '',
+        secretaria: 'Secretaria Municipal de Administração',
+        categoriaOrigem: 'CONCESSAO_BENEFICIO_RH',
+        tipoDocumentoSugerido: 'MEMORANDO',
+        servidorAlvo: {
+          nome: `${totaisFolhaAtual.totalEstagiarios} Estagiário(s) na competência ${folhaAtual.competencia}`,
+          matricula: '',
+          cargo: 'Estagiários (CIEE)',
+        },
+        dataDocumento: hojeISO(),
+        conteudoTexto: corpo,
+        dadosEstruturados: {
+          tipoMovimentacao: 'Fechamento de Folha de Pagamento de Estagiários',
+          vigenciaInicio: `01/${String(folhaAtual.mes).padStart(2, '0')}/${folhaAtual.ano}`,
+          vigenciaFim: '',
+          lotacao: 'Prefeitura Municipal de Rio Claro (Multissecretarias)',
+          vinculo: 'Estagiário CIEE (Lei 11.788/2008)',
+          baseLegal: 'Lei Federal nº 11.788/2008 e Contrato Administrativo CIEE',
+          totalEstagiarios: totaisFolhaAtual.totalEstagiarios,
+          totalLiquido: totaisFolhaAtual.totalLiquido,
+          totalTaxaCiee: totaisFolhaAtual.totalTaxaCiee,
+        },
+        pdfNomeArquivo: `Memorando_FoPag_Estagiarios_${folhaAtual.competencia}.pdf`,
+        pdfBlob: blob,
+      };
+
+      if (somenteExportarJson) {
+        const res = await exportarPacoteOfflinePmrcJson(
+          montarPayloadInicialPmrc(draft),
+          draft.pdfBlob
+        );
+        onNotify('sucesso', `Pacote offline ${res.nomeArquivo} baixado (PMRC_BRIDGE_V1).`);
+      } else {
+        setPmrcDraft(draft);
+      }
+    } catch (err) {
+      onNotify(
+        'erro',
+        err instanceof Error ? err.message : 'Erro ao preparar Memorando da Folha para o Docs PMRC.'
+      );
+    } finally {
+      setPreparandoPmrcKey(null);
     }
   }
 
@@ -889,6 +1058,19 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
                             </button>
                             <button
                               type="button"
+                              disabled={preparandoPmrcKey === `carta-${est.id || est.nome}`}
+                              onClick={() => void handleCartaApresentacaoDocsPmrc(est)}
+                              className="px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              {preparandoPmrcKey === `carta-${est.id || est.nome}` ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Send className="w-3.5 h-3.5" />
+                              )}
+                              Docs PMRC
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => abrirModalEditarEstagiario(est)}
                               className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-md whitespace-nowrap"
                             >
@@ -999,6 +1181,30 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
                     <Download className="w-4 h-4" />
                   )}
                   Exportar 4 PDFs Transparência (.zip)
+                </button>
+
+                <button
+                  type="button"
+                  disabled={preparandoPmrcKey === 'folha'}
+                  onClick={() => void handleFolhaEstagioDocsPmrc(false)}
+                  className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-lg whitespace-nowrap"
+                >
+                  {preparandoPmrcKey === 'folha' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-4 h-4" />
+                  )}
+                  Enviar ao Docs PMRC
+                </button>
+
+                <button
+                  type="button"
+                  disabled={preparandoPmrcKey === 'folha'}
+                  onClick={() => void handleFolhaEstagioDocsPmrc(true)}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-50 rounded-lg whitespace-nowrap"
+                >
+                  <FileJson className="w-4 h-4 text-slate-600" />
+                  Exportar (.pmrc.json)
                 </button>
               </div>
             )}
@@ -2051,6 +2257,13 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
           </div>
         </div>
       )}
+
+      <DocsPmrcBridgeModal
+        aberto={Boolean(pmrcDraft)}
+        draft={pmrcDraft}
+        onClose={() => setPmrcDraft(null)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }
