@@ -386,18 +386,18 @@ export function ConfiguracoesPage({
       {/* ABA 1: PARÂMETROS & ASSINANTES */}
       {subtab === 'parametros' && (
         <div className="space-y-6">
-          {/* Preferência Pessoal de Cor (disponível para todos os perfis) */}
+          {/* Preferência Pessoal de Cor, Fundo e Tipografia (disponível para todos os perfis) */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-start gap-2.5">
                 <Palette className="w-5 h-5 text-blue-900 shrink-0 mt-0.5" />
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    Aparência e Cores do Sistema
+                    Aparência, Cores de Fundo e Tipografia
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Escolha a cor de sua preferência para todo o SGRH. A seleção fica salva neste
-                    dispositivo.
+                    Cada opção altera a cor principal, o fundo das telas e a família tipográfica de
+                    todo o SGRH. Sua escolha fica salva neste dispositivo.
                   </p>
                 </div>
               </div>
@@ -412,29 +412,35 @@ export function ConfiguracoesPage({
                     type="button"
                     onClick={() => {
                       setTheme(item.id);
-                      onNotify('sucesso', `Tema alterado para ${item.nome}.`);
+                      onNotify('sucesso', `Aparência alterada para ${item.nome} (${item.fontLabel}).`);
                     }}
                     aria-pressed={ativo}
-                    className={`text-left p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-3 min-h-[104px] ${
+                    className={`text-left p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-3 ${
                       ativo
-                        ? 'border-blue-900 bg-blue-50/60 ring-2 ring-blue-900/15'
-                        : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
+                        ? 'border-blue-900 ring-2 ring-blue-900/20'
+                        : 'border-slate-200 hover:border-slate-300'
                     }`}
+                    style={{ backgroundColor: item.canvasHex }}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <span
                           className="w-6 h-6 rounded-md border border-black/10 shrink-0"
                           style={{ backgroundColor: item.primaryHex }}
+                          title="Cor principal"
                         />
                         <span
                           className="w-3.5 h-6 rounded-md border border-black/10 shrink-0"
                           style={{ backgroundColor: item.accentHex }}
+                          title="Cor de destaque"
                         />
                         <span
-                          className="w-3.5 h-6 rounded-md border border-slate-200 shrink-0"
-                          style={{ backgroundColor: item.tintHex }}
-                        />
+                          className="w-6 h-6 rounded-md border border-slate-300/80 shrink-0 bg-white flex items-center justify-center text-[11px] font-bold text-slate-800"
+                          style={{ fontFamily: item.fontDisplayCss }}
+                          title={`Fonte: ${item.fontLabel}`}
+                        >
+                          Aa
+                        </span>
                       </div>
                       {ativo && (
                         <span className="w-5 h-5 rounded-full bg-blue-900 text-white inline-flex items-center justify-center shrink-0">
@@ -442,10 +448,16 @@ export function ConfiguracoesPage({
                         </span>
                       )}
                     </div>
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">{item.nome}</p>
-                      <p className="text-xs text-slate-500 mt-0.5 leading-snug">
-                        {item.descricao}
+                    <div className="bg-white/90 rounded-lg p-2.5 border border-black/5 space-y-1">
+                      <p
+                        className="text-sm font-bold text-slate-900 leading-tight"
+                        style={{ fontFamily: item.fontDisplayCss }}
+                      >
+                        {item.nome}
+                      </p>
+                      <p className="text-[11px] text-slate-600 leading-snug">{item.descricao}</p>
+                      <p className="text-[10px] font-mono text-slate-500 pt-0.5 truncate">
+                        Fonte: {item.fontLabel}
                       </p>
                     </div>
                   </button>

@@ -13,7 +13,11 @@
 
 html[data-theme="azul"],
 :root {
-  --sgrh-canvas: #f8fafc;
+  --sgrh-canvas: #eef4fc;
+  --sgrh-sidebar-bg: #f8fbff;
+  --sgrh-header-bg: rgba(255, 255, 255, 0.94);
+  --sgrh-font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --sgrh-font-sans: "Public Sans", system-ui, -apple-system, sans-serif;
   --color-blue-50: #eff6ff;
   --color-blue-100: #dbeafe;
   --color-blue-200: #bfdbfe;
@@ -28,7 +32,11 @@ html[data-theme="azul"],
 }
 
 html[data-theme="esmeralda"] {
-  --sgrh-canvas: #f7faf8;
+  --sgrh-canvas: #edf7f2;
+  --sgrh-sidebar-bg: #f6fcf9;
+  --sgrh-header-bg: rgba(250, 254, 252, 0.94);
+  --sgrh-font-display: "Outfit", system-ui, -apple-system, sans-serif;
+  --sgrh-font-sans: "Nunito Sans", system-ui, -apple-system, sans-serif;
   --color-blue-50: #ecfdf5;
   --color-blue-100: #d1fae5;
   --color-blue-200: #a7f3d0;
@@ -43,7 +51,11 @@ html[data-theme="esmeralda"] {
 }
 
 html[data-theme="vinho"] {
-  --sgrh-canvas: #faf8f8;
+  --sgrh-canvas: #fbf1f3;
+  --sgrh-sidebar-bg: #fff8f9;
+  --sgrh-header-bg: rgba(255, 251, 252, 0.94);
+  --sgrh-font-display: "Source Serif 4", Georgia, Cambria, serif;
+  --sgrh-font-sans: "Source Sans 3", system-ui, -apple-system, sans-serif;
   --color-blue-50: #fff1f2;
   --color-blue-100: #ffe4e6;
   --color-blue-200: #fecdd3;
@@ -58,7 +70,11 @@ html[data-theme="vinho"] {
 }
 
 html[data-theme="grafite"] {
-  --sgrh-canvas: #f7f7f8;
+  --sgrh-canvas: #eceef2;
+  --sgrh-sidebar-bg: #f8f9fb;
+  --sgrh-header-bg: rgba(250, 251, 252, 0.94);
+  --sgrh-font-display: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  --sgrh-font-sans: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
   --color-blue-50: #f1f5f9;
   --color-blue-100: #e2e8f0;
   --color-blue-200: #cbd5e1;
@@ -74,21 +90,23 @@ html[data-theme="grafite"] {
 
 @layer base {
   html {
-    font-family: var(--font-sans);
+    font-family: var(--sgrh-font-sans);
     color: #0f172a;
-    background-color: var(--sgrh-canvas, #f8fafc);
+    background-color: var(--sgrh-canvas, #eef4fc);
     -webkit-tap-highlight-color: transparent;
   }
 
   body {
-    background-color: var(--sgrh-canvas, #f8fafc);
+    font-family: var(--sgrh-font-sans);
+    background-color: var(--sgrh-canvas, #eef4fc);
+    transition: background-color 180ms ease;
   }
 
   h1,
   h2,
   h3,
   h4 {
-    font-family: var(--font-display);
+    font-family: var(--sgrh-font-display);
     text-wrap: balance;
   }
 

@@ -14,13 +14,10 @@ import {
   X,
   ShieldCheck,
   Megaphone,
-  Check,
-  Palette,
 } from 'lucide-react';
 import type { PerfilUsuario, UsuarioPerfil } from '../types/database.ts';
 import { BRASAO_PMRC_URL } from '../services/templatesCatalog.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
-import { SGRH_THEMES, useSgrhTheme } from '../contexts/ThemeContext.tsx';
 
 export type NavSectionId =
   | 'dashboard'
@@ -168,7 +165,6 @@ export function SidebarLayout({
 }: SidebarLayoutProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [brasaoError, setBrasaoError] = useState(false);
-  const { theme, themeMeta, setTheme } = useSgrhTheme();
 
   const visibleItems = NAV_ITEMS.filter((item) => item.allowedRoles.includes(perfil.perfil));
   const currentItem = visibleItems.find((i) => i.id === activeSection) ?? visibleItems[0];
@@ -182,7 +178,7 @@ export function SidebarLayout({
 
   function renderNavContent(isDrawer = false) {
     return (
-      <div className="flex flex-col h-full bg-white border-r border-slate-200">
+      <div className="flex flex-col h-full bg-[var(--sgrh-sidebar-bg)] border-r border-slate-200/90 transition-colors">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             {!brasaoError ? (
@@ -250,47 +246,10 @@ export function SidebarLayout({
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200 space-y-3.5 bg-slate-50/60">
-          {/* Seletor rápido das 4 cores institucionais */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
-                <Palette className="w-3.5 h-3.5 text-blue-900" />
-                Cor do sistema
-              </span>
-              <span className="text-[11px] font-medium text-slate-500 truncate">
-                {themeMeta.nome}
-              </span>
-            </div>
-            <div className="grid grid-cols-4 gap-2" role="radiogroup" aria-label="Escolher cor do sistema">
-              {SGRH_THEMES.map((item) => {
-                const ativo = theme === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={ativo}
-                    title={item.nome}
-                    aria-label={`Aplicar cor ${item.nome}`}
-                    onClick={() => setTheme(item.id)}
-                    className={`h-8 rounded-lg border transition-all flex items-center justify-center ${
-                      ativo
-                        ? 'ring-2 ring-offset-1 ring-slate-900 border-transparent scale-[1.03]'
-                        : 'border-black/15 opacity-85 hover:opacity-100'
-                    }`}
-                    style={{ backgroundColor: item.primaryHex }}
-                  >
-                    {ativo && <Check className="w-3.5 h-3.5 text-white stroke-[2.75]" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
+        <div className="p-4 border-t border-slate-200/90 space-y-3">
           {isDrawer && <PWAInstallButton fullWidth />}
 
-          <div className="pt-2 border-t border-slate-200/80 space-y-2.5">
+          <div className="space-y-2.5">
             <div className="min-w-0">
               <p className="text-sm font-semibold text-slate-900 truncate">{perfil.nome}</p>
               <p className="text-xs text-slate-500 truncate">
@@ -313,7 +272,7 @@ export function SidebarLayout({
   }
 
   return (
-    <div className="min-h-screen flex">
+    <div className="min-h-screen flex bg-[var(--sgrh-canvas)] transition-colors">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
         {renderNavContent(false)}
@@ -336,7 +295,7 @@ export function SidebarLayout({
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-20 h-14 lg:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2.5 sm:gap-4">
+        <header className="sticky top-0 z-20 h-14 lg:h-16 bg-[var(--sgrh-header-bg)] backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2.5 sm:gap-4 transition-colors">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"

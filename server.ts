@@ -22,7 +22,7 @@ const app = express();
 app.disable('x-powered-by');
 const defaultJsonParser = express.json({ limit: '1mb' });
 app.use((req, res, next) => {
-  if (req.path === '/api/integracao/enviar-docs-pmrc') {
+  if (req.path === '/api/integracao/enviar-docs-pmrc' || req.path === '/api/ask-ai') {
     next();
     return;
   }
@@ -565,6 +565,229 @@ app.post('/api/assistant', async (req: Request, res: Response) => {
     });
   }
 });
+
+// =============================================================================
+// PROXY SEGURO NVIDIA NIM — POST /api/ask-ai (Texto + Visão / Prints + LGPD)
+// =============================================================================
+
+const NVIDIA_NIM_ENDPOINT = 'https://integrate.api.nvidia.com/v1/chat/completions';
+const NVIDIA_MODEL_TEXT = 'nvidia/nemotron-3.5-bolt-e4b';
+const NVIDIA_MODEL_VISION = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+const DATA_URL_IMAGE_REGEX = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+const MAX_IMAGE_DATA_URL_CHARS = 4_000_000;
+
+function maskPIIServer(text: string): string {
+  return text
+    .replace(/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/g, '[CPF MASCARADO]')
+    .replace(/(?<!\d)\d{11}(?!\d)/g, '[CPF MASCARADO]')
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[EMAIL MASCARADO]');
+}
+
+interface AskAiHistoryItem {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+app.post(
+  '/api/ask-ai',
+  express.json({ limit: '5mb' }),
+  async (req: Request, res: Response) => {
+    const ownerHash = extrairOwnerHashBearer(req);
+    if (!ownerHash) {
+      res.status(401).json({
+        success: false,
+        error: 'Autenticação necessária para utilizar o Assistente de IA do RH.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+
+    // Validação obrigatória da action antes de qualquer comunicação com a NVIDIA
+    if (body.action !== 'ask_ai') {
+      res.status(400).json({
+        success: false,
+        error: 'Ação inválida na requisição de IA.',
+      });
+      return;
+    }
+
+    const nvidiaApiKey = process.env.NVIDIA_API_KEY?.trim();
+    if (!nvidiaApiKey || nvidiaApiKey === 'MY_NVIDIA_API_KEY') {
+      res.status(503).json({
+        success: false,
+        error:
+          'A chave NVIDIA_API_KEY ainda não está configurada no servidor (Settings → Secrets). Configure a variável de ambiente NVIDIA_API_KEY para ativar o Assistente NVIDIA NIM.',
+      });
+      return;
+    }
+
+    const rawPrompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    const rawSystemPrompt = typeof body.systemPrompt === 'string' ? body.systemPrompt.trim() : '';
+    const rawImage = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+
+    if (rawImage) {
+      if (
+        rawImage.length > MAX_IMAGE_DATA_URL_CHARS ||
+        !DATA_URL_IMAGE_REGEX.test(rawImage)
+      ) {
+        res.status(400).json({
+          success: false,
+          error:
+            'Imagem inválida ou acima do limite permitido. Envie um print em JPEG, PNG ou WebP.',
+        });
+        return;
+      }
+    }
+
+    const hasImage = Boolean(rawImage);
+    const effectivePrompt = maskPIIServer(
+      (rawPrompt || (hasImage ? 'Analise esta imagem no contexto desta tela do SGRH-PMRC.' : '')).slice(
+        0,
+        4000
+      )
+    );
+
+    if (!effectivePrompt) {
+      res.status(400).json({
+        success: false,
+        error: 'Digite uma pergunta ou anexe uma imagem para consultar a IA.',
+      });
+      return;
+    }
+
+    const effectiveSystemPrompt = (rawSystemPrompt || ASSISTANT_SYSTEM_INSTRUCTION).slice(0, 10000);
+
+    const historyRaw = Array.isArray(body.history) ? body.history.slice(-6) : [];
+    const sanitizedHistory: AskAiHistoryItem[] = historyRaw
+      .filter(
+        (item): item is AskAiHistoryItem =>
+          typeof item === 'object' &&
+          item !== null &&
+          ((item as AskAiHistoryItem).role === 'user' ||
+            (item as AskAiHistoryItem).role === 'assistant') &&
+          typeof (item as AskAiHistoryItem).content === 'string' &&
+          (item as AskAiHistoryItem).content.trim().length > 0
+      )
+      .map((item) => ({
+        role: item.role,
+        content: maskPIIServer(item.content.trim().slice(0, 1500)),
+      }));
+
+    // Roteamento automático de modelos NVIDIA NIM (Texto vs. Visão)
+    const modelUsed = hasImage ? NVIDIA_MODEL_VISION : NVIDIA_MODEL_TEXT;
+
+    const userContent = hasImage
+      ? [
+          { type: 'text', text: effectivePrompt },
+          { type: 'image_url', image_url: { url: rawImage } },
+        ]
+      : effectivePrompt;
+
+    const nvidiaPayload = {
+      model: modelUsed,
+      messages: [
+        { role: 'system', content: effectiveSystemPrompt },
+        ...sanitizedHistory,
+        { role: 'user', content: userContent },
+      ],
+      temperature: 0.3,
+      max_tokens: 2048,
+    };
+
+    try {
+      const upstream = await fetch(NVIDIA_NIM_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${nvidiaApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(nvidiaPayload),
+        signal: AbortSignal.timeout(45000),
+      });
+
+      const statusCode = upstream.status;
+      const responseBody = await upstream.text();
+
+      if (statusCode === 429 || statusCode === 503) {
+        res.status(statusCode).json({
+          success: false,
+          error:
+            'A IA está com alta demanda no momento. Aguarde 2 segundos e clique em Tentar novamente.',
+        });
+        return;
+      }
+
+      if (statusCode < 200 || statusCode >= 300) {
+        console.error(
+          `[API /api/ask-ai] NVIDIA NIM retornou HTTP ${statusCode} (modelo ${modelUsed})`
+        );
+        res.status(statusCode >= 400 && statusCode < 600 ? statusCode : 502).json({
+          success: false,
+          error: `Falha temporária na comunicação com a IA (HTTP ${statusCode}). Clique em Tentar novamente.`,
+        });
+        return;
+      }
+
+      let parsed: {
+        choices?: Array<{
+          message?: {
+            content?: unknown;
+          };
+        }>;
+      };
+      try {
+        parsed = JSON.parse(responseBody) as typeof parsed;
+      } catch {
+        console.error('[API /api/ask-ai] Resposta não-JSON recebida do gateway NVIDIA NIM.');
+        res.status(502).json({
+          success: false,
+          error: 'Resposta inesperada do servidor de IA. Clique em Tentar novamente.',
+        });
+        return;
+      }
+
+      const rawContent = parsed?.choices?.[0]?.message?.content;
+      const text =
+        typeof rawContent === 'string'
+          ? rawContent.trim()
+          : Array.isArray(rawContent)
+            ? rawContent
+                .map((part) =>
+                  typeof part === 'object' && part !== null && 'text' in part
+                    ? String((part as { text?: unknown }).text ?? '')
+                    : ''
+                )
+                .join('\n')
+                .trim()
+            : '';
+
+      if (!text) {
+        res.status(502).json({
+          success: false,
+          error:
+            'A IA retornou uma resposta vazia no momento. Reformule sua pergunta ou clique em Tentar novamente.',
+        });
+        return;
+      }
+
+      res.json({
+        success: true,
+        text,
+        modelUsed,
+        logId: `LOG-${Date.now()}`,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Erro de comunicação';
+      console.error('[API /api/ask-ai] erro de rede/timeout:', msg);
+      res.status(504).json({
+        success: false,
+        error:
+          'Falha de rede ou tempo limite esgotado ao consultar a IA. Clique em Tentar novamente.',
+      });
+    }
+  }
+);
 
 // Análise inteligente da ordem de convocação (Ampla / Cota Racial / PcD)
 app.post('/api/convocacoes/analisar-lista', async (req: Request, res: Response) => {

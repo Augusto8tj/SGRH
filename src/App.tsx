@@ -88,7 +88,7 @@ function SgrhApplication() {
 
   if (!authReady || loadingPerfil) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 gap-3">
+      <div className="min-h-screen bg-[var(--sgrh-canvas)] flex flex-col items-center justify-center p-6 gap-3">
         <Loader2 className="w-7 h-7 animate-spin text-blue-900" />
         <p className="text-sm font-medium text-slate-600">
           Conectando ao SGRH — Prefeitura Municipal de Rio Claro/RJ...
@@ -103,7 +103,7 @@ function SgrhApplication() {
 
   if (erroPerfil || !perfil) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+      <div className="min-h-screen bg-[var(--sgrh-canvas)] flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 text-center space-y-4">
           <h1 className="text-lg font-bold text-slate-900">Falha ao carregar perfil</h1>
           <p className="text-sm text-slate-600">{erroPerfil || 'Perfil não encontrado.'}</p>
@@ -121,7 +121,7 @@ function SgrhApplication() {
 
   if (!perfil.ativo) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+      <div className="min-h-screen bg-[var(--sgrh-canvas)] flex items-center justify-center p-6">
         <div className="max-w-lg w-full bg-white border border-slate-200 rounded-xl p-8 space-y-5">
           <div className="flex items-center gap-3.5">
             {!brasaoError ? (

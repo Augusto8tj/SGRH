@@ -27,7 +27,7 @@ export function LoginScreen() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-[var(--sgrh-canvas)] flex flex-col lg:flex-row">
       {/* Painel Institucional Esquerdo (compacto no celular para deixar o login visível de imediato) */}
       <div className="lg:w-1/2 bg-blue-950 text-white px-6 py-7 sm:p-10 lg:p-16 flex flex-col justify-between">
         <div>

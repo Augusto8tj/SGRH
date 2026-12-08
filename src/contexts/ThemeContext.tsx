@@ -9,40 +9,55 @@ export interface SgrhThemeMeta {
   primaryHex: string;
   accentHex: string;
   tintHex: string;
+  canvasHex: string;
+  fontLabel: string;
+  fontDisplayCss: string;
 }
 
 export const SGRH_THEMES: SgrhThemeMeta[] = [
   {
     id: 'azul',
     nome: 'Azul Rio Claro',
-    descricao: 'Institucional clássico da Prefeitura Municipal',
+    descricao: 'Fundo azulado suave com tipografia institucional moderna',
     primaryHex: '#1e3a8a',
     accentHex: '#2563eb',
     tintHex: '#eff6ff',
+    canvasHex: '#eef4fc',
+    fontLabel: 'Plus Jakarta + Public Sans',
+    fontDisplayCss: '"Plus Jakarta Sans", system-ui, sans-serif',
   },
   {
     id: 'esmeralda',
     nome: 'Verde Esmeralda',
-    descricao: 'Visual sereno, limpo e confortável para longas jornadas',
+    descricao: 'Fundo menta sereno com letras arredondadas e acolhedoras',
     primaryHex: '#065f46',
     accentHex: '#059669',
     tintHex: '#ecfdf5',
+    canvasHex: '#edf7f2',
+    fontLabel: 'Outfit + Nunito Sans',
+    fontDisplayCss: '"Outfit", system-ui, sans-serif',
   },
   {
     id: 'vinho',
     nome: 'Vinho Institucional',
-    descricao: 'Elegante e formal em tom bordô administrativo',
+    descricao: 'Fundo rosado claro com títulos serifados editoriais',
     primaryHex: '#881337',
     accentHex: '#be123c',
     tintHex: '#fff1f2',
+    canvasHex: '#fbf1f3',
+    fontLabel: 'Source Serif 4 + Source Sans 3',
+    fontDisplayCss: '"Source Serif 4", Georgia, serif',
   },
   {
     id: 'grafite',
     nome: 'Grafite Executivo',
-    descricao: 'Neutro contemporâneo com foco máximo na leitura',
+    descricao: 'Fundo pedra neutra com tipografia técnica de alta precisão',
     primaryHex: '#1e293b',
     accentHex: '#475569',
     tintHex: '#f1f5f9',
+    canvasHex: '#eceef2',
+    fontLabel: 'IBM Plex Sans',
+    fontDisplayCss: '"IBM Plex Sans", system-ui, sans-serif',
   },
 ];
 
