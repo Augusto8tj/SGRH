@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookmarkPlus,
@@ -31,9 +31,12 @@ import {
 } from 'lucide-react';
 import type { Candidato, CargoVaga } from '../types/database.ts';
 import {
-  listarCandidatos,
+  listarCandidatosPorFiltro,
   listarCargosVagas,
+  obterCandidatosCacheCompletoLocal,
+  obterIndiceConcursos,
   registrarAuditoriaLGPD,
+  type IndiceConcursosResumo,
 } from '../services/rhRepository.ts';
 import { formatarDataBR, hojeISO, limparDocumento } from '../services/domainRules.ts';
 import { baixarBlob, copiarTextoPlano } from '../services/documentEngine.ts';
@@ -125,6 +128,10 @@ const STATUS_LABELS: Record<Candidato['status'], string> = {
 export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageProps) {
   const [abaAtiva, setAbaAtiva] = useState<AbaPrincipalConvocacoes>('nova');
   const [candidatos, setCandidatos] = useState<Candidato[]>([]);
+  const [indiceConcursos, setIndiceConcursos] = useState<IndiceConcursosResumo | null>(null);
+  const [baseCompletaEmCache, setBaseCompletaEmCache] = useState(false);
+  const [carregandoCargo, setCarregandoCargo] = useState(false);
+  const cargosCarregadosRef = useRef<Set<string>>(new Set());
   const [cargos, setCargos] = useState<CargoVaga[]>([]);
   const [solicitacoes, setSolicitacoes] = useState<SolicitacaoComItens[]>([]);
   const [carregando, setCarregando] = useState(true);
@@ -189,29 +196,54 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
     processos: number;
   } | null>(null);
 
-  const carregarDados = useCallback(async () => {
-    setCarregando(true);
-    try {
-      const [cands, crgs, sols] = await Promise.all([
-        listarCandidatos(8000),
-        listarCargosVagas(400),
-        listarSolicitacoesComItens(),
-      ]);
-      setCandidatos(cands);
-      setCargos(crgs);
-      setSolicitacoes(sols);
-    } catch (err) {
-      onNotify(
-        'erro',
-        err instanceof Error ? err.message : 'Não foi possível carregar os dados de convocações.'
-      );
-    } finally {
-      setCarregando(false);
-    }
-  }, [onNotify]);
+  const carregarDados = useCallback(
+    async (forcarAtualizacao = false) => {
+      setCarregando(true);
+      try {
+        const [indice, crgs, sols] = await Promise.all([
+          obterIndiceConcursos(forcarAtualizacao),
+          listarCargosVagas(400),
+          listarSolicitacoesComItens(),
+        ]);
+        setIndiceConcursos(indice);
+        setCargos(crgs);
+        setSolicitacoes(sols);
+
+        // 1. Se existir snapshot completo atualizado no IndexedDB, reaproveita com 0 leituras
+        if (!forcarAtualizacao) {
+          const fullLocal = await obterCandidatosCacheCompletoLocal(indice?.syncVersion);
+          if (fullLocal && fullLocal.length > 0) {
+            setCandidatos(fullLocal);
+            setBaseCompletaEmCache(true);
+            return;
+          }
+        }
+
+        // 2. Caso contrário, busca APENAS os candidatos convocados (para Pauta/Radar/Histórico)
+        //    Os habilitados de cada cargo são carregados sob demanda ao selecionar o Cargo!
+        cargosCarregadosRef.current.clear();
+        const resConv = await listarCandidatosPorFiltro({
+          apenasConvocados: true,
+          forceRefresh: forcarAtualizacao,
+        });
+        setCandidatos(resConv.itens);
+        setBaseCompletaEmCache(resConv.origem === 'cache_local');
+      } catch (err) {
+        onNotify(
+          'erro',
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível carregar os dados de convocações.'
+        );
+      } finally {
+        setCarregando(false);
+      }
+    },
+    [onNotify]
+  );
 
   useEffect(() => {
-    void carregarDados();
+    void carregarDados(false);
   }, [carregarDados]);
 
   // Mapa vivo de todos os horários já ocupados por data (banco + lote atual)
@@ -270,11 +302,18 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
     [opcoesProcessosPendentes, processoSelecionadoKey]
   );
 
-  // 1. Lista escalável de Editais
+  // 1. Lista escalável de Editais (usa índice de 1 documento quando disponível)
   const editaisDisponiveis = useMemo(() => {
     const mapa = new Map<string, { codigo: string; total: number; aguardando: number }>();
+    if (indiceConcursos && indiceConcursos.editais.length > 0) {
+      for (const ed of indiceConcursos.editais) {
+        const aguardando = ed.cargos.reduce((acc, cg) => acc + cg.aguardando, 0);
+        mapa.set(ed.codigo, { codigo: ed.codigo, total: ed.total, aguardando });
+      }
+    }
     for (const c of candidatos) {
       const cod = c.editalCodigo || 'Sem Edital';
+      if (indiceConcursos && mapa.has(cod)) continue;
       const atual = mapa.get(cod) ?? { codigo: cod, total: 0, aguardando: 0 };
       atual.total++;
       if (!c.convocado && (c.status === 'habilitado' || c.status === 'reclassificado')) {
@@ -283,7 +322,7 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
       mapa.set(cod, atual);
     }
     return Array.from(mapa.values()).sort((a, b) => a.codigo.localeCompare(b.codigo));
-  }, [candidatos]);
+  }, [indiceConcursos, candidatos]);
 
   useEffect(() => {
     if (!editalSelecionado && editaisDisponiveis.length > 0) {
@@ -308,9 +347,22 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
     for (const cg of cargos) {
       cargoPorNome.set(cg.nome.trim().toLowerCase(), cg);
     }
+    const editalIndice = indiceConcursos?.editais.find((e) => e.codigo === editalSelecionado);
+    if (editalIndice) {
+      for (const cg of editalIndice.cargos) {
+        mapa.set(cg.nome, {
+          nome: cg.nome,
+          total: cg.total,
+          aguardando: cg.aguardando,
+          convocados: cg.convocados,
+          cargoMeta: cargoPorNome.get(cg.nome.trim().toLowerCase()),
+        });
+      }
+    }
     for (const c of candidatos) {
       if (c.editalCodigo !== editalSelecionado) continue;
       const nome = c.cargoNome || 'Cargo não informado';
+      if (editalIndice && mapa.has(nome)) continue;
       const atual = mapa.get(nome) ?? {
         nome,
         total: 0,
@@ -327,7 +379,7 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
       mapa.set(nome, atual);
     }
     return Array.from(mapa.values()).sort((a, b) => a.nome.localeCompare(b.nome));
-  }, [candidatos, cargos, editalSelecionado]);
+  }, [indiceConcursos, candidatos, cargos, editalSelecionado]);
 
   useEffect(() => {
     if (cargosDoEdital.length === 0) {
@@ -338,6 +390,49 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
       setCargoSelecionado(cargosDoEdital[0].nome);
     }
   }, [cargosDoEdital, cargoSelecionado]);
+
+  // Carrega sob demanda APENAS os candidatos do cargo selecionado (evita baixar 8.000 registros!)
+  useEffect(() => {
+    if (carregando || baseCompletaEmCache || !cargoSelecionado) return;
+    const chave = `${editalSelecionado}::${cargoSelecionado}`;
+    if (cargosCarregadosRef.current.has(chave)) return;
+
+    let cancelado = false;
+    setCarregandoCargo(true);
+    void listarCandidatosPorFiltro({
+      editalCodigo: editalSelecionado || undefined,
+      cargoNome: cargoSelecionado,
+    })
+      .then((res) => {
+        if (cancelado) return;
+        cargosCarregadosRef.current.add(chave);
+        setCandidatos((prev) => {
+          const mapa = new Map<string, Candidato>();
+          for (const item of prev) {
+            if (item.id) mapa.set(item.id, item);
+          }
+          for (const item of res.itens) {
+            if (item.id) mapa.set(item.id, item);
+          }
+          return Array.from(mapa.values());
+        });
+      })
+      .catch((err) => {
+        if (!cancelado) {
+          onNotify(
+            'erro',
+            err instanceof Error ? err.message : 'Erro ao carregar os candidatos do cargo.'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelado) setCarregandoCargo(false);
+      });
+
+    return () => {
+      cancelado = true;
+    };
+  }, [carregando, baseCompletaEmCache, editalSelecionado, cargoSelecionado, onNotify]);
 
   useEffect(() => {
     setParecerIa(null);
@@ -550,12 +645,25 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
     if (matchNoEdital) {
       setCargoSelecionado(matchNoEdital.nome);
     } else {
-      const candOutroEdital = candidatos.find(
-        (c) => c.cargoNome.trim().toLowerCase() === alvoLower
+      const edIndiceMatch = indiceConcursos?.editais.find((ed) =>
+        ed.cargos.some((cg) => cg.nome.trim().toLowerCase() === alvoLower)
       );
-      if (candOutroEdital) {
-        setEditalSelecionado(candOutroEdital.editalCodigo);
-        setCargoSelecionado(candOutroEdital.cargoNome);
+      if (edIndiceMatch) {
+        const cgMatch = edIndiceMatch.cargos.find(
+          (cg) => cg.nome.trim().toLowerCase() === alvoLower
+        );
+        if (cgMatch) {
+          setEditalSelecionado(edIndiceMatch.codigo);
+          setCargoSelecionado(cgMatch.nome);
+        }
+      } else {
+        const candOutroEdital = candidatos.find(
+          (c) => c.cargoNome.trim().toLowerCase() === alvoLower
+        );
+        if (candOutroEdital) {
+          setEditalSelecionado(candOutroEdital.editalCodigo);
+          setCargoSelecionado(candOutroEdital.cargoNome);
+        }
       }
     }
     onNotify(
@@ -1224,11 +1332,13 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
 
           <button
             type="button"
-            onClick={() => void carregarDados()}
+            disabled={carregandoCargo}
+            onClick={() => void carregarDados(true)}
             aria-label="Atualizar dados"
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0"
+            title="Atualizar dados do servidor"
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0"
           >
-            <RefreshCw className="w-4 h-4" />
+            <RefreshCw className={`w-4 h-4 ${carregandoCargo ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>

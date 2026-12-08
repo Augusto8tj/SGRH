@@ -1,11 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { Candidato } from '../types/database.ts';
 import {
+  buscarFotoDiretaNoHandle,
   carregarObjectUrlFoto,
   indexarArquivosInputPasta,
   indexarPastaFsApi,
   lerHandlePastaLocalSalva,
   limparCacheUrlsFotos,
+  manterApenasJanelaObjectUrls,
+  precarregarFotosEmLote,
   removerHandlePastaLocalSalva,
   resolverFotosCandidato,
   salvarHandlePastaLocal,
@@ -15,6 +18,11 @@ import {
   type FsDirectoryHandle,
   type IndiceFotosLocais,
 } from '../services/localPhotosService.ts';
+
+type CandidatoFotoRef = Pick<
+  Candidato,
+  'nome' | 'cpf' | 'inscricao' | 'rg' | 'fotoArquivo' | 'fotoDocFrente' | 'fotoDocVerso'
+>;
 
 interface LocalPhotosContextValue {
   conectada: boolean;
@@ -28,13 +36,13 @@ interface LocalPhotosContextValue {
   conectarPasta: () => Promise<void>;
   reconectarPastaSalva: () => Promise<void>;
   desconectarPasta: () => Promise<void>;
-  resolverCandidato: (
-    candidato: Pick<
-      Candidato,
-      'nome' | 'cpf' | 'inscricao' | 'rg' | 'fotoArquivo' | 'fotoDocFrente' | 'fotoDocVerso'
-    >
-  ) => FotosCandidatoResolvidas;
+  resolverCandidato: (candidato: CandidatoFotoRef) => FotosCandidatoResolvidas;
   obterUrlFoto: (entry: FotoFileEntry) => Promise<string | null>;
+  buscarFotoDireta: (caminhoOuNome?: string) => Promise<FotoFileEntry | null>;
+  definirJanelaFotosAtivas: (
+    candidatosJanela: CandidatoFotoRef[],
+    candidatoAtual?: CandidatoFotoRef | null
+  ) => () => void;
 }
 
 const LocalPhotosContext = createContext<LocalPhotosContextValue | null>(null);
@@ -189,18 +197,61 @@ export function LocalPhotosProvider({ children }: { children: React.ReactNode })
   }, []);
 
   const resolverCandidato = useCallback(
-    (
-      candidato: Pick<
-        Candidato,
-        'nome' | 'cpf' | 'inscricao' | 'rg' | 'fotoArquivo' | 'fotoDocFrente' | 'fotoDocVerso'
-      >
-    ) => resolverFotosCandidato(indice, candidato),
+    (candidato: CandidatoFotoRef) => resolverFotosCandidato(indice, candidato),
     [indice]
   );
 
   const obterUrlFoto = useCallback(
     (entry: FotoFileEntry) => carregarObjectUrlFoto(entry),
     []
+  );
+
+  const buscarFotoDireta = useCallback(
+    (caminhoOuNome?: string) => buscarFotoDiretaNoHandle(indice?.dirHandle, caminhoOuNome),
+    [indice]
+  );
+
+  const definirJanelaFotosAtivas = useCallback(
+    (candidatosJanela: CandidatoFotoRef[], candidatoAtual?: CandidatoFotoRef | null) => {
+      if (!indice) return () => {};
+      const chavesAtivas = new Set<string>();
+      const filaPreload: FotoFileEntry[] = [];
+      const vistos = new Set<string>();
+
+      const adicionar = (entry?: FotoFileEntry) => {
+        if (!entry) return;
+        chavesAtivas.add(entry.key);
+        if (!vistos.has(entry.key)) {
+          vistos.add(entry.key);
+          filaPreload.push(entry);
+        }
+      };
+
+      // Prioridade máxima: candidato aberto na tela (retrato + doc frente + doc verso)
+      if (candidatoAtual) {
+        const resAtual = resolverFotosCandidato(indice, candidatoAtual);
+        adicionar(resAtual.retrato);
+        adicionar(resAtual.docFrente);
+        adicionar(resAtual.docVerso);
+      }
+
+      // Janela deslizante (±15 candidatos ao redor): retratos + docs dos vizinhos imediatos
+      candidatosJanela.forEach((cand, idx) => {
+        const res = resolverFotosCandidato(indice, cand);
+        adicionar(res.retrato);
+        if (idx <= 2) {
+          adicionar(res.docFrente);
+          adicionar(res.docVerso);
+        }
+      });
+
+      // Libera da RAM qualquer foto fora da janela ativa de 30 candidatos
+      manterApenasJanelaObjectUrls(chavesAtivas);
+
+      // Pré-carrega em segundo plano com concorrência máxima de 3 leituras por vez
+      return precarregarFotosEmLote(filaPreload, 3);
+    },
+    [indice]
   );
 
   return (
@@ -219,6 +270,8 @@ export function LocalPhotosProvider({ children }: { children: React.ReactNode })
         desconectarPasta,
         resolverCandidato,
         obterUrlFoto,
+        buscarFotoDireta,
+        definirJanelaFotosAtivas,
       }}
     >
       {children}

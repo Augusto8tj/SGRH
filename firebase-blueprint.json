@@ -1368,7 +1368,8 @@
             "institucional_prefeitura",
             "comissao_heteroidentificacao",
             "assinantes_oficiais",
-            "lembretes_mural"
+            "lembretes_mural",
+            "indice_concursos"
           ]
         },
         "titulo": {
@@ -1405,7 +1406,7 @@
         },
         "textoConteudo": {
           "type": "string",
-          "maxLength": 10000
+          "maxLength": 40000
         },
         "assinanteDiretorNome": {
           "type": "string",

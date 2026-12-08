@@ -11,6 +11,7 @@ export interface FsDirectoryHandle {
   kind: 'directory';
   name: string;
   values: () => AsyncIterable<FsFileHandle | FsDirectoryHandle>;
+  getFileHandle?: (name: string) => Promise<FsFileHandle>;
   queryPermission?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
   requestPermission?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
 }
@@ -28,6 +29,7 @@ export const PASTA_PADRAO_FOTOS_REDE = '\\\\10.211.1.11\\rh\\Fotos';
 export interface IndiceFotosLocais {
   pastaNome: string;
   origem: 'fs_api' | 'webkitdirectory';
+  dirHandle?: FsDirectoryHandle;
   totalArquivos: number;
   indexadoEm: number;
   byFileName: Map<string, FotoFileEntry>;
@@ -207,6 +209,7 @@ export async function indexarPastaFsApi(
   maxProfundidade = 4
 ): Promise<IndiceFotosLocais> {
   const indice = criarIndiceVazio(dirHandle.name || 'Pasta de Fotos', 'fs_api');
+  indice.dirHandle = dirHandle;
 
   async function percorrer(handle: FsDirectoryHandle, prefixo: string, nivel: number) {
     if (nivel > maxProfundidade) return;
@@ -231,6 +234,41 @@ export async function indexarPastaFsApi(
   await percorrer(dirHandle, '', 0);
   onProgress?.(indice.totalArquivos);
   return indice;
+}
+
+/**
+ * Busca direta O(1) via getFileHandle sem varrer a pasta inteira na rede.
+ * Útil quando o candidato possui nome explícito (fotoArquivo / fotoDocFrente / fotoDocVerso).
+ */
+export async function buscarFotoDiretaNoHandle(
+  dirHandle: FsDirectoryHandle | undefined,
+  caminhoOuNome?: string
+): Promise<FotoFileEntry | null> {
+  if (!dirHandle || typeof dirHandle.getFileHandle !== 'function') return null;
+  const nomeArq = extrairNomeArquivoLimpo(caminhoOuNome);
+  if (!nomeArq) return null;
+
+  const tentativas = [nomeArq];
+  if (!/\.[a-z0-9]{2,5}$/i.test(nomeArq)) {
+    tentativas.push(`${nomeArq}.png`, `${nomeArq}.jpg`, `${nomeArq}.jpeg`);
+  } else if (!nomeArq.toLowerCase().endsWith('.png')) {
+    tentativas.push(`${removerExtensao(nomeArq)}.png`);
+  }
+
+  for (const candidatoNome of tentativas) {
+    try {
+      const handle = await dirHandle.getFileHandle(candidatoNome);
+      return {
+        key: `fs:${candidatoNome}`,
+        fileName: handle.name,
+        relativePath: handle.name,
+        handle,
+      };
+    } catch {
+      // tenta próximo nome candidato
+    }
+  }
+  return null;
 }
 
 export function indexarArquivosInputPasta(files: FileList | File[]): IndiceFotosLocais {
@@ -379,10 +417,10 @@ export function resolverFotosCandidato(
 }
 
 // =============================================================================
-// CACHE LRU DE OBJECT URLS (BAIXO USO DE MEMÓRIA MESMO COM 28.000+ FOTOS)
+// CACHE LRU COM JANELA DESLIZANTE (30 FOTOS ATIVAS: 15 ANTES + ATUAL + 15 DEPOIS)
 // =============================================================================
 
-const MAX_OBJECT_URLS = 240;
+const MAX_OBJECT_URLS = 45;
 const objectUrlCache = new Map<string, string>();
 const pendingLoads = new Map<string, Promise<string | null>>();
 
@@ -392,6 +430,48 @@ export function limparCacheUrlsFotos() {
   }
   objectUrlCache.clear();
   pendingLoads.clear();
+}
+
+/**
+ * Revoga e descarta da RAM todas as ObjectURLs que saíram da janela deslizante ativa.
+ */
+export function manterApenasJanelaObjectUrls(chavesAtivas: Set<string>): void {
+  for (const [key, url] of Array.from(objectUrlCache.entries())) {
+    if (!chavesAtivas.has(key)) {
+      URL.revokeObjectURL(url);
+      objectUrlCache.delete(key);
+    }
+  }
+}
+
+/**
+ * Pré-carrega fotos ordenadas por proximidade (atual, +1, -1, +2, -2, ..., ±15)
+ * com concorrência limitada para não saturar a rede local (\\10.211.1.11\rh\Fotos).
+ */
+export function precarregarFotosEmLote(
+  entries: FotoFileEntry[],
+  concorrencia = 3
+): () => void {
+  let cancelado = false;
+  const fila = entries.filter((e) => !objectUrlCache.has(e.key));
+  let cursor = 0;
+
+  async function worker() {
+    while (!cancelado && cursor < fila.length) {
+      const atual = fila[cursor++];
+      if (!atual || objectUrlCache.has(atual.key)) continue;
+      await carregarObjectUrlFoto(atual);
+    }
+  }
+
+  const qtdWorkers = Math.min(Math.max(1, concorrencia), fila.length);
+  for (let i = 0; i < qtdWorkers; i++) {
+    void worker();
+  }
+
+  return () => {
+    cancelado = true;
+  };
 }
 
 export async function carregarObjectUrlFoto(entry: FotoFileEntry): Promise<string | null> {
@@ -412,13 +492,12 @@ export async function carregarObjectUrlFoto(entry: FotoFileEntry): Promise<strin
       if (!file) return null;
       const url = URL.createObjectURL(file);
 
-      if (objectUrlCache.size >= MAX_OBJECT_URLS) {
+      while (objectUrlCache.size >= MAX_OBJECT_URLS) {
         const oldestKey = objectUrlCache.keys().next().value;
-        if (oldestKey) {
-          const oldestUrl = objectUrlCache.get(oldestKey);
-          if (oldestUrl) URL.revokeObjectURL(oldestUrl);
-          objectUrlCache.delete(oldestKey);
-        }
+        if (!oldestKey) break;
+        const oldestUrl = objectUrlCache.get(oldestKey);
+        if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+        objectUrlCache.delete(oldestKey);
       }
       objectUrlCache.set(entry.key, url);
       return url;

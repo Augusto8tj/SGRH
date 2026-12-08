@@ -9,7 +9,6 @@ import {
 } from 'lucide-react';
 import type {
   Apenado,
-  Candidato,
   CargoVaga,
   ConfiguracaoRH,
   Estagiario,
@@ -20,12 +19,12 @@ import type {
 import {
   inicializarBaseInstitucional,
   listarApenados,
-  listarCandidatos,
   listarCargosVagas,
   listarConfiguracoesRH,
   listarEstagiarios,
   listarServidoresAdmissoes,
   listarSolicitacoes,
+  obterContagensDashboardConcursos,
   salvarConfiguracaoRH,
 } from '../services/rhRepository.ts';
 import {
@@ -54,7 +53,11 @@ export function DashboardPage({
 
   const [configs, setConfigs] = useState<Record<string, ConfiguracaoRH>>({});
   const [lembretesTexto, setLembretesTexto] = useState('');
-  const [candidatos, setCandidatos] = useState<Candidato[]>([]);
+  const [resumoConcursos, setResumoConcursos] = useState({
+    totalCandidatos: 0,
+    totalConvocados: 0,
+    totalEmpossados: 0,
+  });
   const [cargos, setCargos] = useState<CargoVaga[]>([]);
   const [solicitacoes, setSolicitacoes] = useState<SolicitacaoPleito[]>([]);
   const [estagiarios, setEstagiarios] = useState<Estagiario[]>([]);
@@ -83,19 +86,30 @@ export function DashboardPage({
       setCargos(crgs);
       setSolicitacoes(sols);
 
-      const [cands, ests, apens, adms] = await Promise.all([
-        podeConcursos ? listarCandidatos(250) : Promise.resolve([]),
+      const [contagensCands, ests, apens, adms] = await Promise.all([
+        podeConcursos
+          ? obterContagensDashboardConcursos()
+          : Promise.resolve({
+              totalCandidatos: 0,
+              totalConvocados: 0,
+              totalEmpossados: 0,
+              origem: 'cache_local' as const,
+            }),
         podeEstagios ? listarEstagiarios(250) : Promise.resolve([]),
         podeComunitario ? listarApenados(250) : Promise.resolve([]),
         podeConcursos ? listarServidoresAdmissoes(100) : Promise.resolve([]),
       ]);
-      setCandidatos(cands);
+      setResumoConcursos({
+        totalCandidatos: contagensCands.totalCandidatos,
+        totalConvocados: contagensCands.totalConvocados,
+        totalEmpossados: contagensCands.totalEmpossados,
+      });
       setEstagiarios(ests);
       setApenados(apens);
       setAdmissoes(adms);
 
       onContextSummary(
-        `Painel com ${cands.length} candidatos, ${crgs.length} cargos, ${sols.length} pleitos, ${ests.length} estagiários, ${apens.length} apenados e ${adms.length} admissões na ponte SGEP.`
+        `Painel com ${contagensCands.totalCandidatos} candidatos (${contagensCands.totalConvocados} convocados), ${crgs.length} cargos, ${sols.length} pleitos, ${ests.length} estagiários, ${apens.length} apenados e ${adms.length} admissões na ponte SGEP.`
       );
     } catch (err) {
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao carregar o painel.');
@@ -235,10 +249,10 @@ export function DashboardPage({
         >
           <p className="text-xs font-medium text-slate-500 truncate">Concursos / SGEP</p>
           <p className="text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums mt-1">
-            {loading ? '—' : candidatos.length}
+            {loading ? '—' : resumoConcursos.totalCandidatos}
           </p>
           <p className="text-[11px] sm:text-xs text-slate-500 mt-1 tabular-nums truncate">
-            {candidatos.filter((c) => c.convocado).length} convocados · {pendentesSgep.length} SGEP
+            {resumoConcursos.totalConvocados} convocados · {pendentesSgep.length} SGEP
           </p>
         </button>
 

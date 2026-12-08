@@ -1,15 +1,42 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createFirestoreInstance(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+export const FIRESTORE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+export const FIRESTORE_PRICING_URL = 'https://firebase.google.com/pricing#cloud-firestore';
 
 export enum OperationType {
   CREATE = 'create',
@@ -35,6 +62,51 @@ export interface FirestoreErrorInfo {
       email?: string | null;
     }[];
   };
+}
+
+export function isFirestoreQuotaError(error: unknown): boolean {
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : JSON.stringify(error ?? '');
+  const lower = raw.toLowerCase();
+  return (
+    lower.includes('quota limit exceeded') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('resource-exhausted') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('free daily read units')
+  );
+}
+
+export function extrairMensagemErroAmigavel(
+  error: unknown,
+  fallback = 'Ocorreu um erro ao comunicar com o banco de dados.'
+): string {
+  if (isFirestoreQuotaError(error)) {
+    return 'Limite diário gratuito de leituras do Firestore atingido. A cota reinicia à meia-noite (horário do Pacífico / madrugada no Brasil) ou pode ser liberada imediatamente fazendo upgrade do banco no Console do Firebase.';
+  }
+  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw) as { error?: string; operationType?: string; path?: string };
+    if (parsed.error) {
+      if (isFirestoreQuotaError(parsed.error)) {
+        return 'Limite diário gratuito de leituras do Firestore atingido. A cota reinicia à meia-noite (horário do Pacífico) ou pode ser liberada fazendo upgrade no Console do Firebase.';
+      }
+      if (parsed.error.toLowerCase().includes('missing or insufficient permissions')) {
+        return `Permissão insuficiente para ${parsed.operationType ?? 'acessar'} "${parsed.path ?? 'recurso'}". Verifique seu perfil RBAC.`;
+      }
+      return parsed.path
+        ? `Falha em "${parsed.path}": ${parsed.error}`
+        : parsed.error;
+    }
+  } catch {
+    // mensagem simples
+  }
+  return raw;
 }
 
 export function handleFirestoreError(
@@ -72,12 +144,21 @@ export async function logoutFirebase() {
 }
 
 let connectionTested = false;
+const SESSION_CONN_TEST_KEY = 'sgrh_firestore_conn_checked_v1';
 
 export async function testFirestoreConnection(): Promise<boolean> {
   if (connectionTested) return true;
   connectionTested = true;
   try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(SESSION_CONN_TEST_KEY)) {
+      return true;
+    }
     await getDocFromServer(doc(db, 'test', 'connection'));
+    try {
+      sessionStorage.setItem(SESSION_CONN_TEST_KEY, '1');
+    } catch {
+      // ignora bloqueio de storage
+    }
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {

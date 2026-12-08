@@ -3,8 +3,11 @@ import {
   deleteDoc,
   doc,
   documentId,
+  getCountFromServer,
   getDoc,
+  getDocFromCache,
   getDocs,
+  getDocsFromCache,
   increment,
   limit,
   orderBy,
@@ -12,15 +15,29 @@ import {
   serverTimestamp,
   setDoc,
   startAfter,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
   type DocumentData,
+  type Query,
   type QueryConstraint,
   type QueryDocumentSnapshot,
   type QuerySnapshot,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isFirestoreQuotaError,
+  OperationType,
+} from '../lib/firebase.ts';
+import {
+  lerCacheLocal,
+  limparTodoCacheLocal,
+  removerCacheLocalPorPrefixo,
+  salvarCacheLocal,
+} from './localDbCache.ts';
 import type {
   AcaoAuditLog,
   Apenado,
@@ -94,6 +111,220 @@ function limparUndefined<T extends Record<string, unknown>>(obj: T): Record<stri
 }
 
 // =============================================================================
+// 0. CACHE DE SESSÃO & DEDUPLICAÇÃO DE LEITURAS (EFICIÊNCIA DE COTA FIRESTORE)
+// =============================================================================
+
+interface CacheEntry<T> {
+  data: T;
+  expiresAt: number;
+  fetchedLimit?: number;
+  isComplete?: boolean;
+}
+
+const repoCache = new Map<string, CacheEntry<unknown>>();
+const inFlightRequests = new Map<string, Promise<unknown>>();
+
+const TTL_CURTO_MS = 2 * 60_000;
+const TTL_PADRAO_MS = 5 * 60_000;
+const TTL_MEDIO_MS = 10 * 60_000;
+const TTL_LONGO_MS = 15 * 60_000;
+const TTL_CONFIG_MS = 30 * 60_000;
+const TTL_FERIADOS_MS = 60 * 60_000;
+
+const SESSION_PERFIL_PREFIX = 'sgrh_perfil_cache_v1_';
+
+async function getDocsComFallbackCache(
+  q: Query<DocumentData>
+): Promise<QuerySnapshot<DocumentData>> {
+  try {
+    return await getDocs(q);
+  } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      try {
+        const cachedSnap = await getDocsFromCache(q);
+        if (!cachedSnap.empty) {
+          return cachedSnap;
+        }
+      } catch {
+        // segue com o erro original de cota
+      }
+    }
+    throw error;
+  }
+}
+
+const PERSISTENT_IDB_TTL_MS = 30 * 60_000;
+const CANDIDATOS_FULL_IDB_KEY = 'candidatos_full_v1';
+const INDICE_CONCURSOS_IDB_KEY = 'indice_concursos_v1';
+
+async function getCachedOrFetch<T>(
+  key: string,
+  ttlMs: number,
+  fetcher: () => Promise<T>,
+  forceRefresh = false,
+  meta?: {
+    fetchedLimit?: number;
+    isComplete?: (data: T) => boolean;
+    persistInIdb?: boolean;
+    idbTtlMs?: number;
+  }
+): Promise<T> {
+  const now = Date.now();
+  const shouldPersist = meta?.persistInIdb !== false;
+  const idbTtl = meta?.idbTtlMs ?? Math.max(ttlMs, PERSISTENT_IDB_TTL_MS);
+
+  if (!forceRefresh) {
+    const existing = repoCache.get(key) as CacheEntry<T> | undefined;
+    if (existing && existing.expiresAt > now) {
+      return existing.data;
+    }
+    const inflight = inFlightRequests.get(key) as Promise<T> | undefined;
+    if (inflight) {
+      return inflight;
+    }
+  }
+
+  const promise = (async () => {
+    if (!forceRefresh && shouldPersist) {
+      const persisted = await lerCacheLocal<T>(key);
+      if (persisted && now - persisted.savedAt < idbTtl) {
+        repoCache.set(key, {
+          data: persisted.data,
+          expiresAt: Date.now() + ttlMs,
+          fetchedLimit: meta?.fetchedLimit,
+          isComplete: meta?.isComplete ? meta.isComplete(persisted.data) : undefined,
+        });
+        return persisted.data;
+      }
+    }
+
+    try {
+      const data = await fetcher();
+      repoCache.set(key, {
+        data,
+        expiresAt: Date.now() + ttlMs,
+        fetchedLimit: meta?.fetchedLimit,
+        isComplete: meta?.isComplete ? meta.isComplete(data) : undefined,
+      });
+      if (shouldPersist) {
+        void salvarCacheLocal(key, data, 'v1');
+      }
+      return data;
+    } catch (error) {
+      // Se o servidor estiver sem cota ou offline, tenta reaproveitar snapshot local antigo do IndexedDB
+      if (shouldPersist && isFirestoreQuotaError(error)) {
+        const stale = await lerCacheLocal<T>(key);
+        if (stale) {
+          repoCache.set(key, {
+            data: stale.data,
+            expiresAt: Date.now() + TTL_CURTO_MS,
+            fetchedLimit: meta?.fetchedLimit,
+            isComplete: meta?.isComplete ? meta.isComplete(stale.data) : undefined,
+          });
+          return stale.data;
+        }
+      }
+      throw error;
+    }
+  })().finally(() => {
+    inFlightRequests.delete(key);
+  });
+
+  inFlightRequests.set(key, promise);
+  return promise;
+}
+
+function getSupersetCachedArray<T>(prefix: string, requestedMax: number): T[] | null {
+  const now = Date.now();
+  for (const [key, entry] of repoCache.entries()) {
+    if (!key.startsWith(`${prefix}:`) || entry.expiresAt <= now) continue;
+    const arr = entry.data as T[];
+    if (
+      Array.isArray(arr) &&
+      (entry.isComplete === true || (entry.fetchedLimit ?? 0) >= requestedMax)
+    ) {
+      return arr.length > requestedMax ? arr.slice(0, requestedMax) : arr;
+    }
+  }
+  return null;
+}
+
+export function invalidateRepoCache(...prefixes: string[]): void {
+  for (const key of Array.from(repoCache.keys())) {
+    if (prefixes.some((p) => key === p || key.startsWith(`${p}:`))) {
+      repoCache.delete(key);
+    }
+  }
+  void removerCacheLocalPorPrefixo(...prefixes);
+}
+
+export function clearRepoCache(): void {
+  repoCache.clear();
+  inFlightRequests.clear();
+  void limparTodoCacheLocal();
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      for (const k of Object.keys(sessionStorage)) {
+        if (k.startsWith(SESSION_PERFIL_PREFIX)) {
+          sessionStorage.removeItem(k);
+        }
+      }
+    }
+  } catch {
+    // ignora storage bloqueado
+  }
+}
+
+export function patchCandidatoInCache(
+  candidatoId: string,
+  patch: Partial<Candidato>,
+  novoRegistro?: Candidato
+): void {
+  let patchedAny = false;
+  for (const [key, entry] of repoCache.entries()) {
+    if (!key.startsWith('candidatos:') || !Array.isArray(entry.data)) continue;
+    const list = entry.data as Candidato[];
+    const idx = list.findIndex((c) => c.id === candidatoId);
+    if (idx >= 0) {
+      const updated = [...list];
+      updated[idx] = { ...updated[idx], ...patch, id: candidatoId };
+      updated.sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999));
+      entry.data = updated;
+      patchedAny = true;
+    } else if (novoRegistro) {
+      const updated = [...list, novoRegistro].sort(
+        (a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999)
+      );
+      entry.data = updated;
+      patchedAny = true;
+    }
+  }
+  if (!patchedAny && novoRegistro) {
+    invalidateRepoCache('candidatos');
+  }
+
+  // Atualiza também o snapshot completo no IndexedDB em segundo plano (sem novas leituras no Firestore)
+  void lerCacheLocal<Candidato[]>(CANDIDATOS_FULL_IDB_KEY).then((snap) => {
+    if (!snap || !Array.isArray(snap.data)) return;
+    const idx = snap.data.findIndex((c) => c.id === candidatoId);
+    let updated: Candidato[] | null = null;
+    if (idx >= 0) {
+      updated = [...snap.data];
+      updated[idx] = { ...updated[idx], ...patch, id: candidatoId };
+      updated.sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999));
+    } else if (novoRegistro) {
+      updated = [...snap.data, novoRegistro].sort(
+        (a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999)
+      );
+    }
+    if (updated) {
+      void salvarCacheLocal(CANDIDATOS_FULL_IDB_KEY, updated, snap.version);
+    }
+  });
+  void removerCacheLocalPorPrefixo('candidatos_cargo', 'candidatos_convocados');
+}
+
+// =============================================================================
 // 1. AUDITORIA LGPD (Append-only)
 // =============================================================================
 
@@ -126,61 +357,145 @@ export async function registrarAuditoriaLGPD(params: {
   }
 }
 
-export async function listarAuditLogs(max = 100): Promise<AuditLog[]> {
+export async function listarAuditLogs(max = 100, forceRefresh = false): Promise<AuditLog[]> {
   const path = 'audit_logs';
-  try {
-    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(max));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as AuditLog) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    `audit_logs:${max}`,
+    TTL_CURTO_MS,
+    async () => {
+      try {
+        const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(max));
+        const snap = await getDocsComFallbackCache(q);
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as AuditLog) }));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 // =============================================================================
 // 2. USUÁRIOS & RBAC
 // =============================================================================
 
-export async function garantirPerfilUsuario(): Promise<UsuarioPerfil> {
+export async function garantirPerfilUsuario(forceRefresh = false): Promise<UsuarioPerfil> {
   const user = exigirUsuarioAutenticado();
   const path = `usuarios/${user.uid}`;
-  try {
-    const ref = doc(db, 'usuarios', user.uid);
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      return { id: snap.id, ...(snap.data() as UsuarioPerfil) };
-    }
+  const cacheKey = `usuario_perfil:${user.uid}`;
+  const sessionKey = `${SESSION_PERFIL_PREFIX}${user.uid}`;
 
-    const isBootstrap = (user.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
-    const novoPerfil = {
-      uid: user.uid,
-      nome: (user.displayName || user.email?.split('@')[0] || 'Servidor PMRC').slice(0, 160),
-      email: (user.email || '').slice(0, 180),
-      perfil: (isBootstrap ? 'admin_rh' : 'consulta_secretaria') as PerfilUsuario,
-      secretaria: isBootstrap ? 'Secretaria Municipal de Administração — DRH' : 'Aguardando vinculação',
-      ativo: isBootstrap,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    await setDoc(ref, novoPerfil);
-    const criado = await getDoc(ref);
-    return { id: criado.id, ...(criado.data() as UsuarioPerfil) };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  if (!forceRefresh) {
+    const cached = repoCache.get(cacheKey) as CacheEntry<UsuarioPerfil> | undefined;
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        const raw = sessionStorage.getItem(sessionKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { perfil: UsuarioPerfil; expiresAt: number };
+          if (parsed?.perfil && parsed.expiresAt > Date.now()) {
+            repoCache.set(cacheKey, { data: parsed.perfil, expiresAt: parsed.expiresAt });
+            return parsed.perfil;
+          }
+        }
+      }
+    } catch {
+      // ignora erro de parse
+    }
   }
+
+  return getCachedOrFetch(
+    cacheKey,
+    TTL_LONGO_MS,
+    async () => {
+      try {
+        const ref = doc(db, 'usuarios', user.uid);
+        let snap;
+        try {
+          snap = await getDoc(ref);
+        } catch (err) {
+          if (isFirestoreQuotaError(err)) {
+            try {
+              snap = await getDocFromCache(ref);
+            } catch {
+              throw err;
+            }
+          } else {
+            throw err;
+          }
+        }
+        let perfilResolvido: UsuarioPerfil;
+        if (snap.exists()) {
+          perfilResolvido = { id: snap.id, ...(snap.data() as UsuarioPerfil) };
+        } else {
+          const isBootstrap = (user.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+          const agora = Timestamp.now();
+          const novoPerfilBase: UsuarioPerfil = {
+            id: user.uid,
+            uid: user.uid,
+            nome: (user.displayName || user.email?.split('@')[0] || 'Servidor PMRC').slice(0, 160),
+            email: (user.email || '').slice(0, 180),
+            perfil: (isBootstrap ? 'admin_rh' : 'consulta_secretaria') as PerfilUsuario,
+            secretaria: isBootstrap
+              ? 'Secretaria Municipal de Administração — DRH'
+              : 'Aguardando vinculação',
+            ativo: isBootstrap,
+            createdAt: agora,
+            updatedAt: agora,
+          };
+          await setDoc(ref, {
+            uid: novoPerfilBase.uid,
+            nome: novoPerfilBase.nome,
+            email: novoPerfilBase.email,
+            perfil: novoPerfilBase.perfil,
+            secretaria: novoPerfilBase.secretaria,
+            ativo: novoPerfilBase.ativo,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          perfilResolvido = novoPerfilBase;
+        }
+
+        try {
+          if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.setItem(
+              sessionKey,
+              JSON.stringify({ perfil: perfilResolvido, expiresAt: Date.now() + TTL_LONGO_MS })
+            );
+          }
+        } catch {
+          // ignora erro de storage
+        }
+
+        return perfilResolvido;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
-export async function listarUsuarios(max = 100): Promise<UsuarioPerfil[]> {
+export async function listarUsuarios(max = 100, forceRefresh = false): Promise<UsuarioPerfil[]> {
   const path = 'usuarios';
-  try {
-    const q = query(collection(db, path), limit(max));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as UsuarioPerfil) }))
-      .sort((a, b) => a.nome.localeCompare(b.nome));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    `usuarios:${max}`,
+    TTL_PADRAO_MS,
+    async () => {
+      try {
+        const q = query(collection(db, path), limit(max));
+        const snap = await getDocsComFallbackCache(q);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as UsuarioPerfil) }))
+          .sort((a, b) => a.nome.localeCompare(b.nome));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function atualizarPerfilUsuarioAdmin(
@@ -196,6 +511,7 @@ export async function atualizarPerfilUsuarioAdmin(
         updatedAt: serverTimestamp(),
       })
     );
+    invalidateRepoCache('usuarios', `usuario_perfil:${userId}`);
     await registrarAuditoriaLGPD({
       acao: 'atualizar',
       entidade: 'usuarios',
@@ -211,17 +527,29 @@ export async function atualizarPerfilUsuarioAdmin(
 // 3. CARGOS E VAGAS + SOLICITAÇÕES DE SECRETARIAS
 // =============================================================================
 
-export async function listarCargosVagas(max = 300): Promise<CargoVaga[]> {
+export async function listarCargosVagas(max = 300, forceRefresh = false): Promise<CargoVaga[]> {
   const path = 'cargos_vagas';
-  try {
-    const q = query(collection(db, path), limit(max));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as CargoVaga) }))
-      .sort((a, b) => a.nome.localeCompare(b.nome));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  if (!forceRefresh) {
+    const superset = getSupersetCachedArray<CargoVaga>('cargos_vagas', max);
+    if (superset) return superset;
   }
+  return getCachedOrFetch(
+    `cargos_vagas:${max}`,
+    TTL_MEDIO_MS,
+    async () => {
+      try {
+        const q = query(collection(db, path), limit(max));
+        const snap = await getDocsComFallbackCache(q);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as CargoVaga) }))
+          .sort((a, b) => a.nome.localeCompare(b.nome));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh,
+    { fetchedLimit: max, isComplete: (data) => data.length < max }
+  );
 }
 
 export async function salvarCargoVaga(
@@ -259,6 +587,7 @@ export async function salvarCargoVaga(
       });
     }
 
+    invalidateRepoCache('cargos_vagas');
     await registrarAuditoriaLGPD({
       acao: cargoId ? 'atualizar' : 'criar',
       entidade: 'cargos_vagas',
@@ -271,31 +600,58 @@ export async function salvarCargoVaga(
   }
 }
 
-export async function listarSolicitacoes(secretariaFiltro?: string, max = 150): Promise<SolicitacaoPleito[]> {
+export async function listarSolicitacoes(
+  secretariaFiltro?: string,
+  max = 150,
+  forceRefresh = false
+): Promise<SolicitacaoPleito[]> {
   const path = 'solicitacoes';
-  try {
-    const constraints: QueryConstraint[] = [];
-    if (secretariaFiltro) {
-      constraints.push(where('secretaria', '==', secretariaFiltro));
-    }
-    constraints.push(limit(max));
-    const snap = await getDocs(query(collection(db, path), ...constraints));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as SolicitacaoPleito) }))
-      .sort((a, b) => b.dataSolicitacao.localeCompare(a.dataSolicitacao));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  const cacheKey = `solicitacoes:${secretariaFiltro ?? '*'}:${max}`;
+  if (!forceRefresh && !secretariaFiltro) {
+    const superset = getSupersetCachedArray<SolicitacaoPleito>('solicitacoes:*', max);
+    if (superset) return superset;
   }
+  return getCachedOrFetch(
+    cacheKey,
+    TTL_PADRAO_MS,
+    async () => {
+      try {
+        const constraints: QueryConstraint[] = [];
+        if (secretariaFiltro) {
+          constraints.push(where('secretaria', '==', secretariaFiltro));
+        }
+        constraints.push(limit(max));
+        const snap = await getDocsComFallbackCache(query(collection(db, path), ...constraints));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as SolicitacaoPleito) }))
+          .sort((a, b) => b.dataSolicitacao.localeCompare(a.dataSolicitacao));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh,
+    { fetchedLimit: max, isComplete: (data) => data.length < max }
+  );
 }
 
-export async function listarItensSolicitacao(solicitacaoId: string): Promise<ItemSolicitacao[]> {
+export async function listarItensSolicitacao(
+  solicitacaoId: string,
+  forceRefresh = false
+): Promise<ItemSolicitacao[]> {
   const path = `solicitacoes/${solicitacaoId}/itens`;
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(100)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as ItemSolicitacao) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    `solicitacoes_itens:${solicitacaoId}`,
+    TTL_PADRAO_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(100)));
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as ItemSolicitacao) }));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function salvarSolicitacaoComItens(params: {
@@ -353,6 +709,7 @@ export async function salvarSolicitacaoComItens(params: {
       );
     }
 
+    invalidateRepoCache('solicitacoes', 'solicitacoes_itens');
     await registrarAuditoriaLGPD({
       acao: params.solicitacaoId ? 'atualizar' : 'criar',
       entidade: 'solicitacoes',
@@ -366,37 +723,533 @@ export async function salvarSolicitacaoComItens(params: {
 }
 
 // =============================================================================
-// 4. CANDIDATOS, CONVOCAÇÃO AUTOMÁTICA & PONTE SGEP (ESTÁGIO PROBATÓRIO)
+// 4. CANDIDATOS, ÍNDICE DE METADADOS (1 LEITURA), PAGINAÇÃO & PONTE SGEP
 // =============================================================================
 
-export async function listarCandidatos(max = 8000): Promise<Candidato[]> {
+export interface IndiceCargoResumo {
+  nome: string;
+  total: number;
+  aguardando: number;
+  convocados: number;
+  empossados: number;
+}
+
+export interface IndiceEditalResumo {
+  codigo: string;
+  total: number;
+  cargos: IndiceCargoResumo[];
+}
+
+export interface IndiceConcursosResumo {
+  syncVersion: string;
+  atualizadoEm: string;
+  totalCandidatos: number;
+  totalConvocados: number;
+  totalEmpossados: number;
+  totalAguardando: number;
+  editais: IndiceEditalResumo[];
+}
+
+export function gerarIndiceConcursosDeLista(
+  candidatos: Candidato[],
+  syncVersion = `v_${Date.now().toString(36)}`
+): IndiceConcursosResumo {
+  const editalMap = new Map<
+    string,
+    { total: number; cargos: Map<string, IndiceCargoResumo> }
+  >();
+  let totalConvocados = 0;
+  let totalEmpossados = 0;
+  let totalAguardando = 0;
+
+  for (const c of candidatos) {
+    const ed = (c.editalCodigo || 'Sem edital informado').trim();
+    const cg = (c.cargoNome || 'Cargo não informado').trim();
+
+    let edEntry = editalMap.get(ed);
+    if (!edEntry) {
+      edEntry = { total: 0, cargos: new Map() };
+      editalMap.set(ed, edEntry);
+    }
+    edEntry.total += 1;
+
+    let cgEntry = edEntry.cargos.get(cg);
+    if (!cgEntry) {
+      cgEntry = { nome: cg, total: 0, aguardando: 0, convocados: 0, empossados: 0 };
+      edEntry.cargos.set(cg, cgEntry);
+    }
+    cgEntry.total += 1;
+
+    const ehEmpossado = c.status === 'empossado';
+    const ehDesistente =
+      c.status === 'desistente' ||
+      c.status === 'nao_compareceu' ||
+      c.status === 'eliminado' ||
+      Boolean(c.naoCompareceu);
+    const ehConvocado =
+      !ehEmpossado &&
+      !ehDesistente &&
+      (Boolean(c.convocado) ||
+        c.status === 'convocado' ||
+        c.status === 'compareceu' ||
+        c.status === 'documentacao_pendente' ||
+        c.status === 'apto_posse');
+
+    if (ehEmpossado) {
+      totalEmpossados += 1;
+      cgEntry.empossados += 1;
+    } else if (ehConvocado) {
+      totalConvocados += 1;
+      cgEntry.convocados += 1;
+    } else if (!ehDesistente) {
+      totalAguardando += 1;
+      cgEntry.aguardando += 1;
+    }
+  }
+
+  const editais: IndiceEditalResumo[] = Array.from(editalMap.entries())
+    .map(([codigo, entry]) => ({
+      codigo,
+      total: entry.total,
+      cargos: Array.from(entry.cargos.values()).sort((a, b) =>
+        a.nome.localeCompare(b.nome, 'pt-BR', { numeric: true })
+      ),
+    }))
+    .sort((a, b) => a.codigo.localeCompare(b.codigo, 'pt-BR', { numeric: true }));
+
+  return {
+    syncVersion,
+    atualizadoEm: new Date().toISOString(),
+    totalCandidatos: candidatos.length,
+    totalConvocados,
+    totalEmpossados,
+    totalAguardando,
+    editais,
+  };
+}
+
+function serializarIndiceCompacto(indice: IndiceConcursosResumo): string {
+  const compacto = {
+    v: indice.syncVersion,
+    u: indice.atualizadoEm,
+    t: indice.totalCandidatos,
+    c: indice.totalConvocados,
+    e: indice.totalEmpossados,
+    a: indice.totalAguardando,
+    ed: indice.editais.map((ed) => ({
+      k: ed.codigo,
+      t: ed.total,
+      cg: ed.cargos.map((cg) => [cg.nome, cg.total, cg.aguardando, cg.convocados, cg.empossados]),
+    })),
+  };
+  let json = JSON.stringify(compacto);
+  if (json.length > 38500) {
+    // Trunca cargos excedentes apenas em cenários extremos para respeitar maxLength 40000
+    const reduzido = {
+      ...compacto,
+      ed: compacto.ed.map((e) => ({ ...e, cg: e.cg.slice(0, 60) })),
+    };
+    json = JSON.stringify(reduzido).slice(0, 38500);
+  }
+  return json;
+}
+
+function deserializarIndiceCompacto(texto?: string): IndiceConcursosResumo | null {
+  if (!texto) return null;
+  try {
+    const raw = JSON.parse(texto) as {
+      v?: string;
+      u?: string;
+      t?: number;
+      c?: number;
+      e?: number;
+      a?: number;
+      ed?: Array<{
+        k: string;
+        t: number;
+        cg: Array<[string, number, number?, number?, number?]>;
+      }>;
+    };
+    if (!raw || typeof raw.v !== 'string' || !Array.isArray(raw.ed)) return null;
+    return {
+      syncVersion: raw.v,
+      atualizadoEm: raw.u || new Date().toISOString(),
+      totalCandidatos: Number(raw.t || 0),
+      totalConvocados: Number(raw.c || 0),
+      totalEmpossados: Number(raw.e || 0),
+      totalAguardando: Number(raw.a || 0),
+      editais: raw.ed.map((ed) => ({
+        codigo: ed.k,
+        total: Number(ed.t || 0),
+        cargos: (ed.cg || []).map((row) => ({
+          nome: row[0],
+          total: Number(row[1] || 0),
+          aguardando: Number(row[2] || 0),
+          convocados: Number(row[3] || 0),
+          empossados: Number(row[4] || 0),
+        })),
+      })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function obterIndiceConcursos(
+  forceRefresh = false
+): Promise<IndiceConcursosResumo | null> {
+  return getCachedOrFetch<IndiceConcursosResumo | null>(
+    INDICE_CONCURSOS_IDB_KEY,
+    TTL_LONGO_MS,
+    async () => {
+      try {
+        const ref = doc(db, 'configuracoes_rh', 'indice_concursos');
+        let snap;
+        try {
+          snap = await getDoc(ref);
+        } catch (err) {
+          if (isFirestoreQuotaError(err)) {
+            try {
+              snap = await getDocFromCache(ref);
+            } catch {
+              return null;
+            }
+          } else {
+            return null;
+          }
+        }
+        if (!snap.exists()) return null;
+        const data = snap.data() as ConfiguracaoRH;
+        return deserializarIndiceCompacto(data.textoConteudo);
+      } catch {
+        return null;
+      }
+    },
+    forceRefresh,
+    { idbTtlMs: TTL_LONGO_MS }
+  );
+}
+
+export async function salvarIndiceConcursos(indice: IndiceConcursosResumo): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  try {
+    const ref = doc(db, 'configuracoes_rh', 'indice_concursos');
+    const snap = await getDoc(ref);
+    const payload = {
+      chave: 'indice_concursos' as const,
+      titulo: 'Índice de Metadados de Concursos (Cache Rápido)',
+      textoConteudo: serializarIndiceCompacto(indice),
+      updatedBy: user.uid,
+    };
+    if (snap.exists()) {
+      await updateDoc(ref, { ...payload, updatedAt: serverTimestamp() });
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    repoCache.set(INDICE_CONCURSOS_IDB_KEY, {
+      data: indice,
+      expiresAt: Date.now() + TTL_LONGO_MS,
+    });
+    void salvarCacheLocal(INDICE_CONCURSOS_IDB_KEY, indice, indice.syncVersion);
+  } catch (err) {
+    console.warn('[IndiceConcursos] falha não-bloqueante ao gravar índice:', err);
+  }
+}
+
+export async function obterContagensDashboardConcursos(forceRefresh = false): Promise<{
+  totalCandidatos: number;
+  totalConvocados: number;
+  totalEmpossados: number;
+  origem: 'indice' | 'count_server' | 'cache_local';
+}> {
+  return getCachedOrFetch(
+    'dashboard_counts:concursos',
+    TTL_MEDIO_MS,
+    async () => {
+      // 1. Tenta ler 1 único documento de índice (custo: 1 leitura)
+      const indice = await obterIndiceConcursos(forceRefresh);
+      if (indice && indice.totalCandidatos > 0) {
+        return {
+          totalCandidatos: indice.totalCandidatos,
+          totalConvocados: indice.totalConvocados,
+          totalEmpossados: indice.totalEmpossados,
+          origem: 'indice' as const,
+        };
+      }
+
+      // 2. Se já existe cache local completo no navegador (custo: 0 leituras)
+      const localFull = await lerCacheLocal<Candidato[]>(CANDIDATOS_FULL_IDB_KEY);
+      if (localFull && Array.isArray(localFull.data) && localFull.data.length > 0) {
+        const resumo = gerarIndiceConcursosDeLista(localFull.data, localFull.version);
+        return {
+          totalCandidatos: resumo.totalCandidatos,
+          totalConvocados: resumo.totalConvocados,
+          totalEmpossados: resumo.totalEmpossados,
+          origem: 'cache_local' as const,
+        };
+      }
+
+      // 3. Usa agregação getCountFromServer do Firestore (1 leitura por 1.000 docs em vez de ler todos os docs!)
+      try {
+        const colRef = collection(db, 'candidatos');
+        const [totSnap, convSnap] = await Promise.all([
+          getCountFromServer(colRef),
+          getCountFromServer(query(colRef, where('convocado', '==', true))),
+        ]);
+        return {
+          totalCandidatos: totSnap.data().count,
+          totalConvocados: convSnap.data().count,
+          totalEmpossados: 0,
+          origem: 'count_server' as const,
+        };
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, 'candidatos');
+      }
+    },
+    forceRefresh
+  );
+}
+
+export async function obterCandidatosCacheCompletoLocal(
+  syncVersionEsperada?: string
+): Promise<Candidato[] | null> {
+  const mem = getSupersetCachedArray<Candidato>('candidatos', 8000);
+  if (mem && mem.length > 0) return mem;
+
+  const snap = await lerCacheLocal<Candidato[]>(CANDIDATOS_FULL_IDB_KEY);
+  if (!snap || !Array.isArray(snap.data) || snap.data.length === 0) return null;
+
+  if (syncVersionEsperada && snap.version && snap.version !== syncVersionEsperada) {
+    return null;
+  }
+
+  repoCache.set('candidatos:8000', {
+    data: snap.data,
+    expiresAt: Date.now() + TTL_LONGO_MS,
+    fetchedLimit: 8000,
+    isComplete: true,
+  });
+  return snap.data;
+}
+
+export interface ResultadoCandidatosPaginado {
+  itens: Candidato[];
+  cursor: QueryDocumentSnapshot<DocumentData> | null;
+  temMais: boolean;
+  origem: 'cache_local' | 'firestore';
+}
+
+/**
+ * Consulta sob demanda altamente econômica em cota:
+ * - Reaproveita cache completo versionado do IndexedDB (0 leituras) quando já sincronizado.
+ * - Sem cache completo, busca APENAS o Cargo, Edital, Convocados ou página de 50 registros no Firestore
+ *   (usando filtros de campo único que NÃO exigem índice composto).
+ */
+export async function listarCandidatosPorFiltro(params: {
+  editalCodigo?: string;
+  cargoNome?: string;
+  apenasConvocados?: boolean;
+  pageSize?: number;
+  cursorDoc?: QueryDocumentSnapshot<DocumentData> | null;
+  forceRefresh?: boolean;
+}): Promise<ResultadoCandidatosPaginado> {
   const path = 'candidatos';
-  const PAGE_SIZE = 2000;
+  const pageSize = params.pageSize ?? 50;
+
+  if (!params.forceRefresh && !params.cursorDoc) {
+    const indice = await obterIndiceConcursos(false);
+    const fullLocal = await obterCandidatosCacheCompletoLocal(indice?.syncVersion);
+    if (fullLocal) {
+      let filtrados = fullLocal;
+      if (params.apenasConvocados) {
+        filtrados = filtrados.filter(
+          (c) =>
+            Boolean(c.convocado) ||
+            c.status === 'convocado' ||
+            c.status === 'compareceu' ||
+            c.status === 'nao_compareceu' ||
+            c.status === 'desistente' ||
+            c.status === 'documentacao_pendente' ||
+            c.status === 'apto_posse'
+        );
+      }
+      if (params.editalCodigo) {
+        filtrados = filtrados.filter(
+          (c) => (c.editalCodigo || 'Sem edital informado').trim() === params.editalCodigo
+        );
+      }
+      if (params.cargoNome) {
+        filtrados = filtrados.filter(
+          (c) => (c.cargoNome || 'Cargo não informado').trim() === params.cargoNome
+        );
+      }
+      return {
+        itens: filtrados,
+        cursor: null,
+        temMais: false,
+        origem: 'cache_local',
+      };
+    }
+  }
+
   try {
     const colRef = collection(db, path);
-    const todos: Candidato[] = [];
-    let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
 
-    while (todos.length < max) {
-      const restante = Math.min(PAGE_SIZE, max - todos.length);
-      const snap: QuerySnapshot<DocumentData> = cursor
-        ? await getDocs(
-            query(colRef, orderBy(documentId()), startAfter(cursor), limit(restante))
-          )
-        : await getDocs(query(colRef, orderBy(documentId()), limit(restante)));
-
-      if (snap.empty) break;
-      for (const d of snap.docs) {
-        todos.push({ id: d.id, ...(d.data() as Candidato) });
-      }
-      if (snap.docs.length < restante) break;
-      cursor = snap.docs[snap.docs.length - 1];
+    // Caso 1: Convocados ativos (para Pauta do Dia, Radar 10d e Histórico na tela Convocações)
+    if (params.apenasConvocados) {
+      const cacheKey = 'candidatos_convocados:all';
+      const itens = await getCachedOrFetch<Candidato[]>(
+        cacheKey,
+        TTL_PADRAO_MS,
+        async () => {
+          const snap = await getDocsComFallbackCache(
+            query(colRef, where('convocado', '==', true), limit(500))
+          );
+          return snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Candidato) }))
+            .sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999));
+        },
+        Boolean(params.forceRefresh)
+      );
+      return { itens, cursor: null, temMais: false, origem: 'firestore' };
     }
 
-    return todos.sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999));
+    // Caso 2: Filtro por Cargo (mais seletivo — normalmente 20 a 300 candidatos, sem índice composto!)
+    if (params.cargoNome) {
+      const cargoKey = `candidatos_cargo:${params.cargoNome.toLowerCase()}`;
+      const doCargo = await getCachedOrFetch<Candidato[]>(
+        cargoKey,
+        TTL_LONGO_MS,
+        async () => {
+          const snap = await getDocsComFallbackCache(
+            query(colRef, where('cargoNome', '==', params.cargoNome), limit(600))
+          );
+          return snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Candidato) }))
+            .sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999));
+        },
+        Boolean(params.forceRefresh)
+      );
+      const filtrados = params.editalCodigo
+        ? doCargo.filter(
+            (c) => (c.editalCodigo || 'Sem edital informado').trim() === params.editalCodigo
+          )
+        : doCargo;
+      return { itens: filtrados, cursor: null, temMais: false, origem: 'firestore' };
+    }
+
+    // Caso 3: Filtro apenas por Edital (paginado com startAfter — sem índice composto!)
+    if (params.editalCodigo) {
+      const constraints: QueryConstraint[] = [where('editalCodigo', '==', params.editalCodigo)];
+      if (params.cursorDoc) {
+        constraints.push(startAfter(params.cursorDoc));
+      }
+      constraints.push(limit(pageSize));
+      const snap = await getDocsComFallbackCache(query(colRef, ...constraints));
+      const itens = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Candidato) }))
+        .sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999));
+      return {
+        itens,
+        cursor: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+        temMais: snap.docs.length === pageSize,
+        origem: 'firestore',
+      };
+    }
+
+    // Caso 4: Sem filtro — paginação real de 50 em 50 por documentId()
+    const constraints: QueryConstraint[] = [orderBy(documentId())];
+    if (params.cursorDoc) {
+      constraints.push(startAfter(params.cursorDoc));
+    }
+    constraints.push(limit(pageSize));
+    const snap = await getDocsComFallbackCache(query(colRef, ...constraints));
+    const itens = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Candidato) }))
+      .sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999));
+    return {
+      itens,
+      cursor: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+      temMais: snap.docs.length === pageSize,
+      origem: 'firestore',
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export async function listarCandidatos(max = 8000, forceRefresh = false): Promise<Candidato[]> {
+  const path = 'candidatos';
+  const PAGE_SIZE = 2000;
+
+  if (!forceRefresh) {
+    const superset = getSupersetCachedArray<Candidato>('candidatos', max);
+    if (superset) return superset;
+
+    // Verifica versão remota em 1 leitura e reaproveita o snapshot completo do IndexedDB (0 leituras em candidatos!)
+    const indiceRemoto = await obterIndiceConcursos(false);
+    const localFull = await obterCandidatosCacheCompletoLocal(indiceRemoto?.syncVersion);
+    if (localFull) {
+      return localFull.length > max ? localFull.slice(0, max) : localFull;
+    }
+  }
+
+  return getCachedOrFetch(
+    `candidatos:${max}`,
+    TTL_LONGO_MS,
+    async () => {
+      try {
+        const colRef = collection(db, path);
+        const todos: Candidato[] = [];
+        let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+
+        while (todos.length < max) {
+          const restante = Math.min(PAGE_SIZE, max - todos.length);
+          const snap: QuerySnapshot<DocumentData> = cursor
+            ? await getDocsComFallbackCache(
+                query(colRef, orderBy(documentId()), startAfter(cursor), limit(restante))
+              )
+            : await getDocsComFallbackCache(query(colRef, orderBy(documentId()), limit(restante)));
+
+          if (snap.empty) break;
+          for (const d of snap.docs) {
+            todos.push({ id: d.id, ...(d.data() as Candidato) });
+          }
+          if (snap.docs.length < restante) break;
+          cursor = snap.docs[snap.docs.length - 1];
+        }
+
+        const ordenados = todos.sort(
+          (a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999)
+        );
+
+        // Salva snapshot completo versionado no IndexedDB e atualiza índice de 1 documento
+        if (max >= 2000 && ordenados.length > 0) {
+          const indiceAtual = await obterIndiceConcursos(false);
+          const versao =
+            indiceAtual && indiceAtual.totalCandidatos === ordenados.length
+              ? indiceAtual.syncVersion
+              : `v_${Date.now().toString(36)}`;
+          void salvarCacheLocal(CANDIDATOS_FULL_IDB_KEY, ordenados, versao);
+          if (!indiceAtual || indiceAtual.totalCandidatos !== ordenados.length) {
+            const novoIndice = gerarIndiceConcursosDeLista(ordenados, versao);
+            void salvarIndiceConcursos(novoIndice);
+          }
+        }
+
+        return ordenados;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh,
+    { fetchedLimit: max, isComplete: (data) => data.length < max, persistInIdb: false }
+  );
 }
 
 export async function salvarCandidato(
@@ -469,6 +1322,13 @@ export async function salvarCandidato(
       });
     }
 
+    patchCandidatoInCache(
+      id,
+      payload as Partial<Candidato>,
+      candidatoId
+        ? undefined
+        : ({ id, ...(payload as Omit<Candidato, 'id'>), createdBy: user.uid } as Candidato)
+    );
     await registrarAuditoriaLGPD({
       acao: candidatoId ? 'atualizar' : 'criar',
       entidade: 'candidatos',
@@ -527,6 +1387,22 @@ export async function emitirDocumentoComVinculoCandidato(params: {
     }
 
     await batch.commit();
+    invalidateRepoCache('documentos_rh');
+    if (params.candidato?.id && ehTipoDocumentoConvocacao(params.documento.tipoDocumento)) {
+      const temporaria = ehConvocacaoTemporaria(params.documento.tipoDocumento);
+      patchCandidatoInCache(params.candidato.id, {
+        convocado: true,
+        status: 'convocado',
+        tipoConvocacao: temporaria ? 'temporaria' : 'efetiva',
+        processoSolicitacao: params.documento.processoSolicitacao || params.documento.seiNup,
+        seiNup: params.documento.seiNup,
+        secretariaDestino: params.documento.secretaria,
+        numeracaoConvocacao: params.documento.numero
+          ? `${params.documento.numero}/${params.documento.ano}`
+          : undefined,
+        eventoComparecimento: params.documento.eventoComparecimento,
+      });
+    }
     await registrarAuditoriaLGPD({
       acao: 'criar',
       entidade: 'documentos_rh',
@@ -539,16 +1415,23 @@ export async function emitirDocumentoComVinculoCandidato(params: {
   }
 }
 
-export async function listarDocumentosRH(max = 200): Promise<DocumentoRH[]> {
+export async function listarDocumentosRH(max = 200, forceRefresh = false): Promise<DocumentoRH[]> {
   const path = 'documentos_rh';
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(max)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as DocumentoRH) }))
-      .sort((a, b) => b.dataEmissao.localeCompare(a.dataEmissao));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    `documentos_rh:${max}`,
+    TTL_PADRAO_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as DocumentoRH) }))
+          .sort((a, b) => b.dataEmissao.localeCompare(a.dataEmissao));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 /**
@@ -622,6 +1505,13 @@ export async function empossarCandidatoComPonteSGEP(params: {
     );
 
     await batch.commit();
+    patchCandidatoInCache(params.candidato.id, {
+      status: 'empossado',
+      compareceu: true,
+      naoCompareceu: false,
+      documentacaoOk: true,
+    });
+    invalidateRepoCache('cargos_vagas', 'servidores_admissoes');
     await registrarAuditoriaLGPD({
       acao: 'integrar_sgep',
       entidade: 'servidores_admissoes',
@@ -634,32 +1524,59 @@ export async function empossarCandidatoComPonteSGEP(params: {
   }
 }
 
-export async function listarServidoresAdmissoes(max = 200): Promise<ServidorAdmissao[]> {
+export async function listarServidoresAdmissoes(
+  max = 200,
+  forceRefresh = false
+): Promise<ServidorAdmissao[]> {
   const path = 'servidores_admissoes';
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(max)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as ServidorAdmissao) }))
-      .sort((a, b) => b.dataExercicio.localeCompare(a.dataExercicio));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  if (!forceRefresh) {
+    const superset = getSupersetCachedArray<ServidorAdmissao>('servidores_admissoes', max);
+    if (superset) return superset;
   }
+  return getCachedOrFetch(
+    `servidores_admissoes:${max}`,
+    TTL_PADRAO_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as ServidorAdmissao) }))
+          .sort((a, b) => b.dataExercicio.localeCompare(a.dataExercicio));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh,
+    { fetchedLimit: max, isComplete: (data) => data.length < max }
+  );
 }
 
 // =============================================================================
 // 5. ESTÁGIOS (CIEE): ESTAGIÁRIOS, CONTRATOS, TUTORES, OPORTUNIDADES E FOLHA
 // =============================================================================
 
-export async function listarEstagiarios(max = 300): Promise<Estagiario[]> {
+export async function listarEstagiarios(max = 300, forceRefresh = false): Promise<Estagiario[]> {
   const path = 'estagiarios';
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(max)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Estagiario) }))
-      .sort((a, b) => a.nome.localeCompare(b.nome));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  if (!forceRefresh) {
+    const superset = getSupersetCachedArray<Estagiario>('estagiarios', max);
+    if (superset) return superset;
   }
+  return getCachedOrFetch(
+    `estagiarios:${max}`,
+    TTL_PADRAO_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Estagiario) }))
+          .sort((a, b) => a.nome.localeCompare(b.nome));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh,
+    { fetchedLimit: max, isComplete: (data) => data.length < max }
+  );
 }
 
 export async function salvarEstagiario(
@@ -714,6 +1631,7 @@ export async function salvarEstagiario(
       });
     }
 
+    invalidateRepoCache('estagiarios');
     await registrarAuditoriaLGPD({
       acao: estagiarioId ? 'atualizar' : 'criar',
       entidade: 'estagiarios',
@@ -726,16 +1644,26 @@ export async function salvarEstagiario(
   }
 }
 
-export async function listarContratosEstagiario(estagiarioId: string): Promise<ContratoEstagio[]> {
+export async function listarContratosEstagiario(
+  estagiarioId: string,
+  forceRefresh = false
+): Promise<ContratoEstagio[]> {
   const path = `estagiarios/${estagiarioId}/contratos`;
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(50)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as ContratoEstagio) }))
-      .sort((a, b) => b.dataFinal.localeCompare(a.dataFinal));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    `estagiarios_contratos:${estagiarioId}`,
+    TTL_PADRAO_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(50)));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as ContratoEstagio) }))
+          .sort((a, b) => b.dataFinal.localeCompare(a.dataFinal));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function salvarContratoEstagioERecalcular(
@@ -780,7 +1708,7 @@ export async function salvarContratoEstagioERecalcular(
     }
 
     // Recalcula soma de meses no CNPJ (regra legada Texto49 = Sum(PrazoAutomatico))
-    const todosContratos = await listarContratosEstagiario(estagiarioId);
+    const todosContratos = await listarContratosEstagiario(estagiarioId, true);
     const mesesAcumulados = arredondar2(
       todosContratos.reduce((acc, c) => acc + (c.prazoMeses || 0), 0)
     );
@@ -788,6 +1716,7 @@ export async function salvarContratoEstagioERecalcular(
       mesesAcumuladosCnpj: mesesAcumulados,
       updatedAt: serverTimestamp(),
     });
+    invalidateRepoCache('estagiarios');
 
     await registrarAuditoriaLGPD({
       acao: contratoId ? 'atualizar' : 'criar',
@@ -801,16 +1730,23 @@ export async function salvarContratoEstagioERecalcular(
   }
 }
 
-export async function listarTutores(max = 150): Promise<TutorEstagio[]> {
+export async function listarTutores(max = 150, forceRefresh = false): Promise<TutorEstagio[]> {
   const path = 'tutores';
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(max)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as TutorEstagio) }))
-      .sort((a, b) => a.nome.localeCompare(b.nome));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    `tutores:${max}`,
+    TTL_MEDIO_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as TutorEstagio) }))
+          .sort((a, b) => a.nome.localeCompare(b.nome));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function salvarTutor(
@@ -842,32 +1778,50 @@ export async function salvarTutor(
         updatedAt: serverTimestamp(),
       });
     }
+    invalidateRepoCache('tutores');
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function listarOportunidadesEstagio(max = 100): Promise<OportunidadeEstagio[]> {
+export async function listarOportunidadesEstagio(
+  max = 100,
+  forceRefresh = false
+): Promise<OportunidadeEstagio[]> {
   const path = 'oportunidades_estagio';
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(max)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as OportunidadeEstagio) }));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    `oportunidades_estagio:${max}`,
+    TTL_MEDIO_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
+        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as OportunidadeEstagio) }));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
-export async function listarFolhasEstagio(max = 48): Promise<FolhaEstagio[]> {
+export async function listarFolhasEstagio(max = 48, forceRefresh = false): Promise<FolhaEstagio[]> {
   const path = 'folhas_estagio';
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(max)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as FolhaEstagio) }))
-      .sort((a, b) => b.competencia.localeCompare(a.competencia));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    `folhas_estagio:${max}`,
+    TTL_PADRAO_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as FolhaEstagio) }))
+          .sort((a, b) => b.competencia.localeCompare(a.competencia));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function criarOuAbrirFolhaEstagio(params: {
@@ -910,6 +1864,7 @@ export async function criarOuAbrirFolhaEstagio(params: {
       })
     );
 
+    invalidateRepoCache('folhas_estagio');
     await registrarAuditoriaLGPD({
       acao: 'criar',
       entidade: 'folhas_estagio',
@@ -922,16 +1877,26 @@ export async function criarOuAbrirFolhaEstagio(params: {
   }
 }
 
-export async function listarLancamentosFolha(folhaId: string): Promise<LancamentoFolhaEstagio[]> {
+export async function listarLancamentosFolha(
+  folhaId: string,
+  forceRefresh = false
+): Promise<LancamentoFolhaEstagio[]> {
   const path = `folhas_estagio/${folhaId}/lancamentos`;
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(400)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as LancamentoFolhaEstagio) }))
-      .sort((a, b) => a.estagiarioNome.localeCompare(b.estagiarioNome));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    `folhas_lancamentos:${folhaId}`,
+    TTL_PADRAO_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(400)));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as LancamentoFolhaEstagio) }))
+          .sort((a, b) => a.estagiarioNome.localeCompare(b.estagiarioNome));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function salvarLancamentoFolhaEstagio(params: {
@@ -1005,7 +1970,7 @@ export async function salvarLancamentoFolhaEstagio(params: {
       });
     }
 
-    const todos = await listarLancamentosFolha(params.folha.id);
+    const todos = await listarLancamentosFolha(params.folha.id, true);
     const totais = calcularTotaisFolhaEstagio(todos);
     await updateDoc(doc(db, 'folhas_estagio', params.folha.id), {
       totalEstagiarios: totais.totalEstagiarios,
@@ -1013,6 +1978,7 @@ export async function salvarLancamentoFolhaEstagio(params: {
       totalTaxaCiee: totais.totalTaxaCiee,
       updatedAt: serverTimestamp(),
     });
+    invalidateRepoCache('folhas_estagio');
 
     return lancId;
   } catch (error) {
@@ -1031,6 +1997,7 @@ export async function finalizarFolhaEstagio(folhaId: string, seiNup?: string): P
         updatedAt: serverTimestamp(),
       })
     );
+    invalidateRepoCache('folhas_estagio');
     await registrarAuditoriaLGPD({
       acao: 'finalizar_folha',
       entidade: 'folhas_estagio',
@@ -1046,16 +2013,28 @@ export async function finalizarFolhaEstagio(folhaId: string, seiNup?: string): P
 // 6. SERVIÇOS COMUNITÁRIOS (APENADOS / TJ-RJ)
 // =============================================================================
 
-export async function listarApenados(max = 250): Promise<Apenado[]> {
+export async function listarApenados(max = 250, forceRefresh = false): Promise<Apenado[]> {
   const path = 'apenados';
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(max)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Apenado) }))
-      .sort((a, b) => a.nome.localeCompare(b.nome));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  if (!forceRefresh) {
+    const superset = getSupersetCachedArray<Apenado>('apenados', max);
+    if (superset) return superset;
   }
+  return getCachedOrFetch(
+    `apenados:${max}`,
+    TTL_PADRAO_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Apenado) }))
+          .sort((a, b) => a.nome.localeCompare(b.nome));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh,
+    { fetchedLimit: max, isComplete: (data) => data.length < max }
+  );
 }
 
 export async function salvarApenado(
@@ -1106,6 +2085,7 @@ export async function salvarApenado(
       });
     }
 
+    invalidateRepoCache('apenados');
     await registrarAuditoriaLGPD({
       acao: apenadoId ? 'atualizar' : 'criar',
       entidade: 'apenados',
@@ -1118,16 +2098,26 @@ export async function salvarApenado(
   }
 }
 
-export async function listarFrequenciasApenado(apenadoId: string): Promise<FrequenciaApenado[]> {
+export async function listarFrequenciasApenado(
+  apenadoId: string,
+  forceRefresh = false
+): Promise<FrequenciaApenado[]> {
   const path = `apenados/${apenadoId}/frequencias`;
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(120)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as FrequenciaApenado) }))
-      .sort((a, b) => b.competencia.localeCompare(a.competencia));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    `apenados_freq:${apenadoId}`,
+    TTL_PADRAO_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(120)));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as FrequenciaApenado) }))
+          .sort((a, b) => b.competencia.localeCompare(a.competencia));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function registrarFrequenciaApenadoERecalcular(
@@ -1169,28 +2159,39 @@ export async function registrarFrequenciaApenadoERecalcular(
       });
     }
 
-    const todas = await listarFrequenciasApenado(apenado.id);
+    const todas = await listarFrequenciasApenado(apenado.id, true);
     const totalHoras = arredondar2(todas.reduce((acc, f) => acc + (f.horasTrabalhadas || 0), 0));
     await updateDoc(doc(db, 'apenados', apenado.id), {
       horasCumpridasTotal: totalHoras,
       updatedAt: serverTimestamp(),
     });
+    invalidateRepoCache('apenados');
     return totalHoras;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function listarDocumentosApenado(apenadoId: string): Promise<DocumentoApenado[]> {
+export async function listarDocumentosApenado(
+  apenadoId: string,
+  forceRefresh = false
+): Promise<DocumentoApenado[]> {
   const path = `apenados/${apenadoId}/documentos`;
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(100)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as DocumentoApenado) }))
-      .sort((a, b) => b.dataEmissao.localeCompare(a.dataEmissao));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    `apenados_docs:${apenadoId}`,
+    TTL_PADRAO_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(100)));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as DocumentoApenado) }))
+          .sort((a, b) => b.dataEmissao.localeCompare(a.dataEmissao));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function salvarDocumentoApenado(
@@ -1211,6 +2212,7 @@ export async function salvarDocumentoApenado(
         updatedAt: serverTimestamp(),
       })
     );
+    invalidateRepoCache(`apenados_docs:${apenadoId}`);
     await registrarAuditoriaLGPD({
       acao: 'criar',
       entidade: 'documentos_apenados',
@@ -1227,18 +2229,27 @@ export async function salvarDocumentoApenado(
 // 7. CONFIGURAÇÕES, MODELOS, FERIADOS & SEED SEGURO SOB DEMANDA
 // =============================================================================
 
-export async function listarConfiguracoesRH(): Promise<Record<string, ConfiguracaoRH>> {
+export async function listarConfiguracoesRH(
+  forceRefresh = false
+): Promise<Record<string, ConfiguracaoRH>> {
   const path = 'configuracoes_rh';
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(20)));
-    const map: Record<string, ConfiguracaoRH> = {};
-    for (const d of snap.docs) {
-      map[d.id] = { id: d.id, ...(d.data() as ConfiguracaoRH) };
-    }
-    return map;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    'configuracoes_rh:all',
+    TTL_CONFIG_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(20)));
+        const map: Record<string, ConfiguracaoRH> = {};
+        for (const d of snap.docs) {
+          map[d.id] = { id: d.id, ...(d.data() as ConfiguracaoRH) };
+        }
+        return map;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function salvarConfiguracaoRH(
@@ -1266,22 +2277,33 @@ export async function salvarConfiguracaoRH(
         updatedAt: serverTimestamp(),
       });
     }
+    invalidateRepoCache('configuracoes_rh');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function listarFeriadosAno(ano: number): Promise<FeriadoMunicipal[]> {
+export async function listarFeriadosAno(
+  ano: number,
+  forceRefresh = false
+): Promise<FeriadoMunicipal[]> {
   const path = 'feriados';
-  try {
-    const q = query(collection(db, path), where('ano', '==', ano), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as FeriadoMunicipal) }))
-      .sort((a, b) => a.data.localeCompare(b.data));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    `feriados:${ano}`,
+    TTL_FERIADOS_MS,
+    async () => {
+      try {
+        const q = query(collection(db, path), where('ano', '==', ano), limit(100));
+        const snap = await getDocsComFallbackCache(q);
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as FeriadoMunicipal) }))
+          .sort((a, b) => a.data.localeCompare(b.data));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function sincronizarFeriadosAno(ano: number): Promise<number> {
@@ -1307,6 +2329,7 @@ export async function sincronizarFeriadosAno(ano: number): Promise<number> {
       );
     }
     await batch.commit();
+    invalidateRepoCache(`feriados:${ano}`);
     return feriados.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1335,6 +2358,7 @@ export async function salvarFeriadoCustomizado(
         updatedAt: serverTimestamp(),
       });
     }
+    invalidateRepoCache('feriados');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1344,21 +2368,29 @@ export async function excluirFeriado(feriadoId: string): Promise<void> {
   const path = `feriados/${feriadoId}`;
   try {
     await deleteDoc(doc(db, 'feriados', feriadoId));
+    invalidateRepoCache('feriados');
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-export async function listarModelosDocumentos(): Promise<ModeloDocumento[]> {
+export async function listarModelosDocumentos(forceRefresh = false): Promise<ModeloDocumento[]> {
   const path = 'document_templates';
-  try {
-    const snap = await getDocs(query(collection(db, path), limit(100)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as ModeloDocumento) }))
-      .sort((a, b) => a.titulo.localeCompare(b.titulo));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+  return getCachedOrFetch(
+    'document_templates:all',
+    TTL_CONFIG_MS,
+    async () => {
+      try {
+        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(100)));
+        return snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as ModeloDocumento) }))
+          .sort((a, b) => a.titulo.localeCompare(b.titulo));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function salvarModeloDocumento(
@@ -1384,6 +2416,7 @@ export async function salvarModeloDocumento(
         updatedAt: serverTimestamp(),
       });
     }
+    invalidateRepoCache('document_templates');
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1489,6 +2522,7 @@ export async function inicializarBaseInstitucional(anoAtual = new Date().getFull
     }
 
     await batch.commit();
+    invalidateRepoCache('configuracoes_rh', 'document_templates');
     const feriadosCriados = await sincronizarFeriadosAno(anoAtual);
     itensCriados += feriadosCriados;
 

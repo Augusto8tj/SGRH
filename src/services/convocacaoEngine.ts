@@ -19,8 +19,10 @@ import {
 } from './domainRules.ts';
 import {
   gerarIdSeguro,
+  invalidateRepoCache,
   listarItensSolicitacao,
   listarSolicitacoes,
+  patchCandidatoInCache,
   registrarAuditoriaLGPD,
 } from './rhRepository.ts';
 import { DADOS_INSTITUCIONAIS_PADRAO } from './templatesCatalog.ts';
@@ -914,7 +916,9 @@ export async function listarSolicitacoesComItens(): Promise<SolicitacaoComItens[
   const solicitacoes = await listarSolicitacoes(undefined, 150);
   const comItens = await Promise.all(
     solicitacoes.map(async (sol) => {
-      if (!sol.id) return { ...sol, itens: [] as ItemSolicitacao[] };
+      if (!sol.id || sol.status === 'arquivada') {
+        return { ...sol, itens: [] as ItemSolicitacao[] };
+      }
       const itens = await listarItensSolicitacao(sol.id);
       return { ...sol, itens };
     })
@@ -1099,6 +1103,36 @@ export async function efetivarLoteConvocacaoNoSgrh(params: {
     }
 
     await batch.commit();
+    invalidateRepoCache('documentos_rh', 'solicitacoes', 'solicitacoes_itens');
+    for (const item of params.itens) {
+      if (!item.candidato.id) continue;
+      const linhaHist = `[${dataLog}] Convocado [lista:${item.listaUsada}] para ${item.situacaoTexto}${
+        item.secretariaDestino ? ` (${item.secretariaDestino})` : ''
+      }${item.seiNup ? ` · Proc. ${item.seiNup}` : ''}`;
+      const obsAtual = (item.candidato.observacoes || '').trim();
+      const novaObs = (obsAtual ? `${obsAtual}\n${linhaHist}` : linhaHist).slice(0, 1980);
+      patchCandidatoInCache(item.candidato.id, {
+        convocado: true,
+        status: 'convocado',
+        compareceu: false,
+        naoCompareceu: false,
+        tipoConvocacao: item.tipoConvocacao,
+        eventoComparecimento: item.situacaoTexto.slice(0, 120),
+        observacoes: novaObs,
+        ...(item.secretariaDestino.trim()
+          ? { secretariaDestino: item.secretariaDestino.trim().slice(0, 160) }
+          : {}),
+        ...(item.seiNup.trim()
+          ? {
+              seiNup: item.seiNup.trim().slice(0, 60),
+              processoSolicitacao: item.seiNup.trim().slice(0, 80),
+            }
+          : {}),
+        ...(params.numeroPublicacao?.trim()
+          ? { numeracaoConvocacao: `${params.numeroPublicacao.trim()}/${ano}`.slice(0, 60) }
+          : {}),
+      });
+    }
     await registrarAuditoriaLGPD({
       acao: 'criar',
       entidade: 'documentos_rh',
@@ -1197,7 +1231,16 @@ export async function registrarRetornoConvocacao(params: {
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
+      invalidateRepoCache('solicitacoes', 'solicitacoes_itens');
     }
+
+    patchCandidatoInCache(params.candidato.id, {
+      status: params.novoStatus,
+      compareceu,
+      naoCompareceu,
+      documentacaoOk,
+      observacoes: novaObs,
+    });
 
     await registrarAuditoriaLGPD({
       acao: 'atualizar',
@@ -1400,6 +1443,23 @@ export async function efetivarDesclassificacaoEmLote(params: {
     }
 
     await batch.commit();
+    invalidateRepoCache('documentos_rh', 'solicitacoes', 'solicitacoes_itens');
+    for (const { candidato, radar, vinculoProcesso } of params.itens) {
+      if (!candidato.id) continue;
+      const obsExtra = params.observacao?.trim() ? ` — ${params.observacao.trim()}` : '';
+      const linha = `[${dataLog}] Desclassificado (Não Compareceu — prazo de ${params.editalParams.prazoComparecimentoDias ?? 10} dias vencido em ${
+        radar.dataLimiteIso ? formatarDataBR(radar.dataLimiteIso) : dataLog
+      })${vinculoProcesso ? ` · 1 vaga devolvida ao proc. ${vinculoProcesso.solicitacao.protocolo}` : ''}${obsExtra}`;
+      const obsAtual = (candidato.observacoes || '').trim();
+      const novaObs = (obsAtual ? `${obsAtual}\n${linha}` : linha).slice(0, 1980);
+      patchCandidatoInCache(candidato.id, {
+        status: 'nao_compareceu',
+        compareceu: false,
+        naoCompareceu: true,
+        documentacaoOk: false,
+        observacoes: novaObs,
+      });
+    }
     await registrarAuditoriaLGPD({
       acao: 'atualizar',
       entidade: 'candidatos',
@@ -1571,6 +1631,22 @@ export async function registrarFinalDeFilaCandidato(params: {
     }
 
     await batch.commit();
+    patchCandidatoInCache(candidato.id, {
+      status: 'reclassificado',
+      convocado: false,
+      compareceu: true,
+      naoCompareceu: false,
+      documentacaoOk: false,
+      observacoes: novaObs,
+      ...(lista === 'cota_racial'
+        ? { posicaoCotaRacial: novaPosicao }
+        : lista === 'pcd'
+          ? { posicaoPcd: novaPosicao }
+          : { posicaoAmpla: novaPosicao }),
+    });
+    if (solDev?.id && itemDev?.id) {
+      invalidateRepoCache('solicitacoes', 'solicitacoes_itens');
+    }
     await registrarAuditoriaLGPD({
       acao: 'atualizar',
       entidade: 'candidatos',
@@ -1683,6 +1759,7 @@ export async function salvarControleARCandidato(
       observacoes: novaObs,
       updatedAt: serverTimestamp(),
     });
+    patchCandidatoInCache(candidato.id, { observacoes: novaObs });
     await registrarAuditoriaLGPD({
       acao: 'atualizar',
       entidade: 'candidatos',
@@ -1721,6 +1798,7 @@ export async function registrarProvaNotificacaoCandidato(
       observacoes: novaObs,
       updatedAt: serverTimestamp(),
     });
+    patchCandidatoInCache(candidato.id, { observacoes: novaObs });
     await registrarAuditoriaLGPD({
       acao: 'atualizar',
       entidade: 'candidatos',

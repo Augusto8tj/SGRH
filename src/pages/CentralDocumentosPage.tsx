@@ -8,7 +8,7 @@ import type {
 } from '../types/database.ts';
 import {
   emitirDocumentoComVinculoCandidato,
-  listarCandidatos,
+  listarCandidatosPorFiltro,
   listarConfiguracoesRH,
   listarDocumentosRH,
   registrarAuditoriaLGPD,
@@ -86,13 +86,13 @@ export function CentralDocumentosPage({
   async function carregar() {
     setLoading(true);
     try {
-      const [docs, cands, cfgs] = await Promise.all([
+      const [docs, resCands, cfgs] = await Promise.all([
         listarDocumentosRH(200),
-        listarCandidatos(250).catch(() => []),
+        listarCandidatosPorFiltro({ apenasConvocados: true }).catch(() => ({ itens: [] as Candidato[] })),
         listarConfiguracoesRH(),
       ]);
       setDocumentos(docs);
-      setCandidatos(cands);
+      setCandidatos(resCands.itens);
       setConfigs(cfgs);
       onContextSummary(
         `Central de Documentos com ${docs.length} expedientes oficiais prontos para PDF com Brasão e cópia em HTML limpo para o SEI.`

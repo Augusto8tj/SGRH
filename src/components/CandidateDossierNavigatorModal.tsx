@@ -140,7 +140,13 @@ export function CandidateDossierNavigatorModal({
   onAbrirDocsPmrc,
   onAbrirPosse,
 }: CandidateDossierNavigatorModalProps) {
-  const { conectada, pastaNome, conectarPasta, resolverCandidato } = useLocalPhotos();
+  const {
+    conectada,
+    pastaNome,
+    conectarPasta,
+    resolverCandidato,
+    definirJanelaFotosAtivas,
+  } = useLocalPhotos();
   const [fotoAmpliada, setFotoAmpliada] = useState<TipoFoto | null>(null);
   const [saltoInput, setSaltoInput] = useState('1');
   const [caminhoCopiado, setCaminhoCopiado] = useState(false);
@@ -156,6 +162,26 @@ export function CandidateDossierNavigatorModal({
   const urlRetrato = useFotoUrl(resolvidas?.retrato);
   const urlFrente = useFotoUrl(resolvidas?.docFrente);
   const urlVerso = useFotoUrl(resolvidas?.docVerso);
+
+  // Janela deslizante de 30 fotos (15 anteriores + atual + 15 seguintes):
+  // pré-carrega os vizinhos por ordem de proximidade e revoga da RAM o que saiu da janela.
+  useEffect(() => {
+    if (!aberto || !conectada || lista.length === 0) return;
+    const RAIO_JANELA = 15;
+    const janelaOrdenada: Candidato[] = [];
+    for (let passo = 1; passo <= RAIO_JANELA; passo++) {
+      if (indiceSeguro + passo < lista.length) {
+        janelaOrdenada.push(lista[indiceSeguro + passo]);
+      }
+      if (indiceSeguro - passo >= 0) {
+        janelaOrdenada.push(lista[indiceSeguro - passo]);
+      }
+    }
+    const cancelarPreload = definirJanelaFotosAtivas(janelaOrdenada, lista[indiceSeguro]);
+    return () => {
+      cancelarPreload();
+    };
+  }, [aberto, conectada, indiceSeguro, lista, definirJanelaFotosAtivas]);
 
   useEffect(() => {
     setFotoAmpliada(null);

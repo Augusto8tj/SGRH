@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -272,11 +272,34 @@ export function CandidatePhotoAvatar({
   onOpenViewer?: () => void;
 }) {
   const { conectada, resolverCandidato } = useLocalPhotos();
+  const containerRef = useRef<HTMLDivElement | HTMLButtonElement | null>(null);
+  const [emTela, setEmTela] = useState(false);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setEmTela(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setEmTela(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '140px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [candidato.cpf, candidato.inscricao, candidato.nome]);
+
   const resolvidas = useMemo(
     () => resolverCandidato(candidato),
     [resolverCandidato, candidato]
   );
-  const url = useFotoUrl(resolvidas.retrato);
+  // Só lê o arquivo da pasta local quando o servidor entra na área visível da tela
+  const url = useFotoUrl(emTela ? resolvidas.retrato : undefined);
 
   const dims =
     size === 'sm'
@@ -291,6 +314,8 @@ export function CandidatePhotoAvatar({
     <img
       src={url}
       alt={`Foto de ${candidato.nome}`}
+      loading="lazy"
+      decoding="async"
       className="w-full h-full object-cover"
     />
   ) : (
@@ -302,6 +327,9 @@ export function CandidatePhotoAvatar({
   if (!onOpenViewer) {
     return (
       <div
+        ref={(node) => {
+          containerRef.current = node;
+        }}
         className={`${dims} rounded-lg bg-slate-100 border border-slate-200 overflow-hidden flex items-center justify-center shrink-0`}
       >
         {content}
@@ -311,6 +339,9 @@ export function CandidatePhotoAvatar({
 
   return (
     <button
+      ref={(node) => {
+        containerRef.current = node;
+      }}
       type="button"
       onClick={onOpenViewer}
       title={

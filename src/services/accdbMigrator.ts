@@ -28,7 +28,7 @@ import {
   PARAMETROS_ESTAGIO_PADRAO,
   validarCPF,
 } from './domainRules.ts';
-import { registrarAuditoriaLGPD } from './rhRepository.ts';
+import { clearRepoCache, registrarAuditoriaLGPD } from './rhRepository.ts';
 
 // =============================================================================
 // TIPOS DO MIGRADOR DIRETO DE ACCESS (.accdb / .mdb)
@@ -1893,6 +1893,7 @@ export async function executarMigracaoCompletaAccdb(params: {
     const totalPulados = porTabela.reduce((a, b) => a + b.pulados, 0);
     const totalOrfaosOuErros = porTabela.reduce((a, b) => a + b.orfaosOuErros, 0);
 
+    clearRepoCache();
     await registrarAuditoriaLGPD({
       acao: 'importar_planilha',
       entidade: 'accdb_migration',

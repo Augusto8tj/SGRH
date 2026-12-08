@@ -540,7 +540,7 @@ service cloud.firestore {
           'assinanteSecretarioNome', 'assinanteSecretarioCargo', 'updatedBy', 'createdAt', 'updatedAt'
         ]) &&
         data.chave == configKey &&
-        data.chave in ['parametros_estagio', 'institucional_prefeitura', 'comissao_heteroidentificacao', 'assinantes_oficiais', 'lembretes_mural'] &&
+        data.chave in ['parametros_estagio', 'institucional_prefeitura', 'comissao_heteroidentificacao', 'assinantes_oficiais', 'lembretes_mural', 'indice_concursos'] &&
         data.titulo is string && data.titulo.size() >= 2 && data.titulo.size() <= 160 &&
         isOptionalNumber(data, 'valorBolsa', 0, 50000) &&
         isOptionalNumber(data, 'valorTransporte', 0, 10000) &&
@@ -550,7 +550,7 @@ service cloud.firestore {
         isOptionalString(data, 'orgaoNome', 180) &&
         isOptionalString(data, 'cnpj', 24) &&
         isOptionalString(data, 'enderecoInstitucional', 300) &&
-        isOptionalString(data, 'textoConteudo', 10000) &&
+        isOptionalString(data, 'textoConteudo', 40000) &&
         isOptionalString(data, 'assinanteDiretorNome', 160) &&
         isOptionalString(data, 'assinanteDiretorCargo', 160) &&
         isOptionalString(data, 'assinanteDiretorMatricula', 40) &&
@@ -1031,17 +1031,21 @@ service cloud.firestore {
       allow get: if isValidId(configKey) && (isActiveRHStaff() || isSecretariaConsulta());
       allow list: if isActiveRHStaff() || isSecretariaConsulta();
       allow create: if isValidId(configKey) && isSignedIn() && isValidConfiguracaoRH(incoming(), configKey) &&
-        isAdmin() &&
+        (isAdmin() || (configKey == 'indice_concursos' && hasConcursosAccess())) &&
         incoming().updatedBy == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(configKey) && isSignedIn() && isValidConfiguracaoRH(incoming(), configKey) &&
-        (isAdmin() || (configKey == 'lembretes_mural' && isActiveRHStaff())) &&
+        (
+          isAdmin() ||
+          (configKey == 'lembretes_mural' && isActiveRHStaff()) ||
+          (configKey == 'indice_concursos' && hasConcursosAccess())
+        ) &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedBy == request.auth.uid &&
         incoming().updatedAt == request.time && (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['textoConteudo', 'updatedBy', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['titulo', 'textoConteudo', 'updatedBy', 'updatedAt'])
         );
       allow delete: if false;
     }

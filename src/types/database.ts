@@ -464,7 +464,8 @@ export type ChaveConfiguracaoRH =
   | 'institucional_prefeitura'
   | 'comissao_heteroidentificacao'
   | 'assinantes_oficiais'
-  | 'lembretes_mural';
+  | 'lembretes_mural'
+  | 'indice_concursos';
 
 export interface ConfiguracaoRH {
   id?: string;

@@ -15,8 +15,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Edit3,
+  RefreshCw,
   RotateCcw,
 } from 'lucide-react';
+import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import type {
   Candidato,
   CargoVaga,
@@ -27,11 +29,14 @@ import type {
 import {
   empossarCandidatoComPonteSGEP,
   listarCandidatos,
+  listarCandidatosPorFiltro,
   listarCargosVagas,
   listarConfiguracoesRH,
   listarServidoresAdmissoes,
+  obterIndiceConcursos,
   registrarAuditoriaLGPD,
   salvarCandidato,
+  type IndiceConcursosResumo,
 } from '../services/rhRepository.ts';
 import {
   classificarCandidatosPorLista,
@@ -149,6 +154,14 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
   const [cargos, setCargos] = useState<CargoVaga[]>([]);
   const [admissoes, setAdmissoes] = useState<ServidorAdmissao[]>([]);
   const [configs, setConfigs] = useState<Record<string, ConfiguracaoRH>>({});
+  const [indiceConcursos, setIndiceConcursos] = useState<IndiceConcursosResumo | null>(null);
+  const [cursorServidor, setCursorServidor] =
+    useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [temMaisServidor, setTemMaisServidor] = useState(false);
+  const [carregandoMais, setCarregandoMais] = useState(false);
+  const [carregandoEscopo, setCarregandoEscopo] = useState(false);
+  const [baseCompletaEmCache, setBaseCompletaEmCache] = useState(false);
+  const [sincronizandoBase, setSincronizandoBase] = useState(false);
 
   const [aba, setAba] = useState<'ampla' | 'cota_racial' | 'pcd' | 'sgep'>('ampla');
   const [editalFiltro, setEditalFiltro] = useState('');
@@ -184,26 +197,110 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
   });
   const [salvandoPosse, setSalvandoPosse] = useState(false);
 
-  async function carregar() {
+  async function carregarEscopoServidor(edital: string, cargo: string, forceRefresh = false) {
+    setCarregandoEscopo(true);
+    try {
+      const res = await listarCandidatosPorFiltro({
+        editalCodigo: edital || undefined,
+        cargoNome: cargo || undefined,
+        pageSize: ITENS_POR_PAGINA,
+        forceRefresh,
+      });
+      setCandidatos(res.itens);
+      setCursorServidor(res.cursor);
+      setTemMaisServidor(res.temMais);
+      if (res.origem === 'cache_local') {
+        setBaseCompletaEmCache(true);
+      }
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao filtrar candidatos.');
+    } finally {
+      setCarregandoEscopo(false);
+    }
+  }
+
+  async function carregar(forceRefresh = false) {
     setLoading(true);
     try {
-      const [cands, crgs, adms, cfgs] = await Promise.all([
-        listarCandidatos(8000),
+      const [indice, resCands, crgs, adms, cfgs] = await Promise.all([
+        obterIndiceConcursos(forceRefresh),
+        listarCandidatosPorFiltro({
+          editalCodigo: editalFiltro || undefined,
+          cargoNome: cargoFiltro || undefined,
+          pageSize: ITENS_POR_PAGINA,
+          forceRefresh,
+        }),
         listarCargosVagas(400),
         listarServidoresAdmissoes(250),
         listarConfiguracoesRH(),
       ]);
-      setCandidatos(cands);
+      setIndiceConcursos(indice);
+      setCandidatos(resCands.itens);
+      setCursorServidor(resCands.cursor);
+      setTemMaisServidor(resCands.temMais);
+      setBaseCompletaEmCache(resCands.origem === 'cache_local');
       setCargos(crgs);
       setAdmissoes(adms);
       setConfigs(cfgs);
+      const totalConhecido = indice?.totalCandidatos ?? resCands.itens.length;
+      const convocadosConhecidos =
+        indice?.totalConvocados ?? resCands.itens.filter((c) => c.convocado).length;
       onContextSummary(
-        `Tela Concursos e Candidatos com ${cands.length} candidatos (${cands.filter((c) => c.convocado).length} convocados) e ${adms.length} servidores na ponte SGEP.`
+        `Tela Concursos e Candidatos com ${totalConhecido} candidatos (${convocadosConhecidos} convocados) e ${adms.length} servidores na ponte SGEP.`
       );
     } catch (err) {
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao carregar candidatos.');
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleCarregarMaisServidor() {
+    if (!temMaisServidor || !cursorServidor || carregandoMais) return;
+    setCarregandoMais(true);
+    try {
+      const res = await listarCandidatosPorFiltro({
+        editalCodigo: editalFiltro || undefined,
+        cargoNome: cargoFiltro || undefined,
+        pageSize: ITENS_POR_PAGINA,
+        cursorDoc: cursorServidor,
+      });
+      setCandidatos((prev) => {
+        const vistos = new Set(prev.map((c) => c.id));
+        const novos = res.itens.filter((c) => !c.id || !vistos.has(c.id));
+        return [...prev, ...novos];
+      });
+      setCursorServidor(res.cursor);
+      setTemMaisServidor(res.temMais);
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao carregar mais candidatos.');
+    } finally {
+      setCarregandoMais(false);
+    }
+  }
+
+  async function handleSincronizarBaseCompleta() {
+    if (sincronizandoBase) return;
+    setSincronizandoBase(true);
+    try {
+      const todos = await listarCandidatos(8000, true);
+      const indiceAtualizado = await obterIndiceConcursos(false);
+      setIndiceConcursos(indiceAtualizado);
+      setCandidatos(todos);
+      setCursorServidor(null);
+      setTemMaisServidor(false);
+      setBaseCompletaEmCache(true);
+      onNotify(
+        'sucesso',
+        `Base completa sincronizada e salva em cache local (${todos.length} candidatos). As próximas aberturas e filtros funcionarão instantaneamente sem consumir cota.`
+      );
+    } catch (err) {
+      onNotify(
+        'erro',
+        err instanceof Error ? err.message : 'Não foi possível sincronizar a base completa.'
+      );
+    } finally {
+      setSincronizandoBase(false);
     }
   }
 
@@ -213,6 +310,9 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
 
   // Filtros em cascata: Edital -> Cargo -> Lista / Situação / Busca
   const editaisDisponiveis = useMemo(() => {
+    if (indiceConcursos && indiceConcursos.editais.length > 0) {
+      return indiceConcursos.editais.map((ed) => ({ codigo: ed.codigo, total: ed.total }));
+    }
     const mapa = new Map<string, number>();
     for (const c of candidatos) {
       const ed = (c.editalCodigo || 'Sem edital informado').trim();
@@ -221,7 +321,7 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
     return Array.from(mapa.entries())
       .map(([codigo, total]) => ({ codigo, total }))
       .sort((a, b) => a.codigo.localeCompare(b.codigo, 'pt-BR', { numeric: true }));
-  }, [candidatos]);
+  }, [indiceConcursos, candidatos]);
 
   const candidatosNoEdital = useMemo(() => {
     if (!editalFiltro) return candidatos;
@@ -231,6 +331,22 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
   }, [candidatos, editalFiltro]);
 
   const cargosDisponiveis = useMemo(() => {
+    if (indiceConcursos && indiceConcursos.editais.length > 0) {
+      const mapa = new Map<string, number>();
+      const editaisAlvo = editalFiltro
+        ? indiceConcursos.editais.filter((e) => e.codigo === editalFiltro)
+        : indiceConcursos.editais;
+      for (const ed of editaisAlvo) {
+        for (const cg of ed.cargos) {
+          mapa.set(cg.nome, (mapa.get(cg.nome) ?? 0) + cg.total);
+        }
+      }
+      if (mapa.size > 0) {
+        return Array.from(mapa.entries())
+          .map(([nome, total]) => ({ nome, total }))
+          .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { numeric: true }));
+      }
+    }
     const mapa = new Map<string, number>();
     for (const c of candidatosNoEdital) {
       const cg = (c.cargoNome || 'Cargo não informado').trim();
@@ -239,7 +355,17 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
     return Array.from(mapa.entries())
       .map(([nome, total]) => ({ nome, total }))
       .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { numeric: true }));
-  }, [candidatosNoEdital]);
+  }, [indiceConcursos, editalFiltro, candidatosNoEdital]);
+
+  const totalCandidatosGeral = indiceConcursos?.totalCandidatos ?? candidatos.length;
+  const totalCandidatosNoEdital = useMemo(() => {
+    if (indiceConcursos && indiceConcursos.editais.length > 0) {
+      if (!editalFiltro) return indiceConcursos.totalCandidatos;
+      const found = indiceConcursos.editais.find((e) => e.codigo === editalFiltro);
+      if (found) return found.total;
+    }
+    return candidatosNoEdital.length;
+  }, [indiceConcursos, editalFiltro, candidatosNoEdital.length]);
 
   const candidatosNoEscopo = useMemo(() => {
     if (!cargoFiltro) return candidatosNoEdital;
@@ -346,22 +472,42 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
 
   function handleTrocarEdital(novoEdital: string) {
     setEditalFiltro(novoEdital);
-    if (!novoEdital || !cargoFiltro) return;
-    const existeCargoNoEdital = candidatos.some(
-      (c) =>
-        (c.editalCodigo || 'Sem edital informado').trim() === novoEdital &&
-        (c.cargoNome || 'Cargo não informado').trim() === cargoFiltro
-    );
-    if (!existeCargoNoEdital) {
-      setCargoFiltro('');
+    let proximoCargo = cargoFiltro;
+    if (novoEdital && cargoFiltro) {
+      const existeNoIndice = indiceConcursos?.editais
+        .find((e) => e.codigo === novoEdital)
+        ?.cargos.some((cg) => cg.nome === cargoFiltro);
+      const existeNaMemoria = candidatos.some(
+        (c) =>
+          (c.editalCodigo || 'Sem edital informado').trim() === novoEdital &&
+          (c.cargoNome || 'Cargo não informado').trim() === cargoFiltro
+      );
+      if (!existeNoIndice && !existeNaMemoria) {
+        proximoCargo = '';
+        setCargoFiltro('');
+      }
+    }
+    if (!baseCompletaEmCache) {
+      void carregarEscopoServidor(novoEdital, proximoCargo);
+    }
+  }
+
+  function handleTrocarCargo(novoCargo: string) {
+    setCargoFiltro(novoCargo);
+    if (!baseCompletaEmCache) {
+      void carregarEscopoServidor(editalFiltro, novoCargo);
     }
   }
 
   function limparFiltros() {
+    const tinhaEscopo = Boolean(editalFiltro || cargoFiltro);
     setEditalFiltro('');
     setCargoFiltro('');
     setSituacaoFiltro('todos');
     setBusca('');
+    if (tinhaEscopo && !baseCompletaEmCache) {
+      void carregarEscopoServidor('', '');
+    }
   }
 
   function abrirNovo() {
@@ -749,15 +895,33 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
 
         <div className="flex flex-wrap items-center gap-2.5">
           {aba !== 'sgep' && (
-            <button
-              type="button"
-              disabled={candidatos.length === 0}
-              onClick={() => abrirNavegadorNoIndice(0)}
-              className="min-h-[40px] px-4 py-2 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-50 text-slate-800 text-sm font-medium rounded-lg inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
-            >
-              <BookOpen className="w-4 h-4 text-blue-900" />
-              Navegar fichas
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={sincronizandoBase}
+                onClick={() => void handleSincronizarBaseCompleta()}
+                title="Baixa e atualiza a base completa no cache local do navegador para filtros instantâneos"
+                className="min-h-[40px] px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-50 text-slate-700 text-sm font-medium rounded-lg inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 text-blue-900 ${sincronizandoBase ? 'animate-spin' : ''}`}
+                />
+                {sincronizandoBase
+                  ? 'Sincronizando...'
+                  : baseCompletaEmCache
+                    ? 'Atualizar cache'
+                    : 'Sincronizar base'}
+              </button>
+              <button
+                type="button"
+                disabled={candidatos.length === 0}
+                onClick={() => abrirNavegadorNoIndice(0)}
+                className="min-h-[40px] px-4 py-2 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-50 text-slate-800 text-sm font-medium rounded-lg inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <BookOpen className="w-4 h-4 text-blue-900" />
+                Navegar fichas
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -784,7 +948,7 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
                   onChange={(e) => handleTrocarEdital(e.target.value)}
                   className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
                 >
-                  <option value="">Todos os editais ({candidatos.length})</option>
+                  <option value="">Todos os editais ({totalCandidatosGeral})</option>
                   {editaisDisponiveis.map((ed) => (
                     <option key={ed.codigo} value={ed.codigo}>
                       {ed.codigo} ({ed.total})
@@ -799,10 +963,10 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
                 </label>
                 <select
                   value={cargoFiltro}
-                  onChange={(e) => setCargoFiltro(e.target.value)}
+                  onChange={(e) => handleTrocarCargo(e.target.value)}
                   className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
                 >
-                  <option value="">Todos os cargos ({candidatosNoEdital.length})</option>
+                  <option value="">Todos os cargos ({totalCandidatosNoEdital})</option>
                   {cargosDisponiveis.map((cg) => (
                     <option key={cg.nome} value={cg.nome}>
                       {cg.nome} ({cg.total})
@@ -846,11 +1010,15 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
             </div>
 
             <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-              <p className="tabular-nums">
-                <strong className="font-semibold text-slate-900">{listaFiltrada.length}</strong>{' '}
-                {listaFiltrada.length === 1 ? 'candidato encontrado' : 'candidatos encontrados'} ·
-                Clique no nome ou em <strong className="font-semibold text-slate-800">Ficha</strong>{' '}
-                para folhear com as setas do teclado
+              <p className="tabular-nums flex flex-wrap items-center gap-1.5">
+                {carregandoEscopo && <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-900" />}
+                <span>
+                  <strong className="font-semibold text-slate-900">{listaFiltrada.length}</strong>{' '}
+                  {listaFiltrada.length === 1 ? 'candidato carregado' : 'candidatos carregados'}
+                  {!baseCompletaEmCache && temMaisServidor && !cargoFiltro
+                    ? ' (selecione um cargo ou clique em "Carregar mais 50" para economizar cota)'
+                    : ' · Clique no nome ou em Ficha para folhear com as setas do teclado'}
+                </span>
               </p>
               {temFiltrosAtivos && (
                 <button
@@ -1394,38 +1562,64 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
             </table>
           </div>
 
-          {listaFiltrada.length > 0 && (
+          {(listaFiltrada.length > 0 || temMaisServidor) && (
             <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
               <span className="tabular-nums">
-                Exibindo <strong className="text-slate-900">{inicioPagina + 1}</strong>–
-                <strong className="text-slate-900">
-                  {Math.min(inicioPagina + ITENS_POR_PAGINA, listaFiltrada.length)}
-                </strong>{' '}
-                de <strong className="text-slate-900">{listaFiltrada.length}</strong> candidatos
+                {listaFiltrada.length > 0 ? (
+                  <>
+                    Exibindo <strong className="text-slate-900">{inicioPagina + 1}</strong>–
+                    <strong className="text-slate-900">
+                      {Math.min(inicioPagina + ITENS_POR_PAGINA, listaFiltrada.length)}
+                    </strong>{' '}
+                    de <strong className="text-slate-900">{listaFiltrada.length}</strong>{' '}
+                    candidatos carregados
+                  </>
+                ) : (
+                  'Nenhum candidato neste lote'
+                )}
               </span>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={paginaSegura <= 1}
-                  onClick={() => setPaginaAtual((p) => Math.max(1, p - 1))}
-                  className="min-h-[40px] px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 inline-flex items-center gap-1 font-medium"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                  Anterior
-                </button>
-                <span className="px-2 font-mono tabular-nums text-slate-700">
-                  {paginaSegura} / {totalPaginas}
-                </span>
-                <button
-                  type="button"
-                  disabled={paginaSegura >= totalPaginas}
-                  onClick={() => setPaginaAtual((p) => Math.min(totalPaginas, p + 1))}
-                  className="min-h-[40px] px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 inline-flex items-center gap-1 font-medium"
-                >
-                  Próxima
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {temMaisServidor && !baseCompletaEmCache && (
+                  <button
+                    type="button"
+                    disabled={carregandoMais}
+                    onClick={() => void handleCarregarMaisServidor()}
+                    className="min-h-[40px] px-3.5 py-1.5 rounded-md border border-blue-200 bg-blue-50 text-blue-900 hover:bg-blue-100 disabled:opacity-50 inline-flex items-center gap-1.5 font-semibold"
+                  >
+                    {carregandoMais ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Plus className="w-3.5 h-3.5" />
+                    )}
+                    {carregandoMais ? 'Carregando...' : `Carregar mais ${ITENS_POR_PAGINA}`}
+                  </button>
+                )}
+                {listaFiltrada.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={paginaSegura <= 1}
+                      onClick={() => setPaginaAtual((p) => Math.max(1, p - 1))}
+                      className="min-h-[40px] px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 inline-flex items-center gap-1 font-medium"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      Anterior
+                    </button>
+                    <span className="px-2 font-mono tabular-nums text-slate-700">
+                      {paginaSegura} / {totalPaginas}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={paginaSegura >= totalPaginas}
+                      onClick={() => setPaginaAtual((p) => Math.min(totalPaginas, p + 1))}
+                      className="min-h-[40px] px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 inline-flex items-center gap-1 font-medium"
+                    >
+                      Próxima
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -1865,17 +2059,17 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
           valor: ed.codigo,
           total: ed.total,
         }))}
-        totalCandidatosGeral={candidatos.length}
+        totalCandidatosGeral={totalCandidatosGeral}
         cargoFiltro={cargoFiltro}
         cargosDisponiveis={cargosDisponiveis.map((cg) => ({
           valor: cg.nome,
           total: cg.total,
         }))}
-        totalCandidatosNoEdital={candidatosNoEdital.length}
+        totalCandidatosNoEdital={totalCandidatosNoEdital}
         busca={busca}
         temFiltrosAtivos={temFiltrosAtivos}
         onChangeEdital={handleTrocarEdital}
-        onChangeCargo={(cg) => setCargoFiltro(cg)}
+        onChangeCargo={handleTrocarCargo}
         onChangeBusca={(q) => setBusca(q)}
         onLimparFiltros={limparFiltros}
         onChangeIndice={(novoIndice) => setFichaIndiceAtual(novoIndice)}

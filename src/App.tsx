@@ -1,9 +1,26 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { Clock, Loader2, LogOut, ShieldCheck } from 'lucide-react';
-import { auth, logoutFirebase, testFirestoreConnection } from './lib/firebase.ts';
+import {
+  AlertTriangle,
+  Clock,
+  ExternalLink,
+  Loader2,
+  LogOut,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import {
+  auth,
+  extrairMensagemErroAmigavel,
+  FIRESTORE_PRICING_URL,
+  FIRESTORE_UPGRADE_URL,
+  isFirestoreQuotaError,
+  logoutFirebase,
+  testFirestoreConnection,
+} from './lib/firebase.ts';
 import type { UsuarioPerfil } from './types/database.ts';
-import { garantirPerfilUsuario } from './services/rhRepository.ts';
+import { clearRepoCache, garantirPerfilUsuario } from './services/rhRepository.ts';
 import { BRASAO_PMRC_URL } from './services/templatesCatalog.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
@@ -29,6 +46,8 @@ function SgrhApplication() {
   const [perfil, setPerfil] = useState<UsuarioPerfil | null>(null);
   const [loadingPerfil, setLoadingPerfil] = useState(false);
   const [erroPerfil, setErroPerfil] = useState<string | null>(null);
+  const [erroPerfilQuota, setErroPerfilQuota] = useState(false);
+  const [quotaBannerOpen, setQuotaBannerOpen] = useState(false);
 
   const [activeSection, setActiveSection] = useState<NavSectionId>('dashboard');
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -40,7 +59,14 @@ function SgrhApplication() {
 
   const handleNotify = useCallback((tipo: 'sucesso' | 'erro' | 'info', texto: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    setToast({ id, tipo, texto });
+    let mensagemFinal = texto;
+    if (tipo === 'erro') {
+      if (isFirestoreQuotaError(texto)) {
+        setQuotaBannerOpen(true);
+      }
+      mensagemFinal = extrairMensagemErroAmigavel(texto, texto);
+    }
+    setToast({ id, tipo, texto: mensagemFinal });
   }, []);
 
   useEffect(() => {
@@ -49,36 +75,48 @@ function SgrhApplication() {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  const carregarPerfilAtual = useCallback(async (forceRefresh = false) => {
+    setLoadingPerfil(true);
+    setErroPerfil(null);
+    setErroPerfilQuota(false);
+    try {
+      const userPerfil = await garantirPerfilUsuario(forceRefresh);
+      setPerfil(userPerfil);
+    } catch (err) {
+      setErroPerfilQuota(isFirestoreQuotaError(err));
+      setErroPerfil(
+        extrairMensagemErroAmigavel(
+          err,
+          'Não foi possível carregar o perfil institucional no Firestore.'
+        )
+      );
+    } finally {
+      setLoadingPerfil(false);
+      setAuthReady(true);
+    }
+  }, []);
+
   useEffect(() => {
     void testFirestoreConnection();
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       setErroPerfil(null);
+      setErroPerfilQuota(false);
       if (!user) {
+        clearRepoCache();
         setPerfil(null);
         setAuthReady(true);
         return;
       }
-      setLoadingPerfil(true);
-      try {
-        const userPerfil = await garantirPerfilUsuario();
-        setPerfil(userPerfil);
-      } catch (err) {
-        setErroPerfil(
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível carregar o perfil institucional no Firestore.'
-        );
-      } finally {
-        setLoadingPerfil(false);
-        setAuthReady(true);
-      }
+      await carregarPerfilAtual(false);
     });
     return () => unsub();
-  }, []);
+  }, [carregarPerfilAtual]);
 
   async function handleLogout() {
     try {
+      clearRepoCache();
+      setQuotaBannerOpen(false);
       await logoutFirebase();
       setActiveSection('dashboard');
     } catch {
@@ -104,16 +142,72 @@ function SgrhApplication() {
   if (erroPerfil || !perfil) {
     return (
       <div className="min-h-screen bg-[var(--sgrh-canvas)] flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 text-center space-y-4">
-          <h1 className="text-lg font-bold text-slate-900">Falha ao carregar perfil</h1>
-          <p className="text-sm text-slate-600">{erroPerfil || 'Perfil não encontrado.'}</p>
-          <button
-            type="button"
-            onClick={() => void handleLogout()}
-            className="min-h-[40px] px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg"
-          >
-            Sair e tentar novamente
-          </button>
+        <div className="max-w-lg w-full bg-white border border-slate-200 rounded-xl p-8 space-y-5">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-1.5">
+              <h1 className="text-lg font-bold text-slate-900">
+                {erroPerfilQuota
+                  ? 'Cota diária gratuita do Firestore atingida'
+                  : 'Falha ao carregar perfil'}
+              </h1>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                {erroPerfil || 'Perfil não encontrado.'}
+              </p>
+            </div>
+          </div>
+
+          {erroPerfilQuota && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-xs text-amber-900 space-y-2">
+              <p className="font-semibold">Como liberar o acesso imediatamente:</p>
+              <p>
+                Faça upgrade do banco de dados no Console do Firebase ou aguarde o reinício
+                automático da cota gratuita à meia-noite (horário do Pacífico).
+              </p>
+              <p>
+                Consulte os limites na coluna Spark (Enterprise Edition) em{' '}
+                <a
+                  href={FIRESTORE_PRICING_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-medium"
+                >
+                  firebase.google.com/pricing#cloud-firestore
+                </a>
+                .
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
+            {erroPerfilQuota && (
+              <a
+                href={FIRESTORE_UPGRADE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-lg"
+              >
+                <ExternalLink className="w-4 h-4" />
+                Fazer upgrade no Firebase
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => void carregarPerfilAtual(true)}
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Tentar novamente
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+            >
+              <LogOut className="w-4 h-4" />
+              Sair
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -188,6 +282,41 @@ function SgrhApplication() {
         onOpenAssistant={() => setAssistantOpen(true)}
         onLogout={() => void handleLogout()}
       >
+        {quotaBannerOpen && (
+          <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-0.5 text-xs sm:text-sm">
+                <p className="font-semibold">
+                  Cota diária gratuita de leituras do Firestore atingida.
+                </p>
+                <p className="text-amber-900/90">
+                  A cota reinicia à meia-noite (horário do Pacífico) ou pode ser liberada agora via
+                  upgrade no Console do Firebase.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={FIRESTORE_UPGRADE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Fazer upgrade
+              </a>
+              <button
+                type="button"
+                onClick={() => setQuotaBannerOpen(false)}
+                aria-label="Fechar aviso de cota"
+                className="p-1.5 rounded-lg text-amber-800 hover:bg-amber-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
         {safeSection === 'dashboard' && (
           <DashboardPage
             perfil={perfil}
