@@ -4,9 +4,13 @@ import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 
 interface PWAInstallButtonProps {
   compact?: boolean;
+  fullWidth?: boolean;
 }
 
-export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = false }) => {
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
+  compact = false,
+  fullWidth = false,
+}) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
@@ -21,12 +25,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
       <button
         type="button"
         onClick={() => void install()}
-        className={`min-h-[40px] inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-900 font-medium transition-colors whitespace-nowrap shrink-0 ${
-          compact ? 'px-3 py-1.5 text-xs' : 'px-3.5 py-2 text-sm'
+        aria-label="Instalar aplicativo SGRH"
+        className={`min-h-[40px] inline-flex items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-900 font-medium transition-colors whitespace-nowrap shrink-0 ${
+          fullWidth ? 'w-full px-3 py-2 text-xs' : compact ? 'px-2.5 sm:px-3 py-1.5 text-xs' : 'px-3.5 py-2 text-sm'
         }`}
       >
         <Download className="w-4 h-4 shrink-0" />
-        <span>Instalar App</span>
+        <span className={compact ? 'hidden sm:inline' : ''}>Instalar SGRH</span>
+        {compact && <span className="sm:hidden">Instalar</span>}
       </button>
     );
   }
@@ -38,12 +44,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
         <button
           type="button"
           onClick={() => setShowGuide(true)}
-          className={`min-h-[40px] inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-medium transition-colors whitespace-nowrap shrink-0 ${
-            compact ? 'px-3 py-1.5 text-xs' : 'px-3.5 py-2 text-sm'
+          aria-label="Instalar SGRH no iPhone ou iPad"
+          className={`min-h-[40px] inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-medium transition-colors whitespace-nowrap shrink-0 ${
+            fullWidth ? 'w-full px-3 py-2 text-xs' : compact ? 'px-2.5 sm:px-3 py-1.5 text-xs' : 'px-3.5 py-2 text-sm'
           }`}
         >
           <Smartphone className="w-4 h-4 shrink-0 text-blue-900" />
-          <span>Instalar no iOS</span>
+          <span className={compact ? 'hidden sm:inline' : ''}>Instalar no iOS</span>
+          {compact && <span className="sm:hidden">Instalar</span>}
         </button>
 
         {showGuide && (

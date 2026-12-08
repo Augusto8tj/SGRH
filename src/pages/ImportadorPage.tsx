@@ -56,11 +56,11 @@ interface DestinoMeta {
 const DESTINOS_PLANILHA: DestinoMeta[] = [
   {
     id: 'candidatos',
-    titulo: 'Candidatos de Concursos / PSS (incl. Convocações)',
+    titulo: 'Candidatos de Concursos / PSS (incl. Convocações e Links de Fotos)',
     descricao:
-      'Compatível com 01_Candidatos_Completo.xlsx (VBA Access) ou planilhas de banca. Reconcilia por CPF + Edital + Cargo sem duplicar.',
+      'Compatível com BaseConcurso, 01_Candidatos_Completo.xlsx ou planilha enxuta de fotos (CPF + cli_ima + Foto Doc F + Foto Doc V). Reconcilia sem duplicar.',
     colunasExemplo:
-      'Nome, CPF, Cargo, Edital, PosicaoAmpla, PosicaoCotaRacial, PosicaoPcd, Convocado, StatusConsolidado, SecretariaDestino, ProcessoSolicitacao, DataUltimaConvocacao, EnderecoCompleto, Telefone',
+      'Nome, CPF, Cargo, Edital, PosicaoAmpla, PosicaoCotaRacial, PosicaoPcd, Convocado, StatusConsolidado, SecretariaDestino, ProcessoSolicitacao, cli_ima, Foto Doc F, Foto Doc V',
     roles: ['admin_rh', 'operador_concursos'],
   },
   {

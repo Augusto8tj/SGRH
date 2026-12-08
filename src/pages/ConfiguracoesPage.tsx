@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   Calendar,
+  Check,
   Loader2,
+  Palette,
   Plus,
   RefreshCw,
   Save,
@@ -35,6 +37,7 @@ import {
   PARAMETROS_ESTAGIO_PADRAO,
 } from '../services/domainRules.ts';
 import { DADOS_INSTITUCIONAIS_PADRAO } from '../services/templatesCatalog.ts';
+import { SGRH_THEMES, useSgrhTheme } from '../contexts/ThemeContext.tsx';
 
 interface ConfiguracoesPageProps {
   perfil: UsuarioPerfil;
@@ -64,6 +67,7 @@ export function ConfiguracoesPage({
   onContextSummary,
 }: ConfiguracoesPageProps) {
   const isAdmin = perfil.perfil === 'admin_rh';
+  const { theme, setTheme } = useSgrhTheme();
   const [subtab, setSubtab] = useState<
     'parametros' | 'calendario' | 'modelos' | 'usuarios' | 'auditoria'
   >('parametros');
@@ -381,7 +385,76 @@ export function ConfiguracoesPage({
 
       {/* ABA 1: PARÂMETROS & ASSINANTES */}
       {subtab === 'parametros' && (
-        <form onSubmit={handleSalvarParametros} className="space-y-6">
+        <div className="space-y-6">
+          {/* Preferência Pessoal de Cor (disponível para todos os perfis) */}
+          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <Palette className="w-5 h-5 text-blue-900 shrink-0 mt-0.5" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Aparência e Cores do Sistema
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Escolha a cor de sua preferência para todo o SGRH. A seleção fica salva neste
+                    dispositivo.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {SGRH_THEMES.map((item) => {
+                const ativo = theme === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setTheme(item.id);
+                      onNotify('sucesso', `Tema alterado para ${item.nome}.`);
+                    }}
+                    aria-pressed={ativo}
+                    className={`text-left p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-3 min-h-[104px] ${
+                      ativo
+                        ? 'border-blue-900 bg-blue-50/60 ring-2 ring-blue-900/15'
+                        : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="w-6 h-6 rounded-md border border-black/10 shrink-0"
+                          style={{ backgroundColor: item.primaryHex }}
+                        />
+                        <span
+                          className="w-3.5 h-6 rounded-md border border-black/10 shrink-0"
+                          style={{ backgroundColor: item.accentHex }}
+                        />
+                        <span
+                          className="w-3.5 h-6 rounded-md border border-slate-200 shrink-0"
+                          style={{ backgroundColor: item.tintHex }}
+                        />
+                      </div>
+                      {ativo && (
+                        <span className="w-5 h-5 rounded-full bg-blue-900 text-white inline-flex items-center justify-center shrink-0">
+                          <Check className="w-3 h-3" />
+                        </span>
+                      )}
+                    </div>
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900">{item.nome}</p>
+                      <p className="text-xs text-slate-500 mt-0.5 leading-snug">
+                        {item.descricao}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <form onSubmit={handleSalvarParametros} className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
               <h3 className="text-sm font-bold text-slate-900">Dados Institucionais (Cabeçalho PDF & SEI)</h3>
@@ -586,6 +659,7 @@ export function ConfiguracoesPage({
             )}
           </div>
         </form>
+        </div>
       )}
 
       {/* ABA 2: CALENDÁRIO DINÂMICO DE FERIADOS */}

@@ -28,40 +28,40 @@ export function LoginScreen() {
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
-      {/* Painel Institucional Esquerdo */}
-      <div className="lg:w-1/2 bg-blue-950 text-white p-8 sm:p-12 lg:p-16 flex flex-col justify-between">
+      {/* Painel Institucional Esquerdo (compacto no celular para deixar o login visível de imediato) */}
+      <div className="lg:w-1/2 bg-blue-950 text-white px-6 py-7 sm:p-10 lg:p-16 flex flex-col justify-between">
         <div>
-          <div className="flex items-center gap-4 mb-10">
+          <div className="flex items-center gap-3.5 lg:gap-4 lg:mb-10">
             {!brasaoError ? (
               <img
                 src={BRASAO_PMRC_URL}
                 alt="Brasão oficial da Prefeitura Municipal de Rio Claro/RJ"
                 referrerPolicy="no-referrer"
                 onError={() => setBrasaoError(true)}
-                className="w-16 h-20 object-contain bg-white/95 rounded-lg p-1.5 shrink-0"
+                className="w-12 h-14 lg:w-16 lg:h-20 object-contain bg-white/95 rounded-lg p-1.5 shrink-0"
               />
             ) : (
-              <div className="w-16 h-20 rounded-lg bg-blue-900 border border-blue-700 flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-8 h-8 text-blue-200" />
+              <div className="w-12 h-14 lg:w-16 lg:h-20 rounded-lg bg-blue-900 border border-blue-700 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-7 h-7 lg:w-8 lg:h-8 text-blue-200" />
               </div>
             )}
-            <div>
-              <p className="text-sm font-medium text-blue-200">
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-medium text-blue-200 truncate">
                 Prefeitura Municipal de Rio Claro / RJ
               </p>
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+              <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight text-white">
                 Sistema de Gerenciamento do RH
               </h1>
             </div>
           </div>
 
-          <p className="text-base text-blue-100 leading-relaxed max-w-xl mb-10">
+          <p className="hidden lg:block text-base text-blue-100 leading-relaxed max-w-xl mb-10">
             Plataforma integrada da Secretaria Municipal de Administração e Divisão de Recursos
             Humanos para gestão de concursos, quadro de vagas, estágios, serviços comunitários e
             documentos oficiais preparados para o SEI e para o SGEP.
           </p>
 
-          <div className="space-y-5 max-w-xl border-t border-blue-800/80 pt-8">
+          <div className="hidden lg:block space-y-5 max-w-xl border-t border-blue-800/80 pt-8">
             <div className="flex items-start gap-3.5">
               <Users className="w-5 h-5 text-blue-300 mt-0.5 shrink-0" />
               <div>
@@ -101,14 +101,14 @@ export function LoginScreen() {
           </div>
         </div>
 
-        <p className="text-xs text-blue-300/90 mt-10">
+        <p className="hidden lg:block text-xs text-blue-300/90 mt-10">
           Secretaria Municipal de Administração · CNPJ 29.051.216/0001-68 · Rio Claro, RJ
         </p>
       </div>
 
       {/* Painel de Acesso Direito */}
-      <div className="lg:w-1/2 flex items-center justify-center p-8 sm:p-12">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8">
+      <div className="flex-1 lg:w-1/2 flex items-center justify-center p-5 sm:p-10 lg:p-12">
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
           <div className="flex items-center gap-2 text-blue-900 mb-2">
             <Lock className="w-5 h-5" />
             <span className="text-sm font-semibold">Acesso restrito a servidores autorizados</span>

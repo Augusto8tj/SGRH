@@ -367,6 +367,21 @@
           "type": "string",
           "maxLength": 2000
         },
+        "fotoArquivo": {
+          "type": "string",
+          "maxLength": 260,
+          "description": "Nome do arquivo ou caminho relativo da foto 3x4 na pasta local de fotos (campos legados FOTO / cli_ima)."
+        },
+        "fotoDocFrente": {
+          "type": "string",
+          "maxLength": 260,
+          "description": "Nome do arquivo da foto do documento (frente) na pasta local (campo legado Foto Doc F)."
+        },
+        "fotoDocVerso": {
+          "type": "string",
+          "maxLength": 260,
+          "description": "Nome do arquivo da foto do documento (verso) na pasta local (campo legado Foto Doc V)."
+        },
         "createdBy": {
           "type": "string",
           "maxLength": 128

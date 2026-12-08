@@ -11,6 +11,8 @@ import { NAV_ITEMS, SidebarLayout, type NavSectionId } from './components/Sideba
 import { AssistantDrawer } from './components/AssistantDrawer.tsx';
 import { ToastBanner, type ToastMessage } from './components/ToastBanner.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import { LocalPhotosProvider } from './contexts/LocalPhotosContext.tsx';
+import { ThemeProvider } from './contexts/ThemeContext.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { ConvocacoesPage } from './pages/ConvocacoesPage.tsx';
 import { ConcursosPage } from './pages/ConcursosPage.tsx';
@@ -251,8 +253,12 @@ function SgrhApplication() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <SgrhApplication />
-      <OfflineIndicator />
+      <ThemeProvider>
+        <LocalPhotosProvider>
+          <SgrhApplication />
+          <OfflineIndicator />
+        </LocalPhotosProvider>
+      </ThemeProvider>
     </ErrorBoundary>
   );
 }

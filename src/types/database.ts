@@ -145,6 +145,9 @@ export interface Candidato {
   numeracaoConvocacao?: string;
   eventoComparecimento?: string;
   observacoes?: string;
+  fotoArquivo?: string;
+  fotoDocFrente?: string;
+  fotoDocVerso?: string;
   createdBy: string;
   createdAt: FirestoreDate;
   updatedAt: FirestoreDate;

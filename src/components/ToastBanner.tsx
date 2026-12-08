@@ -28,7 +28,7 @@ export function ToastBanner({
     <div
       role="status"
       aria-live="polite"
-      className={`fixed bottom-5 right-5 z-50 max-w-md w-[calc(100vw-2.5rem)] border rounded-xl px-4 py-3 shadow-sm flex items-start gap-3 ${styles}`}
+      className={`fixed bottom-20 lg:bottom-5 right-4 sm:right-5 z-50 max-w-md w-[calc(100vw-2rem)] sm:w-[calc(100vw-2.5rem)] border rounded-xl px-4 py-3 shadow-sm flex items-start gap-3 ${styles}`}
     >
       <Icon className="w-5 h-5 shrink-0 mt-0.5" />
       <p className="text-sm leading-snug flex-1">{toast.texto}</p>

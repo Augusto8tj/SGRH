@@ -147,6 +147,64 @@ function pegarCampo(rowNorm: Record<string, unknown>, aliases: string[]): string
   return '';
 }
 
+const FLAGS_NAO_CAMINHO_FOTO = new Set([
+  'sim',
+  'nao',
+  'não',
+  's',
+  'n',
+  '0',
+  '1',
+  '-1',
+  'true',
+  'false',
+  'verdadeiro',
+  'falso',
+  'ok',
+  'x',
+  '-',
+  'n/a',
+  'sem foto',
+  'nenhuma',
+]);
+
+function limparCaminhoFoto(valor: string): string {
+  let s = (valor || '').trim().replace(/^["']|["']$/g, '');
+  if (!s) return '';
+
+  // Access Hyperlink format: "Texto#\\10.211.1.11\rh\Fotos\arquivo.png#" ou "#caminho#"
+  if (s.includes('#')) {
+    const partes = s
+      .split('#')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const comCaminho = partes.find(
+      (p) => /[\\/]/.test(p) || /\.(png|jpe?g|webp|bmp|gif|jfif)$/i.test(p)
+    );
+    s = comCaminho || partes[partes.length - 1] || '';
+  }
+
+  s = s.trim().replace(/^["']|["']$/g, '');
+  if (!s || FLAGS_NAO_CAMINHO_FOTO.has(s.toLowerCase())) return '';
+  return s.slice(0, 260);
+}
+
+function pegarCaminhoFoto(rowNorm: Record<string, unknown>, aliases: string[]): string {
+  for (const alias of aliases) {
+    const val = rowNorm[alias];
+    if (val === undefined || val === null) continue;
+    const limpo = limparCaminhoFoto(String(val));
+    if (limpo) return limpo;
+  }
+  return '';
+}
+
+function pareceCaminhoImagem(valor: unknown): boolean {
+  if (typeof valor !== 'string') return false;
+  const s = valor.trim();
+  return /[\\/]/.test(s) || /\.(png|jpe?g|webp|bmp|gif|jfif)$/i.test(s);
+}
+
 function pegarNumero(rowNorm: Record<string, unknown>, aliases: string[], padrao = 0): number {
   for (const alias of aliases) {
     const val = rowNorm[alias];
@@ -251,6 +309,9 @@ const LABELS_CAMPOS: Record<string, string> = {
   posicaoPcd: 'Pos. PcD',
   notaFinal: 'Nota',
   observacoes: 'Observações',
+  fotoArquivo: 'Foto 3x4',
+  fotoDocFrente: 'Doc. Frente',
+  fotoDocVerso: 'Doc. Verso',
   totalVagas: 'Total vagas',
   vagasOcupadas: 'Ocupadas',
   nivelEscolaridade: 'Escolaridade',
@@ -349,10 +410,14 @@ export function detectarDestinoPlanilhaAutomatico(
   } else if (
     nArq.includes('candidat') ||
     nArq.includes('concurso') ||
+    nArq.includes('foto') ||
     cols.has('posicaoampla') ||
     cols.has('posicao_ampla') ||
     cols.has('statusconsolidado') ||
     cols.has('status_consolidado') ||
+    cols.has('cli_ima') ||
+    cols.has('foto_doc_f') ||
+    cols.has('foto_doc_v') ||
     (cols.has('cpf') && cols.has('cargo'))
   ) {
     sugerido = 'candidatos';
@@ -415,15 +480,81 @@ function montarEnderecoPlanilha(norm: Record<string, unknown>): string {
   return out.trim();
 }
 
+function extrairTresFotosDaLinha(norm: Record<string, unknown>): {
+  fotoArquivo?: string;
+  fotoDocFrente?: string;
+  fotoDocVerso?: string;
+} {
+  const fotoArquivo =
+    pegarCaminhoFoto(norm, [
+      'cli_ima',
+      'cliima',
+      'fotoarquivo',
+      'foto_arquivo',
+      'caminho_foto',
+      'caminhofoto',
+      'link_foto',
+      'linkfoto',
+      'foto_3x4',
+      'foto3x4',
+      'foto_candidato',
+      'foto_retrato',
+      'imagem',
+      'foto',
+    ]) || undefined;
+
+  const fotoDocFrente =
+    pegarCaminhoFoto(norm, [
+      'foto_doc_f',
+      'fotodocf',
+      'fotodocfrente',
+      'foto_doc_frente',
+      'doc_frente',
+      'docfrente',
+      'documento_frente',
+      'link_doc_f',
+      'caminho_doc_f',
+      'rg_frente',
+      'doc_f',
+    ]) || undefined;
+
+  const fotoDocVerso =
+    pegarCaminhoFoto(norm, [
+      'foto_doc_v',
+      'fotodocv',
+      'fotodocverso',
+      'foto_doc_verso',
+      'doc_verso',
+      'docverso',
+      'documento_verso',
+      'link_doc_v',
+      'caminho_doc_v',
+      'rg_verso',
+      'doc_v',
+    ]) || undefined;
+
+  return { fotoArquivo, fotoDocFrente, fotoDocVerso };
+}
+
 function montarCandidatoDeLinha(
   norm: Record<string, unknown>,
   editalPadrao: string
-): { valido: false; erro: string; resumo: Record<string, unknown> } | {
-  valido: true;
-  chaveNatural: string;
-  docIdPadrao: string;
-  dados: Record<string, unknown>;
-} {
+):
+  | { valido: false; erro: string; resumo: Record<string, unknown> }
+  | {
+      valido: true;
+      apenasFotosPorCpf: true;
+      cpf: string;
+      inscricao?: string;
+      dadosFotos: { fotoArquivo?: string; fotoDocFrente?: string; fotoDocVerso?: string };
+    }
+  | {
+      valido: true;
+      apenasFotosPorCpf?: false;
+      chaveNatural: string;
+      docIdPadrao: string;
+      dados: Record<string, unknown>;
+    } {
   const nome = pegarCampo(norm, ['nome', 'candidato', 'nome_completo', 'concursado']);
   const cpfRaw = pegarCampo(norm, ['cpf', 'cpf_candidato', 'documento']);
   const cpf = limparDocumento(cpfRaw).padStart(11, '0');
@@ -431,16 +562,30 @@ function montarCandidatoDeLinha(
   const editalCodigo =
     pegarCampo(norm, ['edital', 'edital_codigo', 'concurso', 'processo_seletivo']) ||
     editalPadrao;
+  const fotos = extrairTresFotosDaLinha(norm);
+  const temAlgumaFoto = Boolean(fotos.fotoArquivo || fotos.fotoDocFrente || fotos.fotoDocVerso);
 
-  if (!nome || nome.length < 2) {
-    return { valido: false, erro: 'Nome ausente', resumo: {} };
-  }
   if (!validarCPF(cpf)) {
     return {
       valido: false,
       erro: `CPF inválido (${cpfRaw || 'vazio'})`,
       resumo: { nome },
     };
+  }
+
+  // Suporta planilha enxuta de atualização só de fotos (ex.: CPF + cli_ima + Foto Doc F + Foto Doc V)
+  if ((!nome || nome.length < 2 || !cargoNome || cargoNome.length < 2) && temAlgumaFoto) {
+    return {
+      valido: true,
+      apenasFotosPorCpf: true,
+      cpf,
+      inscricao: pegarCampo(norm, ['inscricao', 'num_inscricao', 'insc']) || undefined,
+      dadosFotos: fotos,
+    };
+  }
+
+  if (!nome || nome.length < 2) {
+    return { valido: false, erro: 'Nome ausente', resumo: {} };
   }
   if (!cargoNome || cargoNome.length < 2) {
     return { valido: false, erro: 'Cargo ausente', resumo: { nome } };
@@ -613,6 +758,9 @@ function montarCandidatoDeLinha(
     numeracaoConvocacao: numeracaoConvocacao.slice(0, 60) || undefined,
     eventoComparecimento: eventoComparecimento.slice(0, 120) || undefined,
     observacoes: observacoes || undefined,
+    fotoArquivo: fotos.fotoArquivo,
+    fotoDocFrente: fotos.fotoDocFrente,
+    fotoDocVerso: fotos.fotoDocVerso,
   });
 
   return { valido: true, chaveNatural, docIdPadrao, dados };
@@ -663,6 +811,9 @@ function mesclarCandidatoInteligente(
     'posicaoPcd',
     'notaFinal',
     'observacoes',
+    'fotoArquivo',
+    'fotoDocFrente',
+    'fotoDocVerso',
   ];
 
   for (const campo of camposSimples) {
@@ -730,6 +881,17 @@ function mesclarCandidatoInteligente(
           depois: 'enriquecido',
         });
       }
+    } else if (
+      (campo === 'fotoArquivo' || campo === 'fotoDocFrente' || campo === 'fotoDocVerso') &&
+      !pareceCaminhoImagem(valAtual) &&
+      pareceCaminhoImagem(valNovo)
+    ) {
+      patch[campo] = valNovo;
+      alteracoes.push({
+        campo: LABELS_CAMPOS[campo] || campo,
+        antes: formatarValorCurto(valAtual),
+        depois: formatarValorCurto(valNovo),
+      });
     }
   }
 
@@ -910,10 +1072,11 @@ export async function analisarSincronizacaoPlanilha(params: {
     });
   }
 
-  // 3. Constrói índices de busca por ID, chave natural exata e chave flexível + detecta duplicatas antigas
+  // 3. Constrói índices de busca por ID, chave natural exata, flexível e por CPF
   const indexById = new Map<string, { id: string; data: Record<string, unknown> }>();
   const indexExato = new Map<string, Array<{ id: string; data: Record<string, unknown> }>>();
   const indexFlex = new Map<string, Array<{ id: string; data: Record<string, unknown> }>>();
+  const indexByCpf = new Map<string, Array<{ id: string; data: Record<string, unknown> }>>();
 
   const addIndex = (
     map: Map<string, Array<{ id: string; data: Record<string, unknown> }>>,
@@ -933,6 +1096,7 @@ export async function analisarSincronizacaoPlanilha(params: {
       const cpf = limparDocumento(String(d.cpf || ''));
       const ed = normalizarChave(String(d.editalCodigo || ''));
       const cg = normalizarChave(String(d.cargoNome || ''));
+      if (cpf) addIndex(indexByCpf, cpf, item);
       if (cpf && cg) {
         addIndex(indexExato, `${cpf}|${ed}|${cg}`, item);
         addIndex(indexFlex, `${cpf}|${cg}`, item);
@@ -955,6 +1119,12 @@ export async function analisarSincronizacaoPlanilha(params: {
 
   // 4. Mapeia e deduplica linhas internas do arquivo
   const linhasInvalidas: LinhaValidadaImportacao[] = [];
+  const atualizacoesFotosPorCpf: Array<{
+    linha: number;
+    cpf: string;
+    inscricao?: string;
+    dadosFotos: { fotoArquivo?: string; fotoDocFrente?: string; fotoDocVerso?: string };
+  }> = [];
   const mapaUnicos = new Map<
     string,
     {
@@ -986,6 +1156,15 @@ export async function analisarSincronizacaoPlanilha(params: {
           acao: 'invalido',
           alteracoes: [],
           dadosMapeados: res.resumo,
+        });
+        return;
+      }
+      if (res.apenasFotosPorCpf) {
+        atualizacoesFotosPorCpf.push({
+          linha,
+          cpf: res.cpf,
+          inscricao: res.inscricao,
+          dadosFotos: res.dadosFotos,
         });
         return;
       }
@@ -1370,6 +1549,74 @@ export async function analisarSincronizacaoPlanilha(params: {
         alteracoes: [],
         dadosMapeados: item.dados,
       });
+    }
+  }
+
+  // 5b. Planilha enxuta de atualização só de fotos (CPF + cli_ima / Foto Doc F / Foto Doc V)
+  if (destino === 'candidatos' && atualizacoesFotosPorCpf.length > 0) {
+    for (const itemFoto of atualizacoesFotosPorCpf) {
+      const encontrados = (indexByCpf.get(itemFoto.cpf) ?? []).filter(
+        (d) => !claimedExistingIds.has(d.id)
+      );
+      if (encontrados.length === 0) {
+        linhasInvalidas.push({
+          linha: itemFoto.linha,
+          valido: false,
+          erro: `CPF ${mascararCPF(itemFoto.cpf)} não encontrado no banco para vincular fotos`,
+          chaveNatural: itemFoto.cpf,
+          docIdDestino: '',
+          acao: 'invalido',
+          alteracoes: [],
+          dadosMapeados: { cpf: itemFoto.cpf, ...itemFoto.dadosFotos },
+        });
+        continue;
+      }
+      for (const alvo of encontrados) {
+        claimedExistingIds.add(alvo.id);
+        const m = mesclarCandidatoInteligente(
+          alvo.data,
+          limparCamposVazios({
+            ...itemFoto.dadosFotos,
+            inscricao: itemFoto.inscricao,
+          }),
+          modo
+        );
+        if (Object.keys(m.patch).length > 0) {
+          atualizar++;
+          linhasValidadas.push({
+            linha: itemFoto.linha,
+            valido: true,
+            chaveNatural: itemFoto.cpf,
+            docIdDestino: alvo.id,
+            acao: 'atualizar',
+            matchPorChaveFlexivel: true,
+            alteracoes: m.alteracoes,
+            dadosMapeados: {
+              nome: alvo.data.nome,
+              cargoNome: alvo.data.cargoNome,
+              cpf: itemFoto.cpf,
+              ...itemFoto.dadosFotos,
+            },
+            patchAtualizacao: m.patch,
+          });
+        } else {
+          identicos++;
+          linhasValidadas.push({
+            linha: itemFoto.linha,
+            valido: true,
+            chaveNatural: itemFoto.cpf,
+            docIdDestino: alvo.id,
+            acao: 'identico',
+            alteracoes: [],
+            dadosMapeados: {
+              nome: alvo.data.nome,
+              cargoNome: alvo.data.cargoNome,
+              cpf: itemFoto.cpf,
+              ...itemFoto.dadosFotos,
+            },
+          });
+        }
+      }
     }
   }
 

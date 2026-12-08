@@ -83,6 +83,11 @@ import {
 } from '../components/ConvocacoesOperacionalPanels.tsx';
 import { DocsPmrcBridgeModal } from '../components/DocsPmrcBridgeModal.tsx';
 import {
+  CandidatePhotoAvatar,
+  CandidatePhotoLightbox,
+  PastaFotosBar,
+} from '../components/CandidatePhotoComponents.tsx';
+import {
   exportarPacoteOfflinePmrcJson,
   montarPayloadInicialPmrc,
   type PmrcBridgeDraftInput,
@@ -123,6 +128,7 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
   const [cargos, setCargos] = useState<CargoVaga[]>([]);
   const [solicitacoes, setSolicitacoes] = useState<SolicitacaoComItens[]>([]);
   const [carregando, setCarregando] = useState(true);
+  const [candFotoViewer, setCandFotoViewer] = useState<Candidato | null>(null);
 
   // Vínculo opcional com Processo / Pleito da Secretaria
   const [processoSelecionadoKey, setProcessoSelecionadoKey] = useState(''); // `${solId}::${itemId}`
@@ -187,7 +193,7 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
     setCarregando(true);
     try {
       const [cands, crgs, sols] = await Promise.all([
-        listarCandidatos(1500),
+        listarCandidatos(8000),
         listarCargosVagas(400),
         listarSolicitacoesComItens(),
       ]);
@@ -2295,16 +2301,19 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
 
               {/* BLOCO D: TABELA ESCALÁVEL DE CANDIDATOS DO CARGO */}
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Candidatos — {cargoSelecionado || 'Selecione um cargo'}
-                    </h3>
-                    <p className="text-xs text-slate-500 tabular-nums">
-                      Exibindo {Math.min(candidatosFiltrados.length, 80)} de{' '}
-                      {candidatosFiltrados.length} candidato(s) filtrado(s)
-                    </p>
+                <div className="px-5 py-4 border-b border-slate-200 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Candidatos — {cargoSelecionado || 'Selecione um cargo'}
+                      </h3>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        Exibindo {Math.min(candidatosFiltrados.length, 80)} de{' '}
+                        {candidatosFiltrados.length} candidato(s) filtrado(s)
+                      </p>
+                    </div>
                   </div>
+                  <PastaFotosBar compact />
                 </div>
 
                 <div className="overflow-x-auto">
@@ -2348,13 +2357,22 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                                 {cand.posicaoPcd ?? '-'}
                               </td>
                               <td className="py-2.5 px-4">
-                                <p className="font-semibold text-slate-900 text-xs sm:text-sm">
-                                  {cand.nome}
-                                </p>
-                                <p className="text-xs text-slate-500 font-mono tabular-nums">
-                                  {cand.cpfMascarado}
-                                  {ehRecomendado ? ' · Próximo recomendado' : ''}
-                                </p>
+                                <div className="flex items-center gap-2.5">
+                                  <CandidatePhotoAvatar
+                                    candidato={cand}
+                                    size="sm"
+                                    onOpenViewer={() => setCandFotoViewer(cand)}
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-slate-900 text-xs sm:text-sm">
+                                      {cand.nome}
+                                    </p>
+                                    <p className="text-xs text-slate-500 font-mono tabular-nums">
+                                      {cand.cpfMascarado}
+                                      {ehRecomendado ? ' · Próximo recomendado' : ''}
+                                    </p>
+                                  </div>
+                                </div>
                               </td>
                               <td className="py-2.5 px-4 text-xs text-slate-600">
                                 <p className="tabular-nums">{cand.telefone || 'Sem telefone'}</p>
@@ -2888,6 +2906,11 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
         draft={pmrcDraft}
         onClose={() => setPmrcDraft(null)}
         onNotify={onNotify}
+      />
+
+      <CandidatePhotoLightbox
+        candidato={candFotoViewer}
+        onClose={() => setCandFotoViewer(null)}
       />
     </div>
   );

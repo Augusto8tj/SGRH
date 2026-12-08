@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   increment,
@@ -10,10 +11,14 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
   type QueryConstraint,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import type {
@@ -364,13 +369,31 @@ export async function salvarSolicitacaoComItens(params: {
 // 4. CANDIDATOS, CONVOCAÇÃO AUTOMÁTICA & PONTE SGEP (ESTÁGIO PROBATÓRIO)
 // =============================================================================
 
-export async function listarCandidatos(max = 300): Promise<Candidato[]> {
+export async function listarCandidatos(max = 8000): Promise<Candidato[]> {
   const path = 'candidatos';
+  const PAGE_SIZE = 2000;
   try {
-    const snap = await getDocs(query(collection(db, path), limit(max)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Candidato) }))
-      .sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999));
+    const colRef = collection(db, path);
+    const todos: Candidato[] = [];
+    let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+
+    while (todos.length < max) {
+      const restante = Math.min(PAGE_SIZE, max - todos.length);
+      const snap: QuerySnapshot<DocumentData> = cursor
+        ? await getDocs(
+            query(colRef, orderBy(documentId()), startAfter(cursor), limit(restante))
+          )
+        : await getDocs(query(colRef, orderBy(documentId()), limit(restante)));
+
+      if (snap.empty) break;
+      for (const d of snap.docs) {
+        todos.push({ id: d.id, ...(d.data() as Candidato) });
+      }
+      if (snap.docs.length < restante) break;
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+
+    return todos.sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }

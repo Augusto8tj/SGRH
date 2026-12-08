@@ -153,11 +153,43 @@ export function DashboardPage({
   const apenadosVencidos = apenadosAtivos.filter((a) => calcularProgressoPena(a).vencido);
   const pendentesSgep = admissoes.filter((a) => a.estagioProbatorioStatus === 'pendente_integracao');
 
+  const primeiroNome = (perfil.nome || 'Servidor').trim().split(/\s+/)[0];
+  const horaAtual = new Date().getHours();
+  const saudacao = horaAtual < 12 ? 'Bom dia' : horaAtual < 18 ? 'Boa tarde' : 'Boa noite';
+  const dataHojeFormatada = new Intl.DateTimeFormat('pt-BR', {
+    weekday: 'long',
+    day: '2-digit',
+    month: 'long',
+  }).format(new Date());
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
+      {/* Boas-vindas limpa e amigável */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div>
+          <p className="text-xs font-medium text-slate-500 capitalize">{dataHojeFormatada}</p>
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
+            {saudacao}, {primeiroNome}
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+            Resumo atualizado do Departamento de Recursos Humanos — Rio Claro/RJ
+          </p>
+        </div>
+        {podeConcursos && (
+          <button
+            type="button"
+            onClick={() => onNavigate('concursos')}
+            className="min-h-[42px] px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white text-sm font-medium rounded-lg inline-flex items-center justify-center gap-2 whitespace-nowrap self-start sm:self-auto transition-colors"
+          >
+            <span>Abrir Concursos</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
       {/* Banner explícito de bootstrap na primeira utilização do Admin */}
       {baseNaoInicializada && (
-        <div className="bg-blue-50 border border-blue-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-blue-950 font-semibold text-sm">
               <Database className="w-4 h-4 shrink-0" />
@@ -171,7 +203,7 @@ export function DashboardPage({
             type="button"
             onClick={handleInicializarBase}
             disabled={seeding}
-            className="min-h-[42px] px-4 py-2.5 bg-blue-900 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+            className="min-h-[44px] px-4 py-2.5 bg-blue-900 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
           >
             {seeding ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
             {seeding ? 'Inicializando...' : 'Inicializar Base PMRC'}
@@ -179,64 +211,83 @@ export function DashboardPage({
         </div>
       )}
 
-      {/* Faixa de KPIs — 4 métricas limpas com tabular-nums */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Quadro de Vagas / Pleitos</p>
-          <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+      {/* Faixa de KPIs — grade 2x2 no celular e 4 colunas no desktop */}
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
+        <button
+          type="button"
+          onClick={() => onNavigate('cargos_pleitos')}
+          className="text-left bg-white border border-slate-200 hover:border-blue-300 rounded-xl p-4 sm:p-5 transition-colors"
+        >
+          <p className="text-xs font-medium text-slate-500 truncate">Vagas e Pleitos</p>
+          <p className="text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums mt-1">
             {loading ? '—' : vagasAbertas}
           </p>
-          <p className="text-xs text-slate-500 mt-1 tabular-nums">
-            {cargos.length} cargos · {solicitacoes.filter((s) => s.status !== 'arquivada').length} pleitos ativos
+          <p className="text-[11px] sm:text-xs text-slate-500 mt-1 tabular-nums truncate">
+            {cargos.length} cargos · {solicitacoes.filter((s) => s.status !== 'arquivada').length} ativos
           </p>
-        </div>
+        </button>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Concursos e Ponte SGEP</p>
-          <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+        <button
+          type="button"
+          disabled={!podeConcursos}
+          onClick={() => podeConcursos && onNavigate('concursos')}
+          className="text-left bg-white border border-slate-200 hover:border-blue-300 disabled:hover:border-slate-200 rounded-xl p-4 sm:p-5 transition-colors"
+        >
+          <p className="text-xs font-medium text-slate-500 truncate">Concursos / SGEP</p>
+          <p className="text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums mt-1">
             {loading ? '—' : candidatos.length}
           </p>
-          <p className="text-xs text-slate-500 mt-1 tabular-nums">
-            {candidatos.filter((c) => c.convocado).length} convocados · {pendentesSgep.length} prontos p/ SGEP
+          <p className="text-[11px] sm:text-xs text-slate-500 mt-1 tabular-nums truncate">
+            {candidatos.filter((c) => c.convocado).length} convocados · {pendentesSgep.length} SGEP
           </p>
-        </div>
+        </button>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Estagiários Ativos (CIEE)</p>
-          <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+        <button
+          type="button"
+          disabled={!podeEstagios}
+          onClick={() => podeEstagios && onNavigate('estagios')}
+          className="text-left bg-white border border-slate-200 hover:border-blue-300 disabled:hover:border-slate-200 rounded-xl p-4 sm:p-5 transition-colors"
+        >
+          <p className="text-xs font-medium text-slate-500 truncate">Estágios (CIEE)</p>
+          <p className="text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums mt-1">
             {loading ? '—' : estagiariosAtivos.length}
           </p>
           <p
-            className={`text-xs mt-1 tabular-nums ${
+            className={`text-[11px] sm:text-xs mt-1 tabular-nums truncate ${
               alertasTeto24m.length > 0 ? 'text-amber-700 font-medium' : 'text-slate-500'
             }`}
           >
             {alertasTeto24m.length > 0
-              ? `${alertasTeto24m.length} próximo(s) ou acima de 24m`
-              : 'Todos regulares no teto de 24m'}
+              ? `${alertasTeto24m.length} alerta(s) teto 24m`
+              : 'Regulares no teto 24m'}
           </p>
-        </div>
+        </button>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Serviços Comunitários (TJ-RJ)</p>
-          <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+        <button
+          type="button"
+          disabled={!podeComunitario}
+          onClick={() => podeComunitario && onNavigate('apenados')}
+          className="text-left bg-white border border-slate-200 hover:border-blue-300 disabled:hover:border-slate-200 rounded-xl p-4 sm:p-5 transition-colors"
+        >
+          <p className="text-xs font-medium text-slate-500 truncate">Comunitários (TJ)</p>
+          <p className="text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums mt-1">
             {loading ? '—' : apenadosAtivos.length}
           </p>
           <p
-            className={`text-xs mt-1 tabular-nums ${
+            className={`text-[11px] sm:text-xs mt-1 tabular-nums truncate ${
               apenadosVencidos.length > 0 ? 'text-red-700 font-medium' : 'text-slate-500'
             }`}
           >
             {apenadosVencidos.length > 0
-              ? `${apenadosVencidos.length} com prazo previsto vencido`
-              : `${apenados.length} cadastrados no total`}
+              ? `${apenadosVencidos.length} prazo(s) vencido(s)`
+              : `${apenados.length} no total`}
           </p>
-        </div>
+        </button>
       </div>
 
       {/* Grid Principal: Alertas & Atalhos + Mural de Lembretes */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
+        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-5">
           <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900">

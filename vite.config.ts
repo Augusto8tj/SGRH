@@ -16,7 +16,7 @@ export default defineConfig(() => {
         manifest: {
           id: '/',
           name: 'SGRH — Prefeitura Municipal de Rio Claro/RJ',
-          short_name: 'SGRH PMRC',
+          short_name: 'SGRH',
           description:
             'Sistema de Gerenciamento de Recursos Humanos da Prefeitura Municipal de Rio Claro/RJ.',
           lang: 'pt-BR',

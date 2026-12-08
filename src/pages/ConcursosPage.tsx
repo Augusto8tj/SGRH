@@ -11,6 +11,11 @@ import {
   Loader2,
   CheckCircle2,
   Send,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Edit3,
+  RotateCcw,
 } from 'lucide-react';
 import type {
   Candidato,
@@ -52,9 +57,41 @@ import {
 } from '../services/templatesCatalog.ts';
 import { DocsPmrcBridgeModal } from '../components/DocsPmrcBridgeModal.tsx';
 import {
+  CandidatePhotoAvatar,
+  CandidatePhotoLightbox,
+  PastaFotosBar,
+} from '../components/CandidatePhotoComponents.tsx';
+import { CandidateDossierNavigatorModal } from '../components/CandidateDossierNavigatorModal.tsx';
+import {
   inferirCategoriaPmrcPorTipo,
   type PmrcBridgeDraftInput,
 } from '../services/docsPmrcBridge.ts';
+
+type FiltroSituacao = 'todos' | 'aguardando' | 'convocados' | 'empossados' | 'desistentes';
+
+const ITENS_POR_PAGINA = 50;
+
+function classificarSituacaoGrupo(c: Candidato): Exclude<FiltroSituacao, 'todos'> {
+  if (c.status === 'empossado') return 'empossados';
+  if (
+    c.status === 'desistente' ||
+    c.status === 'nao_compareceu' ||
+    c.status === 'eliminado' ||
+    c.naoCompareceu
+  ) {
+    return 'desistentes';
+  }
+  if (
+    c.convocado ||
+    c.status === 'convocado' ||
+    c.status === 'compareceu' ||
+    c.status === 'documentacao_pendente' ||
+    c.status === 'apto_posse'
+  ) {
+    return 'convocados';
+  }
+  return 'aguardando';
+}
 
 interface ConcursosPageProps {
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
@@ -114,10 +151,17 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
   const [configs, setConfigs] = useState<Record<string, ConfiguracaoRH>>({});
 
   const [aba, setAba] = useState<'ampla' | 'cota_racial' | 'pcd' | 'sgep'>('ampla');
+  const [editalFiltro, setEditalFiltro] = useState('');
+  const [cargoFiltro, setCargoFiltro] = useState('');
+  const [situacaoFiltro, setSituacaoFiltro] = useState<FiltroSituacao>('todos');
   const [busca, setBusca] = useState('');
+  const [paginaAtual, setPaginaAtual] = useState(1);
+  const [navegadorAberto, setNavegadorAberto] = useState(false);
+  const [fichaIndiceAtual, setFichaIndiceAtual] = useState<number>(0);
   const [revelarCpfIds, setRevelarCpfIds] = useState<Record<string, boolean>>({});
   const [exportandoZipId, setExportandoZipId] = useState<string | null>(null);
   const [candPickerPmrc, setCandPickerPmrc] = useState<Candidato | null>(null);
+  const [candFotoViewer, setCandFotoViewer] = useState<Candidato | null>(null);
   const [preparandoPmrcKey, setPreparandoPmrcKey] = useState<string | null>(null);
   const [pmrcDraft, setPmrcDraft] = useState<PmrcBridgeDraftInput | null>(null);
 
@@ -144,9 +188,9 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
     setLoading(true);
     try {
       const [cands, crgs, adms, cfgs] = await Promise.all([
-        listarCandidatos(400),
-        listarCargosVagas(300),
-        listarServidoresAdmissoes(200),
+        listarCandidatos(8000),
+        listarCargosVagas(400),
+        listarServidoresAdmissoes(250),
         listarConfiguracoesRH(),
       ]);
       setCandidatos(cands);
@@ -167,19 +211,158 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
     void carregar();
   }, []);
 
+  // Filtros em cascata: Edital -> Cargo -> Lista / Situação / Busca
+  const editaisDisponiveis = useMemo(() => {
+    const mapa = new Map<string, number>();
+    for (const c of candidatos) {
+      const ed = (c.editalCodigo || 'Sem edital informado').trim();
+      mapa.set(ed, (mapa.get(ed) ?? 0) + 1);
+    }
+    return Array.from(mapa.entries())
+      .map(([codigo, total]) => ({ codigo, total }))
+      .sort((a, b) => a.codigo.localeCompare(b.codigo, 'pt-BR', { numeric: true }));
+  }, [candidatos]);
+
+  const candidatosNoEdital = useMemo(() => {
+    if (!editalFiltro) return candidatos;
+    return candidatos.filter(
+      (c) => (c.editalCodigo || 'Sem edital informado').trim() === editalFiltro
+    );
+  }, [candidatos, editalFiltro]);
+
+  const cargosDisponiveis = useMemo(() => {
+    const mapa = new Map<string, number>();
+    for (const c of candidatosNoEdital) {
+      const cg = (c.cargoNome || 'Cargo não informado').trim();
+      mapa.set(cg, (mapa.get(cg) ?? 0) + 1);
+    }
+    return Array.from(mapa.entries())
+      .map(([nome, total]) => ({ nome, total }))
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { numeric: true }));
+  }, [candidatosNoEdital]);
+
+  const candidatosNoEscopo = useMemo(() => {
+    if (!cargoFiltro) return candidatosNoEdital;
+    return candidatosNoEdital.filter(
+      (c) => (c.cargoNome || 'Cargo não informado').trim() === cargoFiltro
+    );
+  }, [candidatosNoEdital, cargoFiltro]);
+
+  const resumoListas = useMemo(() => {
+    const calcular = (itens: Candidato[]) => {
+      let aguardando = 0;
+      let convocados = 0;
+      for (const item of itens) {
+        const g = classificarSituacaoGrupo(item);
+        if (g === 'aguardando') aguardando += 1;
+        else if (g === 'convocados') convocados += 1;
+      }
+      return { total: itens.length, aguardando, convocados };
+    };
+
+    const amplaItens = candidatosNoEscopo;
+    const cotaItens = candidatosNoEscopo.filter((c) => (c.posicaoCotaRacial ?? 0) > 0);
+    const pcdItens = candidatosNoEscopo.filter((c) => (c.posicaoPcd ?? 0) > 0);
+
+    let empossados = 0;
+    let desistentes = 0;
+    let convocadosEmAndamento = 0;
+    for (const c of candidatosNoEscopo) {
+      const g = classificarSituacaoGrupo(c);
+      if (g === 'empossados') empossados += 1;
+      else if (g === 'desistentes') desistentes += 1;
+      else if (g === 'convocados') convocadosEmAndamento += 1;
+    }
+
+    return {
+      ampla: calcular(amplaItens),
+      cota: calcular(cotaItens),
+      pcd: calcular(pcdItens),
+      empossados,
+      desistentes,
+      convocadosEmAndamento,
+    };
+  }, [candidatosNoEscopo]);
+
   const listaFiltrada = useMemo(() => {
     if (aba === 'sgep') return [];
-    const ordenada = classificarCandidatosPorLista(candidatos, aba);
+    let ordenada = classificarCandidatosPorLista(candidatosNoEscopo, aba);
+    if (situacaoFiltro !== 'todos') {
+      ordenada = ordenada.filter((c) => classificarSituacaoGrupo(c) === situacaoFiltro);
+    }
     const q = busca.trim().toLowerCase();
     if (!q) return ordenada;
+    const qDigits = q.replace(/\D/g, '');
     return ordenada.filter(
       (c) =>
         c.nome.toLowerCase().includes(q) ||
         c.cargoNome.toLowerCase().includes(q) ||
         c.editalCodigo.toLowerCase().includes(q) ||
-        c.cpf.includes(q.replace(/\D/g, ''))
+        (qDigits.length >= 3 && c.cpf.includes(qDigits)) ||
+        (c.inscricao?.toLowerCase().includes(q) ?? false) ||
+        (c.processoSolicitacao?.toLowerCase().includes(q) ?? false) ||
+        (c.seiNup?.toLowerCase().includes(q) ?? false) ||
+        (c.secretariaDestino?.toLowerCase().includes(q) ?? false)
     );
-  }, [candidatos, aba, busca]);
+  }, [candidatosNoEscopo, aba, situacaoFiltro, busca]);
+
+  useEffect(() => {
+    setPaginaAtual(1);
+    setFichaIndiceAtual(0);
+  }, [aba, editalFiltro, cargoFiltro, situacaoFiltro, busca]);
+
+  function abrirNavegadorNoIndice(indice: number) {
+    setFichaIndiceAtual(indice);
+    setNavegadorAberto(true);
+  }
+
+  const totalPaginas = Math.max(1, Math.ceil(listaFiltrada.length / ITENS_POR_PAGINA));
+  const paginaSegura = Math.min(paginaAtual, totalPaginas);
+  const inicioPagina = (paginaSegura - 1) * ITENS_POR_PAGINA;
+  const listaPaginada = useMemo(
+    () => listaFiltrada.slice(inicioPagina, inicioPagina + ITENS_POR_PAGINA),
+    [listaFiltrada, inicioPagina]
+  );
+
+  const temFiltrosAtivos = Boolean(
+    editalFiltro || cargoFiltro || situacaoFiltro !== 'todos' || busca.trim()
+  );
+
+  const tituloListaNavegador = useMemo(() => {
+    const listaNome =
+      aba === 'cota_racial' ? 'Cota Racial' : aba === 'pcd' ? 'PcD' : 'Ampla Concorrência';
+    const sitNome =
+      situacaoFiltro === 'aguardando'
+        ? 'Aguardando convocação'
+        : situacaoFiltro === 'convocados'
+          ? 'Convocados'
+          : situacaoFiltro === 'empossados'
+            ? 'Empossados'
+            : situacaoFiltro === 'desistentes'
+              ? 'Desistentes / Faltosos'
+              : null;
+    return [listaNome, cargoFiltro || null, sitNome].filter(Boolean).join(' · ');
+  }, [aba, cargoFiltro, situacaoFiltro]);
+
+  function handleTrocarEdital(novoEdital: string) {
+    setEditalFiltro(novoEdital);
+    if (!novoEdital || !cargoFiltro) return;
+    const existeCargoNoEdital = candidatos.some(
+      (c) =>
+        (c.editalCodigo || 'Sem edital informado').trim() === novoEdital &&
+        (c.cargoNome || 'Cargo não informado').trim() === cargoFiltro
+    );
+    if (!existeCargoNoEdital) {
+      setCargoFiltro('');
+    }
+  }
+
+  function limparFiltros() {
+    setEditalFiltro('');
+    setCargoFiltro('');
+    setSituacaoFiltro('todos');
+    setBusca('');
+  }
 
   function abrirNovo() {
     setEditId(undefined);
@@ -543,12 +726,9 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
         <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
           {(
             [
-              ['ampla', `Ampla (${candidatos.length})`],
-              [
-                'cota_racial',
-                `Cota Racial (${candidatos.filter((c) => (c.posicaoCotaRacial ?? 0) > 0).length})`,
-              ],
-              ['pcd', `PcD (${candidatos.filter((c) => (c.posicaoPcd ?? 0) > 0).length})`],
+              ['ampla', `Ampla (${resumoListas.ampla.total})`],
+              ['cota_racial', `Cota Racial (${resumoListas.cota.total})`],
+              ['pcd', `PcD (${resumoListas.pcd.total})`],
               ['sgep', `Ponte SGEP (${admissoes.length})`],
             ] as const
           ).map(([id, label]) => (
@@ -556,7 +736,7 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
               key={id}
               type="button"
               onClick={() => setAba(id)}
-              className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 aba === id
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -567,18 +747,17 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
           ))}
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           {aba !== 'sgep' && (
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={busca}
-                onChange={(e) => setBusca(e.target.value)}
-                placeholder="Buscar nome, cargo, edital ou CPF..."
-                className="w-full sm:w-64 min-h-[40px] pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
-              />
-            </div>
+            <button
+              type="button"
+              disabled={candidatos.length === 0}
+              onClick={() => abrirNavegadorNoIndice(0)}
+              className="min-h-[40px] px-4 py-2 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-50 text-slate-800 text-sm font-medium rounded-lg inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <BookOpen className="w-4 h-4 text-blue-900" />
+              Navegar fichas
+            </button>
           )}
           <button
             type="button"
@@ -590,6 +769,174 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
           </button>
         </div>
       </div>
+
+      {/* Filtros Rápidos em Cascata + Resumo de Remanescentes por Lista */}
+      {aba !== 'sgep' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Edital / Concurso
+                </label>
+                <select
+                  value={editalFiltro}
+                  onChange={(e) => handleTrocarEdital(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                >
+                  <option value="">Todos os editais ({candidatos.length})</option>
+                  {editaisDisponiveis.map((ed) => (
+                    <option key={ed.codigo} value={ed.codigo}>
+                      {ed.codigo} ({ed.total})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Cargo ({cargosDisponiveis.length})
+                </label>
+                <select
+                  value={cargoFiltro}
+                  onChange={(e) => setCargoFiltro(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                >
+                  <option value="">Todos os cargos ({candidatosNoEdital.length})</option>
+                  {cargosDisponiveis.map((cg) => (
+                    <option key={cg.nome} value={cg.nome}>
+                      {cg.nome} ({cg.total})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Situação na fila
+                </label>
+                <select
+                  value={situacaoFiltro}
+                  onChange={(e) => setSituacaoFiltro(e.target.value as FiltroSituacao)}
+                  className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                >
+                  <option value="todos">Todas as situações</option>
+                  <option value="aguardando">Aguardando convocação</option>
+                  <option value="convocados">Convocados (em andamento)</option>
+                  <option value="empossados">Empossados</option>
+                  <option value="desistentes">Desistentes / Faltosos / Eliminados</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Busca rápida
+                </label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={busca}
+                    onChange={(e) => setBusca(e.target.value)}
+                    placeholder="Nome, CPF, processo, secretaria..."
+                    className="w-full min-h-[40px] pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <p className="tabular-nums">
+                <strong className="font-semibold text-slate-900">{listaFiltrada.length}</strong>{' '}
+                {listaFiltrada.length === 1 ? 'candidato encontrado' : 'candidatos encontrados'} ·
+                Clique no nome ou em <strong className="font-semibold text-slate-800">Ficha</strong>{' '}
+                para folhear com as setas do teclado
+              </p>
+              {temFiltrosAtivos && (
+                <button
+                  type="button"
+                  onClick={limparFiltros}
+                  className="inline-flex items-center gap-1.5 font-medium text-blue-900 hover:underline"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Limpar filtros
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Resumo de Remanescentes por Lista */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+              <button
+                type="button"
+                onClick={() => setAba('ampla')}
+                className={`p-4 text-left transition-colors ${
+                  aba === 'ampla' ? 'bg-blue-50/50' : 'hover:bg-slate-50'
+                }`}
+              >
+                <p className="text-xs font-medium text-slate-500">Ampla Concorrência</p>
+                <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
+                  {resumoListas.ampla.aguardando}{' '}
+                  <span className="text-xs font-medium text-slate-500">aguardando</span>
+                </p>
+                <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                  {resumoListas.ampla.convocados} convocados · {resumoListas.ampla.total} na lista
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAba('cota_racial')}
+                className={`p-4 text-left transition-colors ${
+                  aba === 'cota_racial' ? 'bg-blue-50/50' : 'hover:bg-slate-50'
+                }`}
+              >
+                <p className="text-xs font-medium text-slate-500">Cota Racial (20%)</p>
+                <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
+                  {resumoListas.cota.aguardando}{' '}
+                  <span className="text-xs font-medium text-slate-500">aguardando</span>
+                </p>
+                <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                  {resumoListas.cota.convocados} convocados · {resumoListas.cota.total} na lista
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAba('pcd')}
+                className={`p-4 text-left transition-colors ${
+                  aba === 'pcd' ? 'bg-blue-50/50' : 'hover:bg-slate-50'
+                }`}
+              >
+                <p className="text-xs font-medium text-slate-500">Pessoa com Deficiência (PcD)</p>
+                <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
+                  {resumoListas.pcd.aguardando}{' '}
+                  <span className="text-xs font-medium text-slate-500">aguardando</span>
+                </p>
+                <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                  {resumoListas.pcd.convocados} convocados · {resumoListas.pcd.total} na lista
+                </p>
+              </button>
+
+              <div className="p-4 text-left">
+                <p className="text-xs font-medium text-slate-500">Desfechos no Escopo</p>
+                <p className="mt-1 text-2xl font-bold text-emerald-700 tabular-nums">
+                  {resumoListas.empossados}{' '}
+                  <span className="text-xs font-medium text-slate-500">empossados</span>
+                </p>
+                <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                  {resumoListas.convocadosEmAndamento} em trâmite · {resumoListas.desistentes}{' '}
+                  desist./aus.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Banco Local de Fotos dos Candidatos */}
+          <PastaFotosBar />
+        </div>
+      )}
 
       {/* Conteúdo Principal */}
       {aba === 'sgep' ? (
@@ -603,7 +950,64 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
               para sincronização com o sistema SGEP.
             </p>
           </div>
-          <div className="overflow-x-auto">
+          {/* Lista Mobile Ponte SGEP (< md) */}
+          <div className="md:hidden divide-y divide-slate-200">
+            {admissoes.length === 0 ? (
+              <p className="py-10 px-4 text-center text-sm text-slate-500">
+                Nenhuma posse registrada ainda. Use o botão "Posse / SGEP" em um candidato aprovado.
+              </p>
+            ) : (
+              admissoes.map((adm) => {
+                const keyPosse = `posse-${adm.id || adm.nome}`;
+                return (
+                  <div key={adm.id} className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-900 text-sm">{adm.nome}</p>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          {adm.cargoNome} · {adm.secretaria}
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-semibold text-emerald-700 shrink-0">
+                        {adm.estagioProbatorioStatus === 'pendente_integracao'
+                          ? 'Pronto SGEP'
+                          : adm.estagioProbatorioStatus}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-xs text-slate-600 font-mono tabular-nums">
+                      <div>
+                        <span className="text-slate-400 font-sans block text-[11px]">Exercício</span>
+                        {formatarDataBR(adm.dataExercicio)}
+                      </div>
+                      <div>
+                        <span className="text-slate-400 font-sans block text-[11px]">Probatório (+36m)</span>
+                        <span className="text-blue-900 font-medium">
+                          {adm.estagioProbatorioFimPrevisto
+                            ? formatarDataBR(adm.estagioProbatorioFimPrevisto)
+                            : 'N/A'}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={preparandoPmrcKey === keyPosse}
+                      onClick={() => void handleEnviarTermoPosseDocsPmrc(adm)}
+                      className="w-full min-h-[42px] px-3 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-lg inline-flex items-center justify-center gap-1.5"
+                    >
+                      {preparandoPmrcKey === keyPosse ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      Enviar Termo de Posse ao Docs PMRC
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
@@ -680,7 +1084,138 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
         </div>
       ) : (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="overflow-x-auto">
+          {/* Visão em Cartões Otimizada para Celular (< md) */}
+          <div className="md:hidden divide-y divide-slate-200">
+            {loading ? (
+              <p className="py-10 px-4 text-center text-sm text-slate-500">
+                Carregando candidatos...
+              </p>
+            ) : listaFiltrada.length === 0 ? (
+              <p className="py-10 px-4 text-center text-sm text-slate-500">
+                Nenhum candidato encontrado nesta lista. Ajuste os filtros ou importe planilhas.
+              </p>
+            ) : (
+              listaPaginada.map((c, idxPagina) => {
+                const indiceGlobal = inicioPagina + idxPagina;
+                const pos =
+                  aba === 'cota_racial'
+                    ? c.posicaoCotaRacial
+                    : aba === 'pcd'
+                      ? c.posicaoPcd
+                      : c.posicaoAmpla;
+                const cpfVisivel = Boolean(c.id && revelarCpfIds[c.id]);
+                const statusColor =
+                  c.status === 'empossado'
+                    ? 'text-emerald-700'
+                    : c.naoCompareceu || c.status === 'eliminado' || c.status === 'desistente'
+                      ? 'text-red-700'
+                      : c.convocado
+                        ? 'text-blue-900'
+                        : 'text-slate-700';
+
+                return (
+                  <article key={c.id} className="p-4 space-y-3">
+                    <div className="flex items-start gap-3">
+                      <CandidatePhotoAvatar
+                        candidato={c}
+                        size="md"
+                        onOpenViewer={() => setCandFotoViewer(c)}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => abrirNavegadorNoIndice(indiceGlobal)}
+                            className="font-semibold text-sm text-slate-900 hover:text-blue-900 text-left leading-snug"
+                          >
+                            {c.nome}
+                          </button>
+                          <span className="font-mono text-xs font-bold text-blue-900 tabular-nums shrink-0">
+                            {pos ? `${pos}º` : '—'}
+                          </span>
+                        </div>
+
+                        <p className="text-xs font-medium text-slate-700 mt-0.5 truncate">
+                          {c.cargoNome}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">{c.editalCodigo}</p>
+
+                        <div className="flex items-center gap-2 text-xs text-slate-500 font-mono tabular-nums mt-1 flex-wrap">
+                          <span>{cpfVisivel ? formatarCPF(c.cpf) : c.cpfMascarado}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleAlternarCpf(c)}
+                            aria-label={cpfVisivel ? 'Ocultar CPF' : 'Revelar CPF'}
+                            className="p-1 text-slate-400 hover:text-slate-700"
+                          >
+                            {cpfVisivel ? (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          <span className={`font-sans font-semibold ${statusColor}`}>
+                            · {STATUS_LABELS[c.status]}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => abrirNavegadorNoIndice(indiceGlobal)}
+                        className="min-h-[42px] px-3 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg inline-flex items-center justify-center gap-1.5"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        Abrir ficha
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => abrirEdicao(c)}
+                        className="min-h-[42px] px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Editar
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => handleCopiarWhatsApp(c)}
+                        className="min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-md inline-flex items-center gap-1"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        WhatsApp
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCandPickerPmrc(c)}
+                        className="min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-blue-900 bg-blue-50 rounded-md inline-flex items-center gap-1"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        Docs PMRC
+                      </button>
+                      {c.status !== 'empossado' && (
+                        <button
+                          type="button"
+                          onClick={() => abrirModalPosse(c)}
+                          className="min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 rounded-md inline-flex items-center gap-1"
+                        >
+                          <UserCheck className="w-3.5 h-3.5" />
+                          Posse
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+
+          {/* Tabela Desktop (md+) */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
@@ -706,7 +1241,8 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
                     </td>
                   </tr>
                 ) : (
-                  listaFiltrada.map((c) => {
+                  listaPaginada.map((c, idxPagina) => {
+                    const indiceGlobal = inicioPagina + idxPagina;
                     const pos =
                       aba === 'cota_racial'
                         ? c.posicaoCotaRacial
@@ -721,28 +1257,40 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
                           {pos ? `${pos}º` : '—'}
                         </td>
                         <td className="py-3 px-4">
-                          <button
-                            type="button"
-                            onClick={() => abrirEdicao(c)}
-                            className="font-medium text-slate-900 hover:text-blue-900 text-left"
-                          >
-                            {c.nome}
-                          </button>
-                          <div className="flex items-center gap-2 text-xs text-slate-500 font-mono tabular-nums mt-0.5">
-                            <span>{cpfVisivel ? formatarCPF(c.cpf) : c.cpfMascarado}</span>
-                            <button
-                              type="button"
-                              onClick={() => handleAlternarCpf(c)}
-                              title={cpfVisivel ? 'Ocultar CPF' : 'Revelar CPF (auditoria LGPD)'}
-                              className="text-slate-400 hover:text-slate-700"
-                            >
-                              {cpfVisivel ? (
-                                <EyeOff className="w-3.5 h-3.5" />
-                              ) : (
-                                <Eye className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            {c.seiNup && <span>· SEI {c.seiNup}</span>}
+                          <div className="flex items-center gap-3">
+                            <CandidatePhotoAvatar
+                              candidato={c}
+                              size="md"
+                              onOpenViewer={() => setCandFotoViewer(c)}
+                            />
+                            <div className="min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => abrirNavegadorNoIndice(indiceGlobal)}
+                                className="font-medium text-slate-900 hover:text-blue-900 text-left"
+                              >
+                                {c.nome}
+                              </button>
+                              <div className="flex items-center gap-2 text-xs text-slate-500 font-mono tabular-nums mt-0.5 flex-wrap">
+                                <span>{cpfVisivel ? formatarCPF(c.cpf) : c.cpfMascarado}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAlternarCpf(c)}
+                                  title={cpfVisivel ? 'Ocultar CPF' : 'Revelar CPF (auditoria LGPD)'}
+                                  className="text-slate-400 hover:text-slate-700"
+                                >
+                                  {cpfVisivel ? (
+                                    <EyeOff className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Eye className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                {c.seiNup && <span>· SEI {c.seiNup}</span>}
+                                {!c.seiNup && c.processoSolicitacao && (
+                                  <span>· Proc. {c.processoSolicitacao}</span>
+                                )}
+                              </div>
+                            </div>
                           </div>
                         </td>
                         <td className="py-3 px-4">
@@ -756,7 +1304,9 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
                             className={`text-xs font-semibold ${
                               c.status === 'empossado'
                                 ? 'text-emerald-700'
-                                : c.naoCompareceu || c.status === 'eliminado'
+                                : c.naoCompareceu ||
+                                    c.status === 'eliminado' ||
+                                    c.status === 'desistente'
                                   ? 'text-red-700'
                                   : c.convocado
                                     ? 'text-blue-900'
@@ -771,6 +1321,7 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
                               c.compareceu ? 'Compareceu' : null,
                               c.naoCompareceu ? 'Faltoso' : null,
                               c.documentacaoOk ? 'Doc. OK' : null,
+                              c.secretariaDestino || null,
                             ]
                               .filter(Boolean)
                               .join(' · ') || 'Aguardando convocação'}
@@ -778,6 +1329,22 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
                         </td>
                         <td className="py-3 px-4">
                           <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => abrirNavegadorNoIndice(indiceGlobal)}
+                              className="px-2.5 py-1.5 text-xs font-medium text-blue-900 hover:bg-blue-100 bg-blue-50 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <BookOpen className="w-3.5 h-3.5" />
+                              Ficha
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => abrirEdicao(c)}
+                              title="Editar cadastro"
+                              className="px-2 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleCopiarWhatsApp(c)}
@@ -826,6 +1393,42 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
               </tbody>
             </table>
           </div>
+
+          {listaFiltrada.length > 0 && (
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600">
+              <span className="tabular-nums">
+                Exibindo <strong className="text-slate-900">{inicioPagina + 1}</strong>–
+                <strong className="text-slate-900">
+                  {Math.min(inicioPagina + ITENS_POR_PAGINA, listaFiltrada.length)}
+                </strong>{' '}
+                de <strong className="text-slate-900">{listaFiltrada.length}</strong> candidatos
+              </span>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={paginaSegura <= 1}
+                  onClick={() => setPaginaAtual((p) => Math.max(1, p - 1))}
+                  className="min-h-[40px] px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 inline-flex items-center gap-1 font-medium"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  Anterior
+                </button>
+                <span className="px-2 font-mono tabular-nums text-slate-700">
+                  {paginaSegura} / {totalPaginas}
+                </span>
+                <button
+                  type="button"
+                  disabled={paginaSegura >= totalPaginas}
+                  onClick={() => setPaginaAtual((p) => Math.min(totalPaginas, p + 1))}
+                  className="min-h-[40px] px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 inline-flex items-center gap-1 font-medium"
+                >
+                  Próxima
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1243,6 +1846,49 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
         draft={pmrcDraft}
         onClose={() => setPmrcDraft(null)}
         onNotify={onNotify}
+      />
+
+      <CandidatePhotoLightbox
+        candidato={candFotoViewer}
+        onClose={() => setCandFotoViewer(null)}
+      />
+
+      <CandidateDossierNavigatorModal
+        aberto={navegadorAberto}
+        lista={listaFiltrada}
+        indiceAtual={fichaIndiceAtual}
+        tituloLista={tituloListaNavegador}
+        revelarCpfIds={revelarCpfIds}
+        exportandoZipId={exportandoZipId}
+        editalFiltro={editalFiltro}
+        editaisDisponiveis={editaisDisponiveis.map((ed) => ({
+          valor: ed.codigo,
+          total: ed.total,
+        }))}
+        totalCandidatosGeral={candidatos.length}
+        cargoFiltro={cargoFiltro}
+        cargosDisponiveis={cargosDisponiveis.map((cg) => ({
+          valor: cg.nome,
+          total: cg.total,
+        }))}
+        totalCandidatosNoEdital={candidatosNoEdital.length}
+        busca={busca}
+        temFiltrosAtivos={temFiltrosAtivos}
+        onChangeEdital={handleTrocarEdital}
+        onChangeCargo={(cg) => setCargoFiltro(cg)}
+        onChangeBusca={(q) => setBusca(q)}
+        onLimparFiltros={limparFiltros}
+        onChangeIndice={(novoIndice) => setFichaIndiceAtual(novoIndice)}
+        onClose={() => setNavegadorAberto(false)}
+        onAlternarCpf={(c) => void handleAlternarCpf(c)}
+        onEditar={(c) => {
+          setNavegadorAberto(false);
+          abrirEdicao(c);
+        }}
+        onCopiarWhatsApp={(c) => void handleCopiarWhatsApp(c)}
+        onBaixarPacote8Pdfs={(c) => void handleBaixarPacote8Pdfs(c)}
+        onAbrirDocsPmrc={(c) => setCandPickerPmrc(c)}
+        onAbrirPosse={(c) => abrirModalPosse(c)}
       />
     </div>
   );

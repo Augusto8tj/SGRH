@@ -237,6 +237,56 @@ function getStr(
   return '';
 }
 
+const FLAGS_NAO_FOTO_ACCDB = new Set([
+  'sim',
+  'nao',
+  'não',
+  's',
+  'n',
+  '0',
+  '1',
+  '-1',
+  'true',
+  'false',
+  'verdadeiro',
+  'falso',
+  'ok',
+  'x',
+  '-',
+  'sem foto',
+]);
+
+function limparCaminhoFotoAccdb(valor: string): string {
+  let s = (valor || '').trim().replace(/^["']|["']$/g, '');
+  if (!s) return '';
+  if (s.includes('#')) {
+    const partes = s
+      .split('#')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const comCaminho = partes.find(
+      (p) => /[\\/]/.test(p) || /\.(png|jpe?g|webp|bmp|gif|jfif)$/i.test(p)
+    );
+    s = comCaminho || partes[partes.length - 1] || '';
+  }
+  s = s.trim().replace(/^["']|["']$/g, '');
+  if (!s || FLAGS_NAO_FOTO_ACCDB.has(s.toLowerCase())) return '';
+  return s.slice(0, 260);
+}
+
+function getFotoPathExato(
+  rowNorm: Record<string, string | number | boolean | null>,
+  aliases: string[]
+): string {
+  for (const a of aliases) {
+    const val = rowNorm[a];
+    if (val === undefined || val === null) continue;
+    const limpo = limparCaminhoFotoAccdb(String(val));
+    if (limpo) return limpo;
+  }
+  return '';
+}
+
 function getNum(
   rowNorm: Record<string, string | number | boolean | null>,
   aliases: string[],
@@ -579,14 +629,35 @@ export function enriquecerTabelasAccessRelacional(tables: AccdbRawTable[]): Accd
     }
   }
 
+  // Indexa CaminhoFotos por Código (quando disponível no .accdb)
+  const caminhoFotosTable = tables.find((t) => norm(t.name) === 'caminhofotos');
+  const fotosPorCodigo = new Map<string, { cli_ima: string; docF: string; docV: string }>();
+  if (caminhoFotosTable) {
+    for (const row of caminhoFotosTable.rows) {
+      const r = normalizarRow(row);
+      const cod = getStr(r, ['codigo', 'cod', 'id']);
+      if (!cod) continue;
+      const cliIma = getFotoPathExato(r, ['cli_ima', 'cliima', 'foto']);
+      const docF = getFotoPathExato(r, ['foto_doc_f', 'fotodocf', 'foto_doc_frente']);
+      const docV = getFotoPathExato(r, ['foto_doc_v', 'fotodocv', 'foto_doc_verso']);
+      if (cliIma || docF || docV) {
+        fotosPorCodigo.set(cod, { cli_ima: cliIma, docF, docV });
+      }
+    }
+  }
+
   return tables.map((tbl) => {
     const n = norm(tbl.name);
 
-    // 1. Enriquece BaseConcurso com Documentos + TextoDocAdmissao
-    if (n === 'baseconcurso' && (docsPorInsc.size > 0 || admPorCod.size > 0)) {
+    // 1. Enriquece BaseConcurso com Documentos + TextoDocAdmissao + CaminhoFotos
+    if (
+      n === 'baseconcurso' &&
+      (docsPorInsc.size > 0 || admPorCod.size > 0 || fotosPorCodigo.size > 0)
+    ) {
       const rows = tbl.rows.map((raw) => {
         const r = normalizarRow(raw);
         const idCod = getStr(r, ['identificacao']);
+        const legacyCod = getStr(r, ['codigo', 'cod', 'id']);
         const chaves = [
           getStr(r, ['inscricao']),
           getStr(r, ['inscricao_completa']),
@@ -607,21 +678,35 @@ export function enriquecerTabelasAccessRelacional(tables: AccdbRawTable[]): Accd
           }
         }
         const admMatch = idCod ? admPorCod.get(idCod) : undefined;
-        if (!docMatch && !admMatch) return raw;
+        const fotoMatch = legacyCod ? fotosPorCodigo.get(legacyCod) : undefined;
+        if (!docMatch && !admMatch && !fotoMatch) return raw;
 
-        return {
-          ...raw,
-          Convocado: true,
-          Secretaria: getStr(r, ['secretaria']) || docMatch?.secretaria || '',
-          ProcessoSolicitação: getStr(r, ['processosolicitacao', 'processo_solicitacao']) || docMatch?.processo || '',
-          NumeracaoConvocacao: docMatch?.numeracao || '',
-          DataUltimaConvocacao: docMatch?.data || admMatch?.data || '',
-          EventoComparecimento: admMatch?.data
+        const baseAtualizado: Record<string, string | number | boolean | null> = { ...raw };
+        if (fotoMatch) {
+          if (!getFotoPathExato(r, ['cli_ima', 'cliima']) && fotoMatch.cli_ima) {
+            baseAtualizado.cli_ima = fotoMatch.cli_ima;
+          }
+          if (!getFotoPathExato(r, ['foto_doc_f', 'fotodocf']) && fotoMatch.docF) {
+            baseAtualizado['Foto Doc F'] = fotoMatch.docF;
+          }
+          if (!getFotoPathExato(r, ['foto_doc_v', 'fotodocv']) && fotoMatch.docV) {
+            baseAtualizado['Foto Doc V'] = fotoMatch.docV;
+          }
+        }
+        if (docMatch || admMatch) {
+          baseAtualizado.Convocado = true;
+          baseAtualizado.Secretaria = getStr(r, ['secretaria']) || docMatch?.secretaria || '';
+          baseAtualizado['ProcessoSolicitação'] =
+            getStr(r, ['processosolicitacao', 'processo_solicitacao']) || docMatch?.processo || '';
+          baseAtualizado.NumeracaoConvocacao = docMatch?.numeracao || '';
+          baseAtualizado.DataUltimaConvocacao = docMatch?.data || admMatch?.data || '';
+          baseAtualizado.EventoComparecimento = admMatch?.data
             ? `Comparecimento em ${admMatch.data.split('-').reverse().join('/')}`
             : docMatch?.data
               ? `Convocado em ${docMatch.data.split('-').reverse().join('/')}`
-              : '',
-        };
+              : '';
+        }
+        return baseAtualizado;
       });
       return {
         ...tbl,
@@ -632,6 +717,9 @@ export function enriquecerTabelasAccessRelacional(tables: AccdbRawTable[]): Accd
             'NumeracaoConvocacao',
             'DataUltimaConvocacao',
             'EventoComparecimento',
+            'cli_ima',
+            'Foto Doc F',
+            'Foto Doc V',
           ])
         ),
         rows,
@@ -919,6 +1007,38 @@ export function mapearTabelaAccdb(
           numeracaoConvocacao: numConv.slice(0, 60) || undefined,
           eventoComparecimento: eventoComp.slice(0, 120) || undefined,
           observacoes: obsParts.join(' | ').slice(0, 2000) || undefined,
+          fotoArquivo:
+            getFotoPathExato(r, [
+              'cli_ima',
+              'cliima',
+              'fotoarquivo',
+              'foto_arquivo',
+              'caminho_foto',
+              'link_foto',
+              'foto_3x4',
+              'imagem',
+              'foto',
+            ]) || undefined,
+          fotoDocFrente:
+            getFotoPathExato(r, [
+              'foto_doc_f',
+              'fotodocf',
+              'fotodocfrente',
+              'foto_doc_frente',
+              'doc_frente',
+              'docfrente',
+              'rg_frente',
+            ]) || undefined,
+          fotoDocVerso:
+            getFotoPathExato(r, [
+              'foto_doc_v',
+              'fotodocv',
+              'fotodocverso',
+              'foto_doc_verso',
+              'doc_verso',
+              'docverso',
+              'rg_verso',
+            ]) || undefined,
         }),
       });
       return;

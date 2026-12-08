@@ -184,7 +184,9 @@ service cloud.firestore {
           'email', 'telefone', 'endereco', 'cargoId', 'cargoNome', 'posicaoAmpla', 'posicaoCotaRacial',
           'posicaoPcd', 'notaFinal', 'status', 'convocado', 'compareceu', 'naoCompareceu', 'documentacaoOk',
           'exameMedicoOk', 'tipoConvocacao', 'processoSolicitacao', 'seiNup', 'secretariaDestino',
-          'numeracaoConvocacao', 'eventoComparecimento', 'observacoes', 'createdBy', 'createdAt', 'updatedAt'
+          'numeracaoConvocacao', 'eventoComparecimento', 'observacoes',
+          'fotoArquivo', 'fotoDocFrente', 'fotoDocVerso',
+          'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         isNonEmptyString(data.editalCodigo, 160) &&
         isOptionalString(data, 'inscricao', 40) &&
@@ -218,6 +220,9 @@ service cloud.firestore {
         isOptionalString(data, 'numeracaoConvocacao', 60) &&
         isOptionalString(data, 'eventoComparecimento', 120) &&
         isOptionalString(data, 'observacoes', 2000) &&
+        isOptionalString(data, 'fotoArquivo', 260) &&
+        isOptionalString(data, 'fotoDocFrente', 260) &&
+        isOptionalString(data, 'fotoDocVerso', 260) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -693,7 +698,8 @@ service cloud.firestore {
             'email', 'telefone', 'endereco', 'cargoId', 'cargoNome', 'posicaoAmpla', 'posicaoCotaRacial',
             'posicaoPcd', 'notaFinal', 'status', 'convocado', 'compareceu', 'naoCompareceu', 'documentacaoOk',
             'exameMedicoOk', 'tipoConvocacao', 'processoSolicitacao', 'seiNup', 'secretariaDestino',
-            'numeracaoConvocacao', 'eventoComparecimento', 'observacoes', 'updatedAt'
+            'numeracaoConvocacao', 'eventoComparecimento', 'observacoes',
+            'fotoArquivo', 'fotoDocFrente', 'fotoDocVerso', 'updatedAt'
           ])
         );
       allow delete: if isValidId(candidatoId) && isAdmin();
