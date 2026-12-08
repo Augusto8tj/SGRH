@@ -1,11 +1,20 @@
 import {
   collection,
   doc,
+  documentId,
+  getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   serverTimestamp,
+  setDoc,
+  startAfter,
+  updateDoc,
   writeBatch,
+  type DocumentData,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import type { PerfilUsuario } from '../types/database.ts';
@@ -417,12 +426,15 @@ export function detectarDestinoTabelaAccess(
   const n = norm(table.name);
   const cols = table.columns.map(norm);
 
-  // Ignora tabelas legadas de sistema, senha, textos fixos, backups e tabelas temporárias de cálculo
+  // Ignora tabelas legadas de sistema, cópias de backup (*2, *3), tabelas de fotos e base total de 35k inscritos
   if (
     n.includes('senha') ||
     n.includes('backup') ||
     n.includes('temp') ||
-    n.includes('texto') ||
+    n.includes('caminhofoto') ||
+    n.includes('switchboard') ||
+    n.includes('baseconcursototal') ||
+    n.includes('detalhessolicitac') ||
     n.includes('tipodoc') ||
     n.includes('tipo_doc') ||
     n.includes('fopag') ||
@@ -430,15 +442,28 @@ export function detectarDestinoTabelaAccess(
     n.includes('folha_pag') ||
     n === 'banco' ||
     n === 'banco1' ||
+    n === 'banco2' ||
+    n === 'status' ||
+    n === 'status2' ||
+    n === 'edital' ||
+    n === 'edital2' ||
     n.includes('feriado') ||
-    n.includes('lembrete')
+    n.includes('lembrete') ||
+    n.includes('textodoc') ||
+    /[23]$/.test(n)
   ) {
     return 'ignorar';
   }
 
   let candidatoDestino: DestinoAccdb = 'ignorar';
 
-  if (n.includes('cargo') && (n.includes('vaga') || cols.some((c) => c.includes('vaga') || c.includes('ocupad')))) {
+  if (n.includes('exp_sgrh_candidat')) {
+    candidatoDestino = 'candidatos';
+  } else if (n.includes('exp_sgrh_processo')) {
+    candidatoDestino = 'solicitacoes';
+  } else if (n.includes('exp_sgrh_cargo')) {
+    candidatoDestino = 'cargos_vagas';
+  } else if (n.includes('cargo') && (n.includes('vaga') || cols.some((c) => c.includes('vaga') || c.includes('ocupad')))) {
     candidatoDestino = 'cargos_vagas';
   } else if (n.includes('tutor')) {
     candidatoDestino = 'tutores';
@@ -472,6 +497,177 @@ export function detectarDestinoTabelaAccess(
     return 'ignorar';
   }
   return candidatoDestino;
+}
+
+/**
+ * Faz o cruzamento relacional automático em memória quando o usuário sobe o .accdb completo:
+ * - Enriquece BaseConcurso com Documentos (por Inscrição) e TextoDocAdmissao (por Identificação)
+ * - Enriquece Solicitacoes com DetalhesSolicitacao (por CodigoSolicitacao)
+ */
+export function enriquecerTabelasAccessRelacional(tables: AccdbRawTable[]): AccdbRawTable[] {
+  const byNorm = new Map<string, AccdbRawTable>();
+  for (const t of tables) byNorm.set(norm(t.name), t);
+
+  const docsTable = byNorm.get('documentos');
+  const textoAdmTable = byNorm.get('textodocadmissao');
+  const detalhesSolTable = byNorm.get('detalhessolicitacao');
+
+  // Indexa Documentos por Inscrição normalizada
+  const docsPorInsc = new Map<
+    string,
+    { data: string; numeracao: string; secretaria: string; processo: string; tipoDoc: string }
+  >();
+  if (docsTable) {
+    for (const row of docsTable.rows) {
+      const r = normalizarRow(row);
+      const insc = norm(getStr(r, ['inscricao'])).replace(/_/g, '');
+      if (!insc) continue;
+      const prev = docsPorInsc.get(insc) ?? {
+        data: '',
+        numeracao: '',
+        secretaria: '',
+        processo: '',
+        tipoDoc: '',
+      };
+      const dt = getIsoDate(r, ['data']);
+      const num = getStr(r, ['numeracao', 'numero']);
+      const sec = getStr(r, ['secretaria']);
+      const proc = getStr(r, ['processosolicitacao', 'processo_solicitacao']);
+      const tipo = getStr(r, ['documento']);
+      docsPorInsc.set(insc, {
+        data: dt || prev.data,
+        numeracao: num || prev.numeracao,
+        secretaria: sec || prev.secretaria,
+        processo: proc || prev.processo,
+        tipoDoc: tipo || prev.tipoDoc,
+      });
+    }
+  }
+
+  // Indexa TextoDocAdmissao por CodIdentificacao
+  const admPorCod = new Map<string, { data: string; textoWhatsapp: string }>();
+  if (textoAdmTable) {
+    for (const row of textoAdmTable.rows) {
+      const r = normalizarRow(row);
+      const cod = getStr(r, ['codidentificacao', 'cod_identificacao']);
+      if (!cod) continue;
+      admPorCod.set(cod, {
+        data: getIsoDate(r, ['data']),
+        textoWhatsapp: getStr(r, ['textowhatsapp', 'texto_whatsapp']).slice(0, 220),
+      });
+    }
+  }
+
+  // Indexa DetalhesSolicitacao por CodigoSolicitacao
+  const detalhesPorCod = new Map<
+    string,
+    Array<{ cargo: string; qtd: number; processo: string }>
+  >();
+  if (detalhesSolTable) {
+    for (const row of detalhesSolTable.rows) {
+      const r = normalizarRow(row);
+      const cod = getStr(r, ['codigosolicitacao', 'codigo_solicitacao']);
+      const cargo = getStr(r, ['cargosolicitado', 'cargo_solicitado']);
+      if (!cod || !cargo) continue;
+      const arr = detalhesPorCod.get(cod) ?? [];
+      arr.push({
+        cargo,
+        qtd: Math.max(1, Math.round(getNum(r, ['quantidadesolicitada', 'quantidade_solicitada'], 1))),
+        processo: getStr(r, ['processo']),
+      });
+      detalhesPorCod.set(cod, arr);
+    }
+  }
+
+  return tables.map((tbl) => {
+    const n = norm(tbl.name);
+
+    // 1. Enriquece BaseConcurso com Documentos + TextoDocAdmissao
+    if (n === 'baseconcurso' && (docsPorInsc.size > 0 || admPorCod.size > 0)) {
+      const rows = tbl.rows.map((raw) => {
+        const r = normalizarRow(raw);
+        const idCod = getStr(r, ['identificacao']);
+        const chaves = [
+          getStr(r, ['inscricao']),
+          getStr(r, ['inscricao_completa']),
+          getStr(r, ['id_inscricao']),
+          getStr(r, ['insc']),
+          idCod,
+        ]
+          .map((c) => norm(c).replace(/_/g, ''))
+          .filter(Boolean);
+
+        let docMatch:
+          | { data: string; numeracao: string; secretaria: string; processo: string; tipoDoc: string }
+          | undefined;
+        for (const k of chaves) {
+          if (docsPorInsc.has(k)) {
+            docMatch = docsPorInsc.get(k);
+            break;
+          }
+        }
+        const admMatch = idCod ? admPorCod.get(idCod) : undefined;
+        if (!docMatch && !admMatch) return raw;
+
+        return {
+          ...raw,
+          Convocado: true,
+          Secretaria: getStr(r, ['secretaria']) || docMatch?.secretaria || '',
+          ProcessoSolicitação: getStr(r, ['processosolicitacao', 'processo_solicitacao']) || docMatch?.processo || '',
+          NumeracaoConvocacao: docMatch?.numeracao || '',
+          DataUltimaConvocacao: docMatch?.data || admMatch?.data || '',
+          EventoComparecimento: admMatch?.data
+            ? `Comparecimento em ${admMatch.data.split('-').reverse().join('/')}`
+            : docMatch?.data
+              ? `Convocado em ${docMatch.data.split('-').reverse().join('/')}`
+              : '',
+        };
+      });
+      return {
+        ...tbl,
+        columns: Array.from(
+          new Set([
+            ...tbl.columns,
+            'Convocado',
+            'NumeracaoConvocacao',
+            'DataUltimaConvocacao',
+            'EventoComparecimento',
+          ])
+        ),
+        rows,
+      };
+    }
+
+    // 2. Expande Solicitacoes com seus itens de DetalhesSolicitacao
+    if (n === 'solicitacoes' && detalhesPorCod.size > 0) {
+      const expanded: Record<string, string | number | boolean | null>[] = [];
+      for (const raw of tbl.rows) {
+        const r = normalizarRow(raw);
+        const cod = getStr(r, ['codigo']);
+        const itens = cod ? detalhesPorCod.get(cod) : undefined;
+        if (!itens || itens.length === 0) {
+          expanded.push(raw);
+        } else {
+          for (const it of itens) {
+            expanded.push({
+              ...raw,
+              Cargo: it.cargo,
+              Quantidade: it.qtd,
+              Processo: getStr(r, ['processo']) || it.processo || '',
+            });
+          }
+        }
+      }
+      return {
+        ...tbl,
+        rowCount: expanded.length,
+        columns: Array.from(new Set([...tbl.columns, 'Cargo', 'Quantidade'])),
+        rows: expanded,
+      };
+    }
+
+    return tbl;
+  });
 }
 
 // =============================================================================
@@ -598,30 +794,65 @@ export function mapearTabelaAccdb(
         return;
       }
 
-      const convocado = getBool(r, ['convocado', 'foi_convocado'], false);
+      const secretariaDestino = getStr(r, ['secretariadestino', 'secretaria_destino', 'secretaria', 'lotacao']);
+      const processoSolicitacao = getStr(r, ['processosolicitacao', 'processo_solicitacao', 'processo', 'protocolo']);
+      const processoAdmissao = getStr(r, ['processoadmissao', 'processo_admissao']);
+      const corresp = getStr(r, ['correspondenciaenviada', 'correspondencia_enviada']);
+      const numConv = getStr(r, ['numeracaoconvocacao', 'numeracao_convocacao', 'numeracao', 'num_convocacao']);
+      const eventoComp = getStr(r, ['eventocomparecimento', 'evento_comparecimento', 'evento', 'data_comparecimento']);
+      const statusLeg = getStr(r, ['statusconsolidado', 'status_consolidado', 'status']).toLowerCase();
+      const desistente = getBool(r, ['desistente'], false) || statusLeg.includes('desist');
+      const reclassStr = getStr(r, ['reclassificado']);
+      const reclassificado =
+        Boolean(reclassStr) && !['nao', 'não', '0', 'false', 'n'].includes(reclassStr.toLowerCase());
+
       let compareceu = getBool(r, ['compareceu', 'selecao109'], false);
       let naoCompareceu = getBool(r, ['nao_compareceu', 'naocompareceu', 'ausente', 'selecao111'], false);
-      let documentacaoOk = getBool(r, ['documentacao', 'documentacao_ok', 'doc_ok'], false);
+      let documentacaoOk = getBool(r, ['documentacaook', 'documentacao_ok', 'documentacao', 'doc_ok'], false);
 
       // Aplica invariante de exclusividade mútua (Seleção111_AfterUpdate)
       if (naoCompareceu && (compareceu || documentacaoOk)) {
         naoCompareceu = false;
       }
 
-      const posAmpla = Math.round(getNum(r, ['posicao', 'classificacao', 'class', 'posicao_ampla', 'ordem'], 0));
-      const posCota = Math.round(getNum(r, ['class_cota_racial', 'cota_racial', 'posicao_cota_racial', 'cota'], 0));
-      const posPcd = Math.round(getNum(r, ['class_pcd', 'pcd', 'posicao_pcd'], 0));
-      const nota = getNum(r, ['nota', 'nota_final', 'pontuacao', 'pontos'], -1);
+      const convocadoExplicito = getBool(r, ['convocado', 'foi_convocado'], false);
+      const temSinalConv =
+        convocadoExplicito ||
+        compareceu ||
+        documentacaoOk ||
+        naoCompareceu ||
+        desistente ||
+        Boolean(secretariaDestino) ||
+        Boolean(processoSolicitacao) ||
+        Boolean(processoAdmissao) ||
+        Boolean(corresp) ||
+        Boolean(numConv) ||
+        Boolean(eventoComp) ||
+        statusLeg.includes('convoc') ||
+        statusLeg.includes('emposs');
 
-      const status = naoCompareceu
-        ? 'nao_compareceu'
-        : documentacaoOk
-          ? 'apto_posse'
-          : compareceu
-            ? 'compareceu'
-            : convocado
-              ? 'convocado'
-              : 'habilitado';
+      const posAmpla = Math.round(getNum(r, ['posicaoampla', 'posicao_ampla', 'posicao', 'classificacao', 'class', 'ordem'], 0));
+      const posCota = Math.round(getNum(r, ['posicaocotaracial', 'posicao_cota_racial', 'class_cota_racial', 'cota_racial', 'cota'], 0));
+      const posPcd = Math.round(getNum(r, ['posicaopcd', 'posicao_pcd', 'class_pcd', 'pcd'], 0));
+      const nota = getNum(r, ['notafinal', 'nota_final', 'nota', 'pontuacao', 'pontos'], -1);
+
+      const status = desistente
+        ? 'desistente'
+        : naoCompareceu
+          ? 'nao_compareceu'
+          : reclassificado
+            ? 'reclassificado'
+            : statusLeg.includes('emposs') || (Boolean(processoAdmissao) && documentacaoOk)
+              ? 'empossado'
+              : documentacaoOk
+                ? 'apto_posse'
+                : compareceu
+                  ? 'compareceu'
+                  : temSinalConv
+                    ? 'convocado'
+                    : 'habilitado';
+
+      const convocado = status === 'habilitado' || status === 'reclassificado' ? false : temSinalConv;
 
       const tipoRaw = getStr(r, ['tipo_convocacao', 'tipo']).toLowerCase();
       const tipoConvocacao = !convocado
@@ -630,22 +861,47 @@ export function mapearTabelaAccdb(
           ? 'temporaria'
           : 'efetiva';
 
+      // Monta endereço completo combinando rua, número, bairro, município, UF e CEP
+      const endFull =
+        getStr(r, ['enderecocompleto', 'endereco_completo']) ||
+        [
+          getStr(r, ['endereco', 'logradouro', 'residencia']),
+          getStr(r, ['num']),
+          getStr(r, ['complemento']),
+          getStr(r, ['bairro']),
+          getStr(r, ['municipio', 'cidade']),
+          getStr(r, ['uf']),
+          getStr(r, ['cep']) ? `CEP: ${getStr(r, ['cep'])}` : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
+
+      const cel = getStr(r, ['cel', 'celular', 'whatsapp']);
+      const tel = getStr(r, ['tel', 'telefone', 'fone']);
+      const telefoneFinal = cel && tel && cel !== tel ? `${cel} / ${tel}` : cel || tel;
+
+      const obsParts = [
+        getStr(r, ['obs', 'observacao', 'observacoes']),
+        processoAdmissao ? `Proc. Admissão: ${processoAdmissao}` : '',
+        corresp ? `Correspondência: ${corresp}` : '',
+      ].filter(Boolean);
+
       const id = idDeterministico('cand', cpf, editalCodigo, cargoNome);
       adicionarUnico({
         id,
         legacyId,
         payload: limparCamposVazios({
           editalCodigo: editalCodigo.slice(0, 160),
-          inscricao: getStr(r, ['inscricao', 'num_inscricao']).slice(0, 40) || undefined,
+          inscricao: getStr(r, ['inscricao', 'inscricao_completa', 'num_inscricao', 'insc']).slice(0, 40) || undefined,
           nome: nome.slice(0, 180),
           cpf,
           cpfMascarado: mascararCPF(cpf),
-          rg: getStr(r, ['rg', 'identidade']).slice(0, 30) || undefined,
-          dataNascimento: getIsoDate(r, ['nascimento', 'data_nascimento', 'dt_nasc']).slice(0, 10) || undefined,
+          rg: getStr(r, ['rg', 'identidade', 'ident']).slice(0, 30) || undefined,
+          dataNascimento: getIsoDate(r, ['datanascimento', 'data_nascimento', 'nascimento', 'nasc', 'dt_nasc']).slice(0, 10) || undefined,
           sexo: getStr(r, ['sexo', 'genero']).slice(0, 20) || undefined,
           email: getStr(r, ['email', 'e_mail']).slice(0, 180) || undefined,
-          telefone: getStr(r, ['telefone', 'celular', 'whatsapp', 'fone']).slice(0, 40) || undefined,
-          endereco: getStr(r, ['endereco', 'logradouro', 'residencia']).slice(0, 300) || undefined,
+          telefone: telefoneFinal.slice(0, 40) || undefined,
+          endereco: endFull.slice(0, 300) || undefined,
           cargoNome: cargoNome.slice(0, 180),
           posicaoAmpla: posAmpla > 0 && posAmpla <= 1000000 ? posAmpla : undefined,
           posicaoCotaRacial: posCota > 0 && posCota <= 1000000 ? posCota : undefined,
@@ -657,12 +913,12 @@ export function mapearTabelaAccdb(
           naoCompareceu,
           documentacaoOk,
           tipoConvocacao,
-          processoSolicitacao: getStr(r, ['processo', 'processo_solicitacao', 'protocolo']).slice(0, 80) || undefined,
-          seiNup: getStr(r, ['sei', 'sei_nup', 'nup']).slice(0, 60) || undefined,
-          secretariaDestino: getStr(r, ['secretaria', 'secretaria_destino', 'lotacao']).slice(0, 160) || undefined,
-          numeracaoConvocacao: getStr(r, ['numeracao', 'numeracao_convocacao', 'num_convocacao']).slice(0, 60) || undefined,
-          eventoComparecimento: getStr(r, ['evento', 'evento_comparecimento', 'data_comparecimento']).slice(0, 120) || undefined,
-          observacoes: getStr(r, ['obs', 'observacao', 'observacoes']).slice(0, 2000) || undefined,
+          processoSolicitacao: processoSolicitacao.slice(0, 80) || undefined,
+          seiNup: (getStr(r, ['sei', 'sei_nup', 'nup']) || processoSolicitacao).slice(0, 60) || undefined,
+          secretariaDestino: secretariaDestino.slice(0, 160) || undefined,
+          numeracaoConvocacao: numConv.slice(0, 60) || undefined,
+          eventoComparecimento: eventoComp.slice(0, 120) || undefined,
+          observacoes: obsParts.join(' | ').slice(0, 2000) || undefined,
         }),
       });
       return;
@@ -1034,9 +1290,31 @@ export function mapearTabelaAccdb(
 // 5. MOTOR DE MIGRAÇÃO EM LOTE COM DEDUPLICAÇÃO REAL (UPSERT SEM DUPLICAR)
 // =============================================================================
 
+async function carregarTodosDocsAccdb(
+  caminhoColecao: string,
+  maxDocs = 25000
+): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
+  const PAGE_SIZE = 2500;
+  const out: Array<{ id: string; data: Record<string, unknown> }> = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  while (out.length < maxDocs) {
+    const colRef = collection(db, caminhoColecao);
+    const snap: QuerySnapshot<DocumentData> = cursor
+      ? await getDocs(query(colRef, orderBy(documentId()), startAfter(cursor), limit(PAGE_SIZE)))
+      : await getDocs(query(colRef, orderBy(documentId()), limit(PAGE_SIZE)));
+    if (snap.empty) break;
+    for (const d of snap.docs) {
+      out.push({ id: d.id, data: d.data() as Record<string, unknown> });
+    }
+    if (snap.docs.length < PAGE_SIZE) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+  return out;
+}
+
 async function buscarIdsExistentesColecao(caminhoColecao: string): Promise<Set<string>> {
-  const snap = await getDocs(query(collection(db, caminhoColecao), limit(5000)));
-  return new Set(snap.docs.map((d) => d.id));
+  const docs = await carregarTodosDocsAccdb(caminhoColecao);
+  return new Set(docs.map((d) => d.id));
 }
 
 async function gravarColecaoComUpsert(params: {
@@ -1045,7 +1323,25 @@ async function gravarColecaoComUpsert(params: {
   modo: ModoDuplicados;
   uid: string;
 }): Promise<{ novos: number; atualizados: number; pulados: number }> {
-  const existentes = await buscarIdsExistentesColecao(params.colecao);
+  const docsExistentes = await carregarTodosDocsAccdb(params.colecao);
+  const existentes = new Set<string>();
+  const candByNatural = new Map<string, string>();
+  const candByFlex = new Map<string, string>();
+
+  docsExistentes.forEach((d) => {
+    existentes.add(d.id);
+    if (params.colecao === 'candidatos') {
+      const data = d.data;
+      const cpf = limparDocumento(String(data.cpf || ''));
+      const ed = norm(String(data.editalCodigo || ''));
+      const cg = norm(String(data.cargoNome || ''));
+      if (cpf && cg) {
+        if (!candByNatural.has(`${cpf}|${ed}|${cg}`)) candByNatural.set(`${cpf}|${ed}|${cg}`, d.id);
+        if (!candByFlex.has(`${cpf}|${cg}`)) candByFlex.set(`${cpf}|${cg}`, d.id);
+      }
+    }
+  });
+
   let novos = 0;
   let atualizados = 0;
   let pulados = 0;
@@ -1055,19 +1351,41 @@ async function gravarColecaoComUpsert(params: {
     const slice = params.registros.slice(i, i + CHUNK);
     const batch = writeBatch(db);
     let ops = 0;
+    let novosChunk = 0;
+    let atualizadosChunk = 0;
+    let puladosChunk = 0;
+
+    const plano: Array<{ reg: RegistroMapeadoAccdb; targetId: string; acao: 'set' | 'update' | 'pular' }> = [];
 
     for (const reg of slice) {
-      const ref = doc(db, params.colecao, reg.id);
-      if (existentes.has(reg.id)) {
+      let targetId = reg.id;
+      let jaExiste = existentes.has(reg.id);
+
+      // Reconcilia candidatos importados anteriormente com IDs aleatórios pela chave natural CPF+Edital+Cargo (ou CPF+Cargo)
+      if (!jaExiste && params.colecao === 'candidatos') {
+        const cpf = limparDocumento(String(reg.payload.cpf || ''));
+        const ed = norm(String(reg.payload.editalCodigo || ''));
+        const cg = norm(String(reg.payload.cargoNome || ''));
+        const matchId = candByNatural.get(`${cpf}|${ed}|${cg}`) ?? candByFlex.get(`${cpf}|${cg}`);
+        if (matchId) {
+          targetId = matchId;
+          jaExiste = true;
+        }
+      }
+
+      const ref = doc(db, params.colecao, targetId);
+      if (jaExiste) {
         if (params.modo === 'atualizar') {
           batch.update(ref, {
             ...reg.payload,
             updatedAt: serverTimestamp(),
           });
-          atualizados++;
+          plano.push({ reg, targetId, acao: 'update' });
+          atualizadosChunk++;
           ops++;
         } else {
-          pulados++;
+          plano.push({ reg, targetId, acao: 'pular' });
+          puladosChunk++;
         }
       } else {
         batch.set(ref, {
@@ -1076,14 +1394,55 @@ async function gravarColecaoComUpsert(params: {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        existentes.add(reg.id);
-        novos++;
+        existentes.add(targetId);
+        plano.push({ reg, targetId, acao: 'set' });
+        novosChunk++;
         ops++;
       }
     }
 
     if (ops > 0) {
-      await batch.commit();
+      try {
+        await batch.commit();
+        novos += novosChunk;
+        atualizados += atualizadosChunk;
+        pulados += puladosChunk;
+      } catch (batchErr) {
+        console.warn(
+          `[Migrador Access] Lote ${i + 1}-${i + slice.length} em ${params.colecao} falhou em bloco; reconciliando individualmente...`,
+          batchErr
+        );
+        for (const item of plano) {
+          if (item.acao === 'pular') {
+            pulados++;
+            continue;
+          }
+          const ref = doc(db, params.colecao, item.targetId);
+          const snap = await getDoc(ref);
+          if (snap.exists()) {
+            if (params.modo === 'atualizar' || item.acao === 'set') {
+              await updateDoc(ref, {
+                ...item.reg.payload,
+                updatedAt: serverTimestamp(),
+              });
+              atualizados++;
+            } else {
+              pulados++;
+            }
+          } else {
+            await setDoc(ref, {
+              ...item.reg.payload,
+              createdBy: params.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            existentes.add(item.targetId);
+            novos++;
+          }
+        }
+      }
+    } else {
+      pulados += puladosChunk;
     }
   }
 

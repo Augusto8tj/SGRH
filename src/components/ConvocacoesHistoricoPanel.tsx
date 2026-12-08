@@ -7,6 +7,8 @@ import {
   ClipboardCheck,
   History,
   Loader2,
+  MailCheck,
+  PackageCheck,
   Plus,
   Search,
   UserCheck,
@@ -23,10 +25,20 @@ import type {
 import { formatarDataBR, hojeISO } from '../services/domainRules.ts';
 import { salvarSolicitacaoComItens } from '../services/rhRepository.ts';
 import {
+  calcularPrazo10DiasCandidato,
+  extrairDadosAR,
+  extrairProvasNotificacao,
   inferirListaOrigemCandidato,
+  LABEL_CANAL_PROVA,
+  LABEL_STATUS_AR,
+  registrarProvaNotificacaoCandidato,
   registrarRetornoConvocacao,
+  salvarControleARCandidato,
   SIGLA_LISTA_CONVOCACAO,
+  type CanalNotificacaoProva,
+  type RegistroARCorreios,
   type SolicitacaoComItens,
+  type StatusARCorreios,
 } from '../services/convocacaoEngine.ts';
 
 const STATUS_CAND_LABELS: Record<StatusCandidato, string> = {
@@ -78,8 +90,21 @@ export function HistoricoRetornoPanel({
   const [busca, setBusca] = useState('');
   const [filtroStatus, setFiltroStatus] = useState<'todos' | 'pendentes' | 'ausentes_desistentes' | 'em_posse'>('todos');
   const [filtroSecretaria, setFiltroSecretaria] = useState('');
+  const [filtroAR, setFiltroAR] = useState<'todos' | StatusARCorreios>('todos');
   const [salvandoId, setSalvandoId] = useState<string | null>(null);
   const [obsNota, setObsNota] = useState<Record<string, string>>({});
+
+  // Controle inline de AR dos Correios & Trilha Probatória de Notificação
+  const [arAbertoId, setArAbertoId] = useState<string | null>(null);
+  const [arForm, setArForm] = useState<RegistroARCorreios>({
+    codigoObjeto: '',
+    status: 'postado',
+    dataPostagemIso: hojeISO(),
+    dataEventoIso: '',
+    observacao: '',
+  });
+  const [salvandoAR, setSalvandoAR] = useState(false);
+  const [provaDetalhe, setProvaDetalhe] = useState('');
 
   const convocadosHistorico = useMemo(() => {
     return candidatos
@@ -124,16 +149,22 @@ export function HistoricoRetornoPanel({
       ) {
         return false;
       }
+      if (filtroAR !== 'todos') {
+        const ar = extrairDadosAR(c.observacoes);
+        const stAr: StatusARCorreios = ar?.status ?? 'pendente';
+        if (stAr !== filtroAR) return false;
+      }
       if (!termo) return true;
       return (
         c.nome.toLowerCase().includes(termo) ||
         c.cargoNome.toLowerCase().includes(termo) ||
         (c.seiNup || '').toLowerCase().includes(termo) ||
         (c.processoSolicitacao || '').toLowerCase().includes(termo) ||
-        (c.eventoComparecimento || '').toLowerCase().includes(termo)
+        (c.eventoComparecimento || '').toLowerCase().includes(termo) ||
+        (c.observacoes || '').toLowerCase().includes(termo)
       );
     });
-  }, [convocadosHistorico, busca, filtroStatus, filtroSecretaria]);
+  }, [convocadosHistorico, busca, filtroStatus, filtroSecretaria, filtroAR]);
 
   const contadores = useMemo(() => {
     let aguardandoRetorno = 0;
@@ -222,6 +253,61 @@ export function HistoricoRetornoPanel({
     }
   }
 
+  function handleAbrirEditorAR(cand: Candidato) {
+    if (!cand.id) return;
+    if (arAbertoId === cand.id) {
+      setArAbertoId(null);
+      return;
+    }
+    const existente = extrairDadosAR(cand.observacoes);
+    setArForm(
+      existente ?? {
+        codigoObjeto: '',
+        status: 'postado',
+        dataPostagemIso: hojeISO(),
+        dataEventoIso: '',
+        observacao: '',
+      }
+    );
+    setProvaDetalhe('');
+    setArAbertoId(cand.id);
+  }
+
+  async function handleSalvarAR(cand: Candidato) {
+    if (!cand.id) return;
+    setSalvandoAR(true);
+    try {
+      await salvarControleARCandidato(cand, arForm);
+      onNotify(
+        'sucesso',
+        `Controle de AR salvo para ${cand.nome}: ${LABEL_STATUS_AR[arForm.status]}${
+          arForm.codigoObjeto ? ` (${arForm.codigoObjeto})` : ''
+        }.`
+      );
+      setArAbertoId(null);
+      await onReload();
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao salvar controle de AR.');
+    } finally {
+      setSalvandoAR(false);
+    }
+  }
+
+  async function handleRegistrarProva(cand: Candidato, canal: CanalNotificacaoProva) {
+    if (!cand.id) return;
+    setSalvandoAR(true);
+    try {
+      await registrarProvaNotificacaoCandidato(cand, canal, provaDetalhe);
+      setProvaDetalhe('');
+      onNotify('sucesso', `Prova de notificação via ${LABEL_CANAL_PROVA[canal]} registrada para ${cand.nome}.`);
+      await onReload();
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao registrar trilha de notificação.');
+    } finally {
+      setSalvandoAR(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       {/* Resumo limpo sem pills */}
@@ -272,6 +358,19 @@ export function HistoricoRetornoPanel({
                 </option>
               ))}
             </select>
+
+            <select
+              aria-label="Filtrar por situação do AR Correios"
+              value={filtroAR}
+              onChange={(e) => setFiltroAR(e.target.value as 'todos' | StatusARCorreios)}
+              className="min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+            >
+              <option value="todos">Todos os ARs</option>
+              <option value="pendente">AR Pendente</option>
+              <option value="postado">AR Postado</option>
+              <option value="entregue">AR Entregue</option>
+              <option value="devolvido">AR Devolvido</option>
+            </select>
           </div>
 
           <div className="inline-flex rounded-lg bg-slate-100 p-0.5 self-start lg:self-center">
@@ -304,8 +403,8 @@ export function HistoricoRetornoPanel({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
                 <th className="py-2.5 px-3">Candidato / Cargo</th>
-                <th className="py-2.5 px-3">Evento (Dia e Hora)</th>
-                <th className="py-2.5 px-3">Secretaria / Processo</th>
+                <th className="py-2.5 px-3">Evento &amp; Prazo 10d</th>
+                <th className="py-2.5 px-3">AR Correios &amp; Provas</th>
                 <th className="py-2.5 px-3">Status &amp; Histórico</th>
                 <th className="py-2.5 px-3 text-right">Registrar Retorno / Reposição</th>
               </tr>
@@ -321,150 +420,363 @@ export function HistoricoRetornoPanel({
                 filtrados.slice(0, 100).map((cand) => {
                   const busy = salvandoId === cand.id;
                   const lista = inferirListaOrigemCandidato(cand);
+                  const dadosAR = extrairDadosAR(cand.observacoes);
+                  const provas = extrairProvasNotificacao(cand.observacoes);
+                  const radar =
+                    cand.status === 'convocado' || cand.status === 'documentacao_pendente'
+                      ? calcularPrazo10DiasCandidato(cand, 10)
+                      : null;
                   const ultimaLinhaObs = (cand.observacoes || '')
                     .split('\n')
                     .map((l) => l.trim())
-                    .filter(Boolean)
+                    .filter((l) => Boolean(l) && !l.startsWith('[AR:') && !l.startsWith('[PROVA:'))
                     .slice(-1)[0];
                   const precisaReposicao =
                     cand.status === 'nao_compareceu' || cand.status === 'desistente';
+                  const editorArAberto = Boolean(cand.id && arAbertoId === cand.id);
 
                   return (
-                    <tr key={cand.id || cand.cpf} className="hover:bg-slate-50/70 align-top">
-                      <td className="py-3 px-3">
-                        <p className="font-semibold text-slate-900 text-xs sm:text-sm">
-                          {cand.nome}
-                        </p>
-                        <p className="text-xs text-slate-500 tabular-nums">
-                          {cand.cargoNome} · {SIGLA_LISTA_CONVOCACAO[lista]} (
-                          {lista === 'cota_racial'
-                            ? `${cand.posicaoCotaRacial ?? '-'}º`
-                            : lista === 'pcd'
-                              ? `${cand.posicaoPcd ?? '-'}º`
-                              : `${cand.posicaoAmpla ?? '-'}º`}
-                          )
-                        </p>
-                      </td>
-                      <td className="py-3 px-3 text-xs text-slate-700 tabular-nums">
-                        <p className="font-medium text-slate-900">
-                          {cand.eventoComparecimento || 'Sem evento registrado'}
-                        </p>
-                        {cand.numeracaoConvocacao && (
-                          <p className="text-slate-500">Publ. {cand.numeracaoConvocacao}</p>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 text-xs text-slate-700">
-                        <p className="font-medium text-slate-900">
-                          {cand.secretariaDestino || 'Não vinculada'}
-                        </p>
-                        <p className="text-slate-500 font-mono">
-                          {cand.seiNup || cand.processoSolicitacao || '-'}
-                        </p>
-                      </td>
-                      <td className="py-3 px-3 text-xs space-y-1 max-w-xs">
-                        <p
-                          className={`font-semibold ${
-                            cand.status === 'nao_compareceu' || cand.status === 'desistente'
-                              ? 'text-red-700'
-                              : cand.status === 'compareceu' ||
-                                  cand.status === 'apto_posse' ||
-                                  cand.status === 'empossado'
-                                ? 'text-emerald-700'
-                                : 'text-blue-900'
-                          }`}
-                        >
-                          {STATUS_CAND_LABELS[cand.status] || cand.status}
-                        </p>
-                        {ultimaLinhaObs && (
-                          <p className="text-slate-500 text-[11px] leading-snug">
-                            {ultimaLinhaObs}
+                    <React.Fragment key={cand.id || cand.cpf}>
+                      <tr className="hover:bg-slate-50/70 align-top">
+                        <td className="py-3 px-3">
+                          <p className="font-semibold text-slate-900 text-xs sm:text-sm">
+                            {cand.nome}
                           </p>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 text-right space-y-2">
-                        {cand.status === 'empossado' ? (
-                          <span className="text-xs text-emerald-700 font-medium inline-flex items-center gap-1">
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Posse concluída
-                          </span>
-                        ) : (
-                          <div className="space-y-1.5">
-                            <input
-                              type="text"
-                              placeholder="Anotação opcional do retorno..."
-                              value={cand.id ? obsNota[cand.id] || '' : ''}
-                              onChange={(e) =>
-                                cand.id &&
-                                setObsNota((prev) => ({ ...prev, [cand.id!]: e.target.value }))
-                              }
-                              className="w-56 min-h-[30px] px-2 text-xs border border-slate-300 rounded bg-white"
-                            />
-                            <div className="flex flex-wrap justify-end gap-1.5">
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => void handleRegistrarDesfecho(cand, 'compareceu')}
-                                className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded whitespace-nowrap disabled:opacity-50"
-                              >
-                                <UserCheck className="w-3.5 h-3.5" />
-                                Compareceu
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => void handleRegistrarDesfecho(cand, 'apto_posse')}
-                                className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded whitespace-nowrap disabled:opacity-50"
-                              >
-                                <ClipboardCheck className="w-3.5 h-3.5" />
-                                Doc. OK
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() =>
-                                  void handleRegistrarDesfecho(cand, 'nao_compareceu', true)
+                          <p className="text-xs text-slate-500 tabular-nums">
+                            {cand.cargoNome} · {SIGLA_LISTA_CONVOCACAO[lista]} (
+                            {lista === 'cota_racial'
+                              ? `${cand.posicaoCotaRacial ?? '-'}º`
+                              : lista === 'pcd'
+                                ? `${cand.posicaoPcd ?? '-'}º`
+                                : `${cand.posicaoAmpla ?? '-'}º`}
+                            )
+                          </p>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            {cand.secretariaDestino || 'Sem secretaria'}
+                            {cand.seiNup ? ` · ${cand.seiNup}` : ''}
+                          </p>
+                        </td>
+                        <td className="py-3 px-3 text-xs text-slate-700 tabular-nums space-y-0.5">
+                          <p className="font-medium text-slate-900">
+                            {cand.eventoComparecimento || 'Sem evento registrado'}
+                          </p>
+                          {cand.numeracaoConvocacao && (
+                            <p className="text-slate-500">Publ. {cand.numeracaoConvocacao}</p>
+                          )}
+                          {radar && radar.situacao !== 'sem_data' && (
+                            <p
+                              className={`text-[11px] font-semibold ${
+                                radar.situacao === 'vencido'
+                                  ? 'text-red-700'
+                                  : radar.situacao === 'atencao_3d'
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                              }`}
+                            >
+                              {radar.situacao === 'vencido'
+                                ? `Prazo 10d vencido há ${radar.diasVencidos}d`
+                                : radar.diasRestantes === 0
+                                  ? 'Prazo 10d vence hoje'
+                                  : `Prazo 10d: restam ${radar.diasRestantes}d`}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-xs space-y-1">
+                          <p
+                            className={`font-semibold ${
+                              dadosAR?.status === 'entregue'
+                                ? 'text-emerald-700'
+                                : dadosAR?.status === 'devolvido'
+                                  ? 'text-red-700'
+                                  : dadosAR?.status === 'postado'
+                                    ? 'text-blue-900'
+                                    : 'text-slate-500'
+                            }`}
+                          >
+                            {LABEL_STATUS_AR[dadosAR?.status ?? 'pendente']}
+                          </p>
+                          {dadosAR?.codigoObjeto && (
+                            <p className="font-mono text-[11px] text-slate-700">
+                              {dadosAR.codigoObjeto}
+                              {dadosAR.dataEventoIso ? ` · ${formatarDataBR(dadosAR.dataEventoIso)}` : ''}
+                            </p>
+                          )}
+                          {provas.length > 0 && (
+                            <p className="text-[11px] text-slate-500">
+                              Provas:{' '}
+                              {provas
+                                .slice(-3)
+                                .map((p) => LABEL_CANAL_PROVA[p.canal])
+                                .join(' · ')}
+                            </p>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleAbrirEditorAR(cand)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-900 hover:underline mt-0.5"
+                          >
+                            <PackageCheck className="w-3.5 h-3.5" />
+                            <span>{editorArAberto ? 'Fechar AR / Provas' : 'Registrar AR / Provas'}</span>
+                          </button>
+                        </td>
+                        <td className="py-3 px-3 text-xs space-y-1 max-w-xs">
+                          <p
+                            className={`font-semibold ${
+                              cand.status === 'nao_compareceu' || cand.status === 'desistente'
+                                ? 'text-red-700'
+                                : cand.status === 'compareceu' ||
+                                    cand.status === 'apto_posse' ||
+                                    cand.status === 'empossado'
+                                  ? 'text-emerald-700'
+                                  : 'text-blue-900'
+                            }`}
+                          >
+                            {STATUS_CAND_LABELS[cand.status] || cand.status}
+                          </p>
+                          {ultimaLinhaObs && (
+                            <p className="text-slate-500 text-[11px] leading-snug">
+                              {ultimaLinhaObs}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right space-y-2">
+                          {cand.status === 'empossado' ? (
+                            <span className="text-xs text-emerald-700 font-medium inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Posse concluída
+                            </span>
+                          ) : (
+                            <div className="space-y-1.5">
+                              <input
+                                type="text"
+                                placeholder="Anotação opcional do retorno..."
+                                value={cand.id ? obsNota[cand.id] || '' : ''}
+                                onChange={(e) =>
+                                  cand.id &&
+                                  setObsNota((prev) => ({ ...prev, [cand.id!]: e.target.value }))
                                 }
-                                className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-800 bg-red-50 border border-red-200 hover:bg-red-100 rounded whitespace-nowrap disabled:opacity-50"
-                              >
-                                {busy ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <UserX className="w-3.5 h-3.5" />
-                                )}
-                                Ausente + Repor
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() =>
-                                  void handleRegistrarDesfecho(cand, 'desistente', true)
-                                }
-                                className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded whitespace-nowrap disabled:opacity-50"
-                              >
-                                Desistiu + Repor
-                              </button>
-                              {precisaReposicao && (
+                                className="w-56 min-h-[30px] px-2 text-xs border border-slate-300 rounded bg-white"
+                              />
+                              <div className="flex flex-wrap justify-end gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    const vinc = localizarProcessoVinculado(cand);
-                                    onConvocarSubstituto({
-                                      editalCodigo: cand.editalCodigo,
-                                      cargoNome: cand.cargoNome,
-                                      solicitacaoId: vinc?.solicitacao.id,
-                                      itemSolicitacaoId: vinc?.item.id,
-                                    });
-                                  }}
-                                  className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded whitespace-nowrap"
+                                  disabled={busy}
+                                  onClick={() => void handleRegistrarDesfecho(cand, 'compareceu')}
+                                  className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded whitespace-nowrap disabled:opacity-50"
                                 >
-                                  <span>Chamar substituto</span>
-                                  <ArrowRight className="w-3 h-3" />
+                                  <UserCheck className="w-3.5 h-3.5" />
+                                  Compareceu
                                 </button>
-                              )}
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleRegistrarDesfecho(cand, 'apto_posse')}
+                                  className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-900 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded whitespace-nowrap disabled:opacity-50"
+                                >
+                                  <ClipboardCheck className="w-3.5 h-3.5" />
+                                  Doc. OK
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleRegistrarDesfecho(cand, 'nao_compareceu', true)
+                                  }
+                                  className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-800 bg-red-50 border border-red-200 hover:bg-red-100 rounded whitespace-nowrap disabled:opacity-50"
+                                >
+                                  {busy ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <UserX className="w-3.5 h-3.5" />
+                                  )}
+                                  Ausente + Repor
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleRegistrarDesfecho(cand, 'desistente', true)
+                                  }
+                                  className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded whitespace-nowrap disabled:opacity-50"
+                                >
+                                  Desistiu + Repor
+                                </button>
+                                {precisaReposicao && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const vinc = localizarProcessoVinculado(cand);
+                                      onConvocarSubstituto({
+                                        editalCodigo: cand.editalCodigo,
+                                        cargoNome: cand.cargoNome,
+                                        solicitacaoId: vinc?.solicitacao.id,
+                                        itemSolicitacaoId: vinc?.item.id,
+                                      });
+                                    }}
+                                    className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded whitespace-nowrap"
+                                  >
+                                    <span>Chamar substituto</span>
+                                    <ArrowRight className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
+                          )}
+                        </td>
+                      </tr>
+
+                      {/* Linha Expansível: Controle de AR dos Correios & Trilha Probatória */}
+                      {editorArAberto && (
+                        <tr className="bg-slate-50/90">
+                          <td colSpan={5} className="p-4 border-t border-slate-200">
+                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                              {/* Esquerda: Rastreio AR Correios */}
+                              <div className="lg:col-span-7 space-y-3">
+                                <p className="text-xs font-bold text-slate-800 inline-flex items-center gap-1.5">
+                                  <PackageCheck className="w-4 h-4 text-blue-900" />
+                                  Controle de AR dos Correios — {cand.nome}
+                                </p>
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                                  <div>
+                                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                      Código AR / Objeto
+                                    </label>
+                                    <input
+                                      type="text"
+                                      placeholder="Ex: BR123456789BR"
+                                      value={arForm.codigoObjeto}
+                                      onChange={(e) =>
+                                        setArForm((prev) => ({
+                                          ...prev,
+                                          codigoObjeto: e.target.value.toUpperCase(),
+                                        }))
+                                      }
+                                      className="w-full min-h-[34px] px-2.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                      Situação do AR
+                                    </label>
+                                    <select
+                                      value={arForm.status}
+                                      onChange={(e) =>
+                                        setArForm((prev) => ({
+                                          ...prev,
+                                          status: e.target.value as StatusARCorreios,
+                                        }))
+                                      }
+                                      className="w-full min-h-[34px] px-2 text-xs border border-slate-300 rounded-md bg-white"
+                                    >
+                                      <option value="pendente">Pendente</option>
+                                      <option value="postado">Postado</option>
+                                      <option value="entregue">Entregue / Recebido</option>
+                                      <option value="devolvido">Devolvido / Mudou-se</option>
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                      Data Postagem
+                                    </label>
+                                    <input
+                                      type="date"
+                                      value={arForm.dataPostagemIso || ''}
+                                      onChange={(e) =>
+                                        setArForm((prev) => ({
+                                          ...prev,
+                                          dataPostagemIso: e.target.value,
+                                        }))
+                                      }
+                                      className="w-full min-h-[34px] px-2 text-xs border border-slate-300 rounded-md bg-white tabular-nums"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                      Entrega / Devolução
+                                    </label>
+                                    <input
+                                      type="date"
+                                      value={arForm.dataEventoIso || ''}
+                                      onChange={(e) =>
+                                        setArForm((prev) => ({
+                                          ...prev,
+                                          dataEventoIso: e.target.value,
+                                        }))
+                                      }
+                                      className="w-full min-h-[34px] px-2 text-xs border border-slate-300 rounded-md bg-white tabular-nums"
+                                    />
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <input
+                                    type="text"
+                                    placeholder="Observação do AR (ex: Recebido por familiar, endereço insuficiente...)"
+                                    value={arForm.observacao || ''}
+                                    onChange={(e) =>
+                                      setArForm((prev) => ({ ...prev, observacao: e.target.value }))
+                                    }
+                                    className="flex-1 min-w-[200px] min-h-[34px] px-2.5 text-xs border border-slate-300 rounded-md bg-white"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={salvandoAR}
+                                    onClick={() => void handleSalvarAR(cand)}
+                                    className="min-h-[34px] inline-flex items-center gap-1.5 px-3.5 py-1 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-md disabled:opacity-50 whitespace-nowrap"
+                                  >
+                                    {salvandoAR && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                    Salvar AR
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* Direita: Trilha Probatória de Notificação */}
+                              <div className="lg:col-span-5 lg:border-l lg:border-slate-200 lg:pl-5 space-y-2.5">
+                                <p className="text-xs font-bold text-slate-800 inline-flex items-center gap-1.5">
+                                  <MailCheck className="w-4 h-4 text-emerald-700" />
+                                  Trilha Probatória de Notificações
+                                </p>
+                                <input
+                                  type="text"
+                                  placeholder="Detalhe opcional (ex: Edição DOM nº 412, lido no WhatsApp...)"
+                                  value={provaDetalhe}
+                                  onChange={(e) => setProvaDetalhe(e.target.value)}
+                                  className="w-full min-h-[34px] px-2.5 text-xs border border-slate-300 rounded-md bg-white"
+                                />
+                                <div className="flex flex-wrap gap-1.5">
+                                  {(
+                                    [
+                                      { id: 'whatsapp', label: '+ WhatsApp' },
+                                      { id: 'email', label: '+ E-mail' },
+                                      { id: 'telegrama', label: '+ Telegrama' },
+                                      { id: 'diario_oficial', label: '+ Diário Oficial' },
+                                    ] as const
+                                  ).map((btn) => (
+                                    <button
+                                      key={btn.id}
+                                      type="button"
+                                      disabled={salvandoAR}
+                                      onClick={() => void handleRegistrarProva(cand, btn.id)}
+                                      className="min-h-[30px] px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded whitespace-nowrap disabled:opacity-50"
+                                    >
+                                      {btn.label}
+                                    </button>
+                                  ))}
+                                </div>
+                                {provas.length > 0 && (
+                                  <ul className="space-y-1 text-[11px] text-slate-600 pt-1 tabular-nums">
+                                    {provas.map((p, idx) => (
+                                      <li key={`${p.canal}-${p.dataIso}-${idx}`}>
+                                        <strong>{LABEL_CANAL_PROVA[p.canal]}</strong> · {p.dataIso}
+                                        {p.detalhe ? ` — ${p.detalhe}` : ''}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })
               )}

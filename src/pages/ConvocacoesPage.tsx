@@ -4,6 +4,7 @@ import {
   BookmarkPlus,
   Bot,
   Building2,
+  CalendarCheck2,
   CalendarClock,
   Check,
   CheckCircle2,
@@ -15,6 +16,8 @@ import {
   FileJson,
   FileText,
   History,
+  Hourglass,
+  ListPlus,
   Loader2,
   Mail,
   MessageSquare,
@@ -36,11 +39,14 @@ import { formatarDataBR, hojeISO, limparDocumento } from '../services/domainRule
 import { baixarBlob, copiarTextoPlano } from '../services/documentEngine.ts';
 import {
   analisarProximaConvocacaoCargo,
+  calcularPrazo10DiasCandidato,
   calcularProximoHorarioLivre,
+  calcularValidadeEdital,
   carregarAgendasSalvas,
   carregarParametrosEdital,
   consultarParecerIAConvocacao,
   efetivarLoteConvocacaoNoSgrh,
+  extrairDataHoraDeEventoTexto,
   formatarSituacaoComparecimento,
   gerarEmailConvocacao,
   gerarLinkWhatsapp,
@@ -49,6 +55,7 @@ import {
   LABEL_LISTA_CONVOCACAO,
   listarSolicitacoesComItens,
   mapearHorariosOcupadosPorData,
+  montarLoteAutomaticoCargo,
   REGRA_ALTERNANCIA_PADRAO,
   removerAgendaEvento,
   salvarAgendaEvento,
@@ -70,6 +77,10 @@ import {
   HistoricoRetornoPanel,
   ProcessosSecretariaPanel,
 } from '../components/ConvocacoesHistoricoPanel.tsx';
+import {
+  PautaDoDiaPanel,
+  RadarPrazosValidadePanel,
+} from '../components/ConvocacoesOperacionalPanels.tsx';
 import { DocsPmrcBridgeModal } from '../components/DocsPmrcBridgeModal.tsx';
 import {
   exportarPacoteOfflinePmrcJson,
@@ -82,7 +93,7 @@ interface ConvocacoesPageProps {
   onContextSummary: (summary: string) => void;
 }
 
-type AbaPrincipalConvocacoes = 'nova' | 'historico' | 'processos';
+type AbaPrincipalConvocacoes = 'nova' | 'pauta' | 'radar' | 'historico' | 'processos';
 type FiltroSituacaoLista = 'aguardando' | 'todos';
 type FiltroTipoLista = 'todas' | ListaConvocacao;
 type AbaComunicacao = 'whatsapp' | 'email' | 'telegrama';
@@ -141,8 +152,9 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
   const [parecerIa, setParecerIa] = useState<ParecerIAConvocacao | null>(null);
   const [erroIa, setErroIa] = useState<string | null>(null);
 
-  // Fila do Lote de Convocação + Agendamento Escalonado
+  // Fila do Lote de Convocação + Agendamento Escalonado + Montagem Automática (1 clique)
   const [lote, setLote] = useState<ItemLoteConvocacao[]>([]);
+  const [qtdLoteAuto, setQtdLoteAuto] = useState(3);
   const [dataPublicacaoIso, setDataPublicacaoIso] = useState(() => hojeISO());
   const [dataComparecimentoIso, setDataComparecimentoIso] = useState(() =>
     somarDiasISO(hojeISO(), 6)
@@ -464,6 +476,35 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
     [candidatos]
   );
 
+  const qtdAgendadosHoje = useMemo(() => {
+    const hoje = hojeISO();
+    let count = 0;
+    for (const c of candidatos) {
+      if (!c.eventoComparecimento) continue;
+      const parsed = extrairDataHoraDeEventoTexto(c.eventoComparecimento);
+      if (parsed && parsed.dataIso === hoje) count++;
+    }
+    return count;
+  }, [candidatos]);
+
+  const qtdPrazosVencidos = useMemo(() => {
+    let vencidos = 0;
+    for (const c of candidatos) {
+      if (c.status !== 'convocado' && c.status !== 'documentacao_pendente') continue;
+      const info = calcularPrazo10DiasCandidato(c, paramsEdital.prazoComparecimentoDias || 10);
+      if (info && info.situacao === 'vencido') vencidos++;
+    }
+    return vencidos;
+  }, [candidatos, paramsEdital.prazoComparecimentoDias]);
+
+  const validadeEditalAtual = useMemo(() => calcularValidadeEdital(paramsEdital), [paramsEdital]);
+
+  useEffect(() => {
+    if (painelRemanescentes.remProcesso && painelRemanescentes.remProcesso > 0) {
+      setQtdLoteAuto(Math.min(50, painelRemanescentes.remProcesso));
+    }
+  }, [painelRemanescentes.remProcesso]);
+
   useEffect(() => {
     const resumoCargo =
       analiseCargo && cargoSelecionado
@@ -683,6 +724,72 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
       'sucesso',
       `${cand.nome} agendado para ${situacaoTexto} (${SIGLA_LISTA_CONVOCACAO[listaUsada]}).`
     );
+  }
+
+  function handleMontarLoteAutomatico(quantidadeDesejada?: number) {
+    if (!editalSelecionado || !cargoSelecionado || !analiseCargo) return;
+    const qtd = Math.max(1, Math.min(50, Math.floor(quantidadeDesejada ?? qtdLoteAuto)));
+
+    const processoCompativel =
+      processoVinculadoAtual &&
+      processoVinculadoAtual.item.cargoNome.trim().toLowerCase() ===
+        cargoSelecionado.trim().toLowerCase()
+        ? processoVinculadoAtual
+        : null;
+
+    const resultado = montarLoteAutomaticoCargo({
+      candidatosCargo: candidatosDoCargo,
+      loteAtual: itensLoteMesmoCargo,
+      quantidade: qtd,
+      regra: paramsEdital.regraAlternancia,
+      dataComparecimentoIso,
+      horaInicial,
+      intervaloMinutos,
+      ocupadosNoDia: ocupadosNaDataAtual,
+      secretariaDestino: processoCompativel?.solicitacao.secretaria || secretariaPadrao || '',
+      seiNup:
+        processoCompativel?.solicitacao.seiNup ||
+        processoCompativel?.solicitacao.protocolo ||
+        seiPadrao ||
+        '',
+      tipoConvocacao: tipoConvocacaoPadrao,
+      solicitacaoId: processoCompativel?.solicitacao.id,
+      itemSolicitacaoId: processoCompativel?.item.id,
+    });
+
+    if (resultado.itensGerados.length === 0) {
+      onNotify(
+        'info',
+        `Não há candidatos remanescentes disponíveis para ${cargoSelecionado} neste edital.`
+      );
+      return;
+    }
+
+    setLote((prev) => [...prev, ...resultado.itensGerados]);
+    setItemFocadoId(resultado.itensGerados[0]?.candidato.id ?? null);
+    setLoteEfetivadoInfo(null);
+
+    const partesResumo = [
+      resultado.resumoPorLista.ampla > 0 ? `${resultado.resumoPorLista.ampla} A.C.` : null,
+      resultado.resumoPorLista.cota_racial > 0
+        ? `${resultado.resumoPorLista.cota_racial} Cota`
+        : null,
+      resultado.resumoPorLista.pcd > 0 ? `${resultado.resumoPorLista.pcd} PcD` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    if (resultado.faltaramCandidatos) {
+      onNotify(
+        'info',
+        `Lote parcial montado: ${resultado.itensGerados.length} de ${resultado.solicitados} vaga(s) preenchidas (${partesResumo}). A lista de ${cargoSelecionado} se esgotou.`
+      );
+    } else {
+      onNotify(
+        'sucesso',
+        `Lote automático montado: ${resultado.itensGerados.length} candidato(s) (${partesResumo}) agendados sem conflito em ${formatarDataBR(dataComparecimentoIso)}.`
+      );
+    }
   }
 
   function handleRemoverDoLote(candidatoId: string) {
@@ -1040,23 +1147,38 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1">
+          <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-1 gap-0.5">
             {(
               [
                 {
                   id: 'nova',
                   label: `Nova Convocação${lote.length > 0 ? ` (${lote.length})` : ''}`,
                   icon: UserPlus,
+                  alerta: false,
+                },
+                {
+                  id: 'pauta',
+                  label: `Pauta do Dia${qtdAgendadosHoje > 0 ? ` (${qtdAgendadosHoje})` : ''}`,
+                  icon: CalendarCheck2,
+                  alerta: false,
+                },
+                {
+                  id: 'radar',
+                  label: `Radar 10d & Validade${qtdPrazosVencidos > 0 ? ` (${qtdPrazosVencidos})` : ''}`,
+                  icon: Hourglass,
+                  alerta: qtdPrazosVencidos > 0,
                 },
                 {
                   id: 'historico',
-                  label: `Histórico e Retorno (${qtdConvocadosAguardandoRetorno})`,
+                  label: `Histórico e AR (${qtdConvocadosAguardandoRetorno})`,
                   icon: History,
+                  alerta: false,
                 },
                 {
                   id: 'processos',
-                  label: `Processos e Remanescentes (${opcoesProcessosPendentes.length})`,
+                  label: `Processos (${opcoesProcessosPendentes.length})`,
                   icon: Building2,
+                  alerta: false,
                 },
               ] as const
             ).map((tab) => {
@@ -1067,10 +1189,12 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                   key={tab.id}
                   type="button"
                   onClick={() => setAbaAtiva(tab.id)}
-                  className={`px-3 py-1.5 text-xs sm:text-sm font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  className={`px-2.5 py-1.5 text-xs sm:text-sm font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-blue-900 text-white'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                      : tab.alerta
+                        ? 'text-red-700 hover:bg-red-50'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
@@ -1104,7 +1228,55 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
       </div>
 
       {/* =================================================================== */}
-      {/* ABA 2: HISTÓRICO DE CONVOCADOS & RETORNO / REPOSIÇÃO                */}
+      {/* ABA 2: PAUTA DO DIA (BALCÃO DE ATENDIMENTO + ADMISSÃO / POSSE)      */}
+      {/* =================================================================== */}
+      {abaAtiva === 'pauta' && (
+        <PautaDoDiaPanel
+          candidatos={candidatos}
+          solicitacoes={solicitacoes}
+          onReload={carregarDados}
+          onOpenDocsPmrc={setPmrcDraft}
+          onConvocarSubstituto={({ editalCodigo, cargoNome, solicitacaoId, itemSolicitacaoId }) => {
+            setEditalSelecionado(editalCodigo);
+            setCargoSelecionado(cargoNome);
+            if (solicitacaoId && itemSolicitacaoId) {
+              setProcessoSelecionadoKey(`${solicitacaoId}::${itemSolicitacaoId}`);
+            }
+            setAbaAtiva('nova');
+          }}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* ABA 3: RADAR DO PRAZO DE 10 DIAS + VALIDADE DO EDITAL & ESTOQUE     */}
+      {/* =================================================================== */}
+      {abaAtiva === 'radar' && (
+        <RadarPrazosValidadePanel
+          candidatos={candidatos}
+          cargos={cargos}
+          solicitacoes={solicitacoes}
+          editalSelecionado={editalSelecionado}
+          editaisDisponiveis={editaisDisponiveis}
+          onSelectEdital={(codigo) => setEditalSelecionado(codigo)}
+          onParamsEditalAlterados={(codigo, novos) => {
+            if (codigo === editalSelecionado) {
+              setParamsEdital(novos);
+            }
+          }}
+          onReload={carregarDados}
+          onOpenDocsPmrc={setPmrcDraft}
+          onIrParaCargo={(editalCodigo, cargoNome) => {
+            setEditalSelecionado(editalCodigo);
+            setCargoSelecionado(cargoNome);
+            setAbaAtiva('nova');
+          }}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* ABA 4: HISTÓRICO DE CONVOCADOS, RETORNO & CONTROLE DE AR            */}
       {/* =================================================================== */}
       {abaAtiva === 'historico' && (
         <HistoricoRetornoPanel
@@ -1124,7 +1296,7 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
       )}
 
       {/* =================================================================== */}
-      {/* ABA 3: PROCESSOS POR SECRETARIA & REMANESCENTES                     */}
+      {/* ABA 5: PROCESSOS POR SECRETARIA & REMANESCENTES                     */}
       {/* =================================================================== */}
       {abaAtiva === 'processos' && (
         <ProcessosSecretariaPanel
@@ -1284,6 +1456,74 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                     }
                     className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
                   />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Data de Homologação (Validade)
+                  </label>
+                  <input
+                    type="date"
+                    value={paramsEdital.dataHomologacaoIso || ''}
+                    onChange={(e) =>
+                      handleSalvarParamsEdital({
+                        ...paramsEdital,
+                        dataHomologacaoIso: e.target.value,
+                      })
+                    }
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Validade Inicial (anos)
+                  </label>
+                  <select
+                    value={paramsEdital.prazoValidadeAnos ?? 2}
+                    onChange={(e) =>
+                      handleSalvarParamsEdital({
+                        ...paramsEdital,
+                        prazoValidadeAnos: Number(e.target.value) === 1 ? 1 : 2,
+                      })
+                    }
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value={2}>2 anos (Concurso Público)</option>
+                    <option value={1}>1 ano (Processo Seletivo)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Prazo Comparecimento (dias)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={paramsEdital.prazoComparecimentoDias ?? 10}
+                    onChange={(e) =>
+                      handleSalvarParamsEdital({
+                        ...paramsEdital,
+                        prazoComparecimentoDias: Math.max(1, Number(e.target.value) || 10),
+                      })
+                    }
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg tabular-nums"
+                  />
+                </div>
+                <div className="flex items-end pb-1.5">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(paramsEdital.prorrogado)}
+                      onChange={(e) =>
+                        handleSalvarParamsEdital({
+                          ...paramsEdital,
+                          prorrogado: e.target.checked,
+                        })
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    Edital prorrogado (dobra prazo)
+                  </label>
                 </div>
               </div>
 
@@ -1448,6 +1688,31 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
             </div>
           ) : (
             <>
+              {(validadeEditalAtual.situacao === 'vencido' ||
+                validadeEditalAtual.situacao === 'critico_30d') && (
+                <div
+                  className={`rounded-xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                    validadeEditalAtual.situacao === 'vencido'
+                      ? 'bg-red-50 border-red-200 text-red-900'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>{editalSelecionado}:</strong> {validadeEditalAtual.resumoTexto}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAbaAtiva('radar')}
+                    className="font-semibold underline whitespace-nowrap self-start sm:self-center"
+                  >
+                    Abrir painel de validade
+                  </button>
+                </div>
+              )}
+
               {/* BLOCO A: VÍNCULO COM PROCESSO DA SECRETARIA + AGENDA REUTILIZÁVEL (DIA E HORA) */}
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1534,6 +1799,30 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                         </p>
                       </div>
                     </div>
+
+                    {processoVinculadoAtual &&
+                      painelRemanescentes.remProcesso !== null &&
+                      painelRemanescentes.remProcesso > 0 &&
+                      painelRemanescentes.candidatosRestantesTotal > 0 && (
+                        <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
+                          <span className="text-xs text-slate-600">
+                            Preenchimento automático (Ampla/Cota/PcD + horários):
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleMontarLoteAutomatico(painelRemanescentes.remProcesso!)
+                            }
+                            className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0"
+                          >
+                            <ListPlus className="w-3.5 h-3.5" />
+                            <span>
+                              Montar lote do processo ({painelRemanescentes.remProcesso} vaga
+                              {painelRemanescentes.remProcesso > 1 ? 's' : ''})
+                            </span>
+                          </button>
+                        </div>
+                      )}
                   </div>
 
                   {/* Direita: Agenda / Evento Reutilizável (Dia e Hora) */}
@@ -1837,21 +2126,47 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                       </button>
 
                       {analiseCargo.proximoRecomendado && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleAdicionarAoLote(
-                              analiseCargo.proximoRecomendado!,
-                              analiseCargo.listaEfetiva
-                            )
-                          }
-                          className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                        >
-                          <UserPlus className="w-4 h-4" />
-                          <span>
-                            Adicionar próximo ({proximoHorarioLivreAtual})
-                          </span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleAdicionarAoLote(
+                                analiseCargo.proximoRecomendado!,
+                                analiseCargo.listaEfetiva
+                              )
+                            }
+                            className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <UserPlus className="w-4 h-4" />
+                            <span>
+                              Adicionar próximo ({proximoHorarioLivreAtual})
+                            </span>
+                          </button>
+
+                          <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden">
+                            <input
+                              type="number"
+                              min={1}
+                              max={50}
+                              aria-label="Quantidade para lote automático"
+                              value={qtdLoteAuto}
+                              onChange={(e) =>
+                                setQtdLoteAuto(
+                                  Math.max(1, Math.min(50, Number(e.target.value) || 1))
+                                )
+                              }
+                              className="w-14 min-h-[40px] px-2 text-sm text-center font-semibold text-slate-900 border-r border-slate-200 tabular-nums focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleMontarLoteAutomatico(qtdLoteAuto)}
+                              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-semibold text-blue-900 hover:bg-blue-50 transition-colors whitespace-nowrap"
+                            >
+                              <ListPlus className="w-4 h-4" />
+                              <span>Montar lote (1 clique)</span>
+                            </button>
+                          </div>
+                        </>
                       )}
                     </div>
                   </div>

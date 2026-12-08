@@ -52,8 +52,13 @@ export interface ParametrosEditalConvocacao {
   tituloPublicacao: string;
   numeroEditalCurto: string;
   decretoHomologacao: string;
+  dataHomologacaoIso?: string;
+  prazoValidadeAnos?: number;
+  prorrogado?: boolean;
+  decretoProrrogacao?: string;
   portariaPrazo: string;
   prazoDiasTexto: string;
+  prazoComparecimentoDias?: number;
   capituloItemDesclassificacao: string;
   prefeitoNome: string;
   prefeitoCargo: string;
@@ -160,14 +165,21 @@ export function extrairNumeroEdital(editalCodigo: string): string {
 export function criarParametrosPadraoEdital(editalCodigo: string): ParametrosEditalConvocacao {
   const numCurto = extrairNumeroEdital(editalCodigo);
   const ehPss = /pss|seletivo|tempor/i.test(editalCodigo);
+  const anoMatch = numCurto.match(/\/(\d{4})$/);
+  const anoEdital = anoMatch ? Number(anoMatch[1]) : new Date().getFullYear();
   return {
     tituloPublicacao: ehPss
       ? `Processo Seletivo Simplificado ${numCurto}`
       : `Concurso Público ${numCurto}`,
     numeroEditalCurto: numCurto,
     decretoHomologacao: 'Nº 3968/2023',
+    dataHomologacaoIso: ehPss ? `${anoEdital}-03-01` : `${anoEdital}-12-20`,
+    prazoValidadeAnos: ehPss ? 1 : 2,
+    prorrogado: false,
+    decretoProrrogacao: '',
     portariaPrazo: 'Nº 661/2023',
     prazoDiasTexto: '10 (dez)',
+    prazoComparecimentoDias: 10,
     capituloItemDesclassificacao: 'Capítulo 14 Item 7.2',
     prefeitoNome: 'Babton da Silva Biondi',
     prefeitoCargo: 'Prefeito',
@@ -1196,4 +1208,713 @@ export async function registrarRetornoConvocacao(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+// =============================================================================
+// 6. INCREMENTO 1: RADAR DO PRAZO DE 10 DIAS & DESCLASSIFICAÇÃO EM LOTE
+// =============================================================================
+
+export type SituacaoPrazo10Dias = 'no_prazo' | 'atencao_3d' | 'vencido' | 'sem_data';
+
+export interface RadarPrazoCandidato {
+  candidato: Candidato;
+  dataEventoIso: string | null;
+  horaEvento: string | null;
+  dataLimiteIso: string | null;
+  diasDecorridos: number | null;
+  diasRestantes: number | null;
+  diasVencidos: number;
+  situacao: SituacaoPrazo10Dias;
+}
+
+function diferencaDiasISO(dataA: string, dataB: string): number {
+  const a = new Date(`${dataA}T12:00:00`);
+  const b = new Date(`${dataB}T12:00:00`);
+  return Math.round((a.getTime() - b.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+export function calcularPrazo10DiasCandidato(
+  candidato: Candidato,
+  prazoDias = 10,
+  referenciaIso = hojeISO()
+): RadarPrazoCandidato {
+  const parsed = extrairDataHoraDeEventoTexto(candidato.eventoComparecimento);
+  if (!parsed) {
+    return {
+      candidato,
+      dataEventoIso: null,
+      horaEvento: null,
+      dataLimiteIso: null,
+      diasDecorridos: null,
+      diasRestantes: null,
+      diasVencidos: 0,
+      situacao: 'sem_data',
+    };
+  }
+  const prazo = Math.max(1, prazoDias || 10);
+  const dataLimiteIso = somarDiasISO(parsed.dataIso, prazo);
+  const diasDecorridos = diferencaDiasISO(referenciaIso, parsed.dataIso);
+  const diasRestantes = diferencaDiasISO(dataLimiteIso, referenciaIso);
+  const diasVencidos = diasRestantes < 0 ? Math.abs(diasRestantes) : 0;
+
+  let situacao: SituacaoPrazo10Dias = 'no_prazo';
+  if (diasRestantes < 0) situacao = 'vencido';
+  else if (diasRestantes <= 3) situacao = 'atencao_3d';
+
+  return {
+    candidato,
+    dataEventoIso: parsed.dataIso,
+    horaEvento: parsed.horaHHMM,
+    dataLimiteIso,
+    diasDecorridos,
+    diasRestantes,
+    diasVencidos,
+    situacao,
+  };
+}
+
+export async function efetivarDesclassificacaoEmLote(params: {
+  itens: Array<{
+    candidato: Candidato;
+    radar: RadarPrazoCandidato;
+    vinculoProcesso?: { solicitacao: SolicitacaoComItens; item: ItemSolicitacao };
+  }>;
+  editalParams: ParametrosEditalConvocacao;
+  dataAtoIso?: string;
+  observacao?: string;
+}): Promise<{ documentoId: string; totalDesclassificados: number; vagasDevolvidas: number }> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Usuário não autenticado. Faça login para efetivar a desclassificação.');
+  }
+  if (params.itens.length === 0) {
+    throw new Error('Selecione ao menos um candidato com prazo vencido.');
+  }
+
+  const dataIso = params.dataAtoIso || hojeISO();
+  const dataLog = formatarDataBR(dataIso);
+  const ano = Number(dataIso.slice(0, 4)) || new Date().getFullYear();
+  const docId = gerarIdSeguro('docrh');
+  const path = `documentos_rh/${docId}`;
+
+  const linhasHtml = params.itens
+    .map(({ candidato, radar }) => {
+      const lista = SIGLA_LISTA_CONVOCACAO[inferirListaOrigemCandidato(candidato)];
+      return `<li><strong>${candidato.nome.toUpperCase()}</strong> — ${candidato.cargoNome} (${lista}) — Convocado para ${candidato.eventoComparecimento || 'data não informada'} (prazo encerrado em ${radar.dataLimiteIso ? formatarDataBR(radar.dataLimiteIso) : '-'}).</li>`;
+    })
+    .join('');
+
+  const textoHtml = [
+    `<h3>Relatório / Edital de Desclassificação por Não Comparecimento</h3>`,
+    `<p>${params.editalParams.tituloPublicacao} · Edital ${params.editalParams.numeroEditalCurto} · Base legal: Portaria ${params.editalParams.portariaPrazo} e ${params.editalParams.capituloItemDesclassificacao}.</p>`,
+    `<ul>${linhasHtml}</ul>`,
+  ].join('\n');
+
+  try {
+    const batch = writeBatch(db);
+    const primeiro = params.itens[0].candidato;
+
+    const docPayload: Record<string, unknown> = {
+      modulo: 'concursos',
+      tipoDocumento: 'Relatório de Desclassificação por Não Comparecimento',
+      ano,
+      assunto: `Desclassificação por Não Comparecimento (${params.itens.length} candidato(s)) — ${params.editalParams.numeroEditalCurto}`.slice(
+        0,
+        240
+      ),
+      textoHtml: textoHtml.slice(0, 39000),
+      editalCodigo: primeiro.editalCodigo.slice(0, 160),
+      dataEmissao: dataIso,
+      status: 'emitido',
+      createdBy: user.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (primeiro.seiNup) docPayload.seiNup = primeiro.seiNup.slice(0, 60);
+    if (primeiro.secretariaDestino) docPayload.secretaria = primeiro.secretariaDestino.slice(0, 160);
+
+    batch.set(doc(db, 'documentos_rh', docId), docPayload);
+
+    const devolucoesPorItem = new Map<
+      string,
+      { solicitacao: SolicitacaoComItens; item: ItemSolicitacao; qtd: number }
+    >();
+
+    let totalDesclassificados = 0;
+    for (const { candidato, radar, vinculoProcesso } of params.itens) {
+      if (!candidato.id) continue;
+      const obsExtra = params.observacao?.trim() ? ` — ${params.observacao.trim()}` : '';
+      const linha = `[${dataLog}] Desclassificado (Não Compareceu — prazo de ${params.editalParams.prazoComparecimentoDias ?? 10} dias vencido em ${
+        radar.dataLimiteIso ? formatarDataBR(radar.dataLimiteIso) : dataLog
+      })${vinculoProcesso ? ` · 1 vaga devolvida ao proc. ${vinculoProcesso.solicitacao.protocolo}` : ''}${obsExtra}`;
+      const obsAtual = (candidato.observacoes || '').trim();
+      const novaObs = (obsAtual ? `${obsAtual}\n${linha}` : linha).slice(0, 1980);
+
+      batch.update(doc(db, 'candidatos', candidato.id), {
+        status: 'nao_compareceu',
+        compareceu: false,
+        naoCompareceu: true,
+        documentacaoOk: false,
+        observacoes: novaObs,
+        updatedAt: serverTimestamp(),
+      });
+      totalDesclassificados++;
+
+      if (vinculoProcesso?.solicitacao.id && vinculoProcesso.item.id) {
+        const key = `${vinculoProcesso.solicitacao.id}::${vinculoProcesso.item.id}`;
+        const cur = devolucoesPorItem.get(key) ?? {
+          solicitacao: vinculoProcesso.solicitacao,
+          item: vinculoProcesso.item,
+          qtd: 0,
+        };
+        cur.qtd++;
+        devolucoesPorItem.set(key, cur);
+      }
+    }
+
+    const itensPorSol = new Map<string, ItemSolicitacao[]>();
+    let vagasDevolvidas = 0;
+    for (const { solicitacao, item, qtd } of devolucoesPorItem.values()) {
+      if (!solicitacao.id || !item.id) continue;
+      const solId = solicitacao.id;
+      const itemId = item.id;
+      const itensClone = itensPorSol.get(solId) ?? solicitacao.itens.map((it) => ({ ...it }));
+      const alvo = itensClone.find((it) => it.id === itemId);
+      if (!alvo) continue;
+      const novaQtd = Math.max(0, alvo.quantidadeAtendida - qtd);
+      vagasDevolvidas += alvo.quantidadeAtendida - novaQtd;
+      alvo.quantidadeAtendida = novaQtd;
+      itensPorSol.set(solId, itensClone);
+
+      batch.update(doc(db, 'solicitacoes', solId, 'itens', itemId), {
+        quantidadeAtendida: novaQtd,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const [solId, itensAtualizados] of itensPorSol.entries()) {
+      batch.update(doc(db, 'solicitacoes', solId), {
+        status: calcularStatusSolicitacaoAposAtendimento(itensAtualizados),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+    await registrarAuditoriaLGPD({
+      acao: 'atualizar',
+      entidade: 'candidatos',
+      entidadeId: docId,
+      resumo: `Desclassificação por decurso de prazo: ${totalDesclassificados} candidato(s), ${vagasDevolvidas} vaga(s) devolvida(s) aos processos`,
+    });
+
+    return { documentoId: docId, totalDesclassificados, vagasDevolvidas };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// =============================================================================
+// 7. INCREMENTO 2: MONTAR LOTE AUTOMÁTICO EM 1 CLIQUE (POR PROCESSO / QTD)
+// =============================================================================
+
+export interface ResultadoMontagemLoteAuto {
+  itensGerados: ItemLoteConvocacao[];
+  resumoPorLista: { ampla: number; cota_racial: number; pcd: number };
+  solicitados: number;
+  faltaramCandidatos: boolean;
+}
+
+export function montarLoteAutomaticoCargo(params: {
+  candidatosCargo: Candidato[];
+  loteAtual: ItemLoteConvocacao[];
+  quantidade: number;
+  regra: RegraAlternanciaEdital;
+  dataComparecimentoIso: string;
+  horaInicial: string;
+  intervaloMinutos: number;
+  ocupadosNoDia: HorarioOcupadoSlot[];
+  secretariaDestino: string;
+  seiNup: string;
+  tipoConvocacao: Exclude<TipoConvocacao, 'nao_convocado'>;
+  solicitacaoId?: string;
+  itemSolicitacaoId?: string;
+}): ResultadoMontagemLoteAuto {
+  const alvoQtd = Math.max(1, Math.min(100, Math.floor(params.quantidade)));
+  const loteSimuladoMesmoCargo: ItemLoteConvocacao[] = [...params.loteAtual];
+  const slotsOcupadosSimulados: HorarioOcupadoSlot[] = [...params.ocupadosNoDia];
+  const itensGerados: ItemLoteConvocacao[] = [];
+  const resumoPorLista = { ampla: 0, cota_racial: 0, pcd: 0 };
+
+  for (let passo = 0; passo < alvoQtd; passo++) {
+    const analise = analisarProximaConvocacaoCargo({
+      candidatosCargo: params.candidatosCargo,
+      itensLoteMesmoCargo: loteSimuladoMesmoCargo,
+      regra: params.regra,
+    });
+    const cand = analise.proximoRecomendado;
+    if (!cand || !cand.id) break;
+
+    const horaSlot = calcularProximoHorarioLivre(
+      params.horaInicial,
+      params.intervaloMinutos,
+      slotsOcupadosSimulados
+    );
+    const situacaoTexto = formatarSituacaoComparecimento(params.dataComparecimentoIso, horaSlot);
+
+    const novoItem: ItemLoteConvocacao = {
+      candidato: cand,
+      listaUsada: analise.listaEfetiva,
+      dataComparecimentoIso: params.dataComparecimentoIso,
+      horaComparecimento: horaSlot,
+      situacaoTexto,
+      secretariaDestino: params.secretariaDestino || cand.secretariaDestino || '',
+      seiNup: params.seiNup || cand.seiNup || '',
+      tipoConvocacao: params.tipoConvocacao,
+      solicitacaoId: params.solicitacaoId,
+      itemSolicitacaoId: params.itemSolicitacaoId,
+    };
+
+    itensGerados.push(novoItem);
+    loteSimuladoMesmoCargo.push(novoItem);
+    resumoPorLista[analise.listaEfetiva]++;
+    slotsOcupadosSimulados.push({
+      horaHHMM: horaSlot,
+      candidatoNome: cand.nome,
+      cargoNome: cand.cargoNome,
+      origem: 'lote',
+    });
+  }
+
+  return {
+    itensGerados,
+    resumoPorLista,
+    solicitados: alvoQtd,
+    faltaramCandidatos: itensGerados.length < alvoQtd,
+  };
+}
+
+// =============================================================================
+// 8. INCREMENTO 3: PEDIDO DE FINAL DE FILA (RECLASSIFICAÇÃO PARA O FIM DA LISTA)
+// =============================================================================
+
+export async function registrarFinalDeFilaCandidato(params: {
+  candidato: Candidato;
+  todosCandidatosCargo: Candidato[];
+  observacaoAdicional?: string;
+  devolverVagaSolicitacao?: {
+    solicitacao: SolicitacaoComItens;
+    item: ItemSolicitacao;
+  };
+}): Promise<{ novaPosicao: number; lista: ListaConvocacao }> {
+  const { candidato, todosCandidatosCargo } = params;
+  if (!candidato.id) {
+    throw new Error('Candidato sem identificador válido.');
+  }
+
+  const lista = inferirListaOrigemCandidato(candidato);
+  let maxPos = 0;
+  for (const c of todosCandidatosCargo) {
+    const p =
+      lista === 'cota_racial'
+        ? c.posicaoCotaRacial ?? 0
+        : lista === 'pcd'
+          ? c.posicaoPcd ?? 0
+          : c.posicaoAmpla ?? 0;
+    if (p > maxPos) maxPos = p;
+  }
+  const novaPosicao = maxPos + 1;
+
+  const dataHoje = formatarDataBR(hojeISO());
+  const sufixoDev = params.devolverVagaSolicitacao
+    ? ` · 1 vaga devolvida ao proc. ${params.devolverVagaSolicitacao.solicitacao.protocolo}`
+    : '';
+  const extra = params.observacaoAdicional?.trim() ? ` — ${params.observacaoAdicional.trim()}` : '';
+  const linha = `[${dataHoje}] Pedido de Final de Fila (Reclassificado para ${novaPosicao}º na lista ${SIGLA_LISTA_CONVOCACAO[lista]})${sufixoDev}${extra}`;
+  const obsAtual = (candidato.observacoes || '').trim();
+  const novaObs = (obsAtual ? `${obsAtual}\n${linha}` : linha).slice(0, 1980);
+
+  const patch: Record<string, unknown> = {
+    status: 'reclassificado',
+    convocado: false,
+    compareceu: true,
+    naoCompareceu: false,
+    documentacaoOk: false,
+    observacoes: novaObs,
+    updatedAt: serverTimestamp(),
+  };
+  if (lista === 'cota_racial') patch.posicaoCotaRacial = novaPosicao;
+  else if (lista === 'pcd') patch.posicaoPcd = novaPosicao;
+  else patch.posicaoAmpla = novaPosicao;
+
+  const path = `candidatos/${candidato.id}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'candidatos', candidato.id), patch);
+
+    const solDev = params.devolverVagaSolicitacao?.solicitacao;
+    const itemDev = params.devolverVagaSolicitacao?.item;
+    if (solDev?.id && itemDev?.id) {
+      const solId = solDev.id;
+      const itemId = itemDev.id;
+      const novaQtd = Math.max(0, itemDev.quantidadeAtendida - 1);
+      const itensAtualizados = solDev.itens.map((it) =>
+        it.id === itemId ? { ...it, quantidadeAtendida: novaQtd } : it
+      );
+      batch.update(doc(db, 'solicitacoes', solId, 'itens', itemId), {
+        quantidadeAtendida: novaQtd,
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'solicitacoes', solId), {
+        status: calcularStatusSolicitacaoAposAtendimento(itensAtualizados),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+    await registrarAuditoriaLGPD({
+      acao: 'atualizar',
+      entidade: 'candidatos',
+      entidadeId: candidato.id,
+      resumo: `Pedido de Final de Fila: ${candidato.nome} reclassificado para ${novaPosicao}º (${SIGLA_LISTA_CONVOCACAO[lista]})${sufixoDev}`,
+    });
+    return { novaPosicao, lista };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// =============================================================================
+// 9. INCREMENTO 4: CONTROLE DE AR DOS CORREIOS & TRILHA PROBATÓRIA DE NOTIFICAÇÃO
+// =============================================================================
+
+export type StatusARCorreios = 'pendente' | 'postado' | 'entregue' | 'devolvido';
+
+export interface RegistroARCorreios {
+  codigoObjeto: string;
+  status: StatusARCorreios;
+  dataPostagemIso?: string;
+  dataEventoIso?: string;
+  observacao?: string;
+}
+
+export type CanalNotificacaoProva = 'whatsapp' | 'email' | 'telegrama' | 'diario_oficial';
+
+export interface ProvaNotificacaoItem {
+  canal: CanalNotificacaoProva;
+  dataIso: string;
+  detalhe?: string;
+}
+
+export const LABEL_STATUS_AR: Record<StatusARCorreios, string> = {
+  pendente: 'AR Pendente',
+  postado: 'AR Postado (em trânsito)',
+  entregue: 'AR Entregue / Recebido',
+  devolvido: 'AR Devolvido / Não localizado',
+};
+
+export const LABEL_CANAL_PROVA: Record<CanalNotificacaoProva, string> = {
+  whatsapp: 'WhatsApp',
+  email: 'E-mail',
+  telegrama: 'Telegrama ECT',
+  diario_oficial: 'Diário Oficial',
+};
+
+const AR_TAG_REGEX = /\[AR:([^\]|]*)\|([^\]|]*)\|([^\]|]*)\|([^\]|]*)\|([^\]]*)\]/;
+const PROVA_TAG_REGEX = /\[PROVA:(whatsapp|email|telegrama|diario_oficial)\|([^\]|]+)(?:\|([^\]]*))?\]/g;
+
+function sanitizarCampoTag(val?: string, max = 60): string {
+  return (val || '').replace(/[\[\]|\n\r]/g, ' ').trim().slice(0, max);
+}
+
+export function extrairDadosAR(observacoes?: string): RegistroARCorreios | null {
+  if (!observacoes) return null;
+  const m = observacoes.match(AR_TAG_REGEX);
+  if (!m) return null;
+  const stRaw = m[2] as StatusARCorreios;
+  const status: StatusARCorreios =
+    stRaw === 'postado' || stRaw === 'entregue' || stRaw === 'devolvido' ? stRaw : 'pendente';
+  return {
+    codigoObjeto: m[1].trim(),
+    status,
+    dataPostagemIso: m[3].trim() || undefined,
+    dataEventoIso: m[4].trim() || undefined,
+    observacao: m[5].trim() || undefined,
+  };
+}
+
+export function extrairProvasNotificacao(observacoes?: string): ProvaNotificacaoItem[] {
+  if (!observacoes) return [];
+  const lista: ProvaNotificacaoItem[] = [];
+  let match: RegExpExecArray | null;
+  const rx = new RegExp(PROVA_TAG_REGEX.source, 'g');
+  while ((match = rx.exec(observacoes)) !== null) {
+    lista.push({
+      canal: match[1] as CanalNotificacaoProva,
+      dataIso: match[2].trim(),
+      detalhe: match[3]?.trim() || undefined,
+    });
+  }
+  return lista;
+}
+
+export async function salvarControleARCandidato(
+  candidato: Candidato,
+  dadosAR: RegistroARCorreios
+): Promise<void> {
+  if (!candidato.id) {
+    throw new Error('Candidato sem identificador válido.');
+  }
+  const tag = `[AR:${sanitizarCampoTag(dadosAR.codigoObjeto, 28)}|${dadosAR.status}|${sanitizarCampoTag(
+    dadosAR.dataPostagemIso,
+    10
+  )}|${sanitizarCampoTag(dadosAR.dataEventoIso, 10)}|${sanitizarCampoTag(dadosAR.observacao, 100)}]`;
+
+  const obsAtual = (candidato.observacoes || '').trim();
+  const semTagAntiga = obsAtual
+    .split('\n')
+    .filter((linha) => !AR_TAG_REGEX.test(linha))
+    .join('\n')
+    .trim();
+
+  const novaObs = (semTagAntiga ? `${semTagAntiga}\n${tag}` : tag).slice(0, 1980);
+  const path = `candidatos/${candidato.id}`;
+  try {
+    await updateDoc(doc(db, 'candidatos', candidato.id), {
+      observacoes: novaObs,
+      updatedAt: serverTimestamp(),
+    });
+    await registrarAuditoriaLGPD({
+      acao: 'atualizar',
+      entidade: 'candidatos',
+      entidadeId: candidato.id,
+      resumo: `Controle de AR Correios (${candidato.nome}): ${LABEL_STATUS_AR[dadosAR.status]}${
+        dadosAR.codigoObjeto ? ` · Cód. ${dadosAR.codigoObjeto}` : ''
+      }`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function registrarProvaNotificacaoCandidato(
+  candidato: Candidato,
+  canal: CanalNotificacaoProva,
+  detalhe?: string
+): Promise<void> {
+  if (!candidato.id) {
+    throw new Error('Candidato sem identificador válido.');
+  }
+  const agora = new Date();
+  const dataHora = `${hojeISO()} ${String(agora.getHours()).padStart(2, '0')}:${String(
+    agora.getMinutes()
+  ).padStart(2, '0')}`;
+  const detLimpo = sanitizarCampoTag(detalhe, 80);
+  const tag = detLimpo
+    ? `[PROVA:${canal}|${dataHora}|${detLimpo}]`
+    : `[PROVA:${canal}|${dataHora}]`;
+  const obsAtual = (candidato.observacoes || '').trim();
+  const novaObs = (obsAtual ? `${obsAtual}\n${tag}` : tag).slice(0, 1980);
+
+  const path = `candidatos/${candidato.id}`;
+  try {
+    await updateDoc(doc(db, 'candidatos', candidato.id), {
+      observacoes: novaObs,
+      updatedAt: serverTimestamp(),
+    });
+    await registrarAuditoriaLGPD({
+      acao: 'atualizar',
+      entidade: 'candidatos',
+      entidadeId: candidato.id,
+      resumo: `Trilha probatória (${candidato.nome}): notificação via ${LABEL_CANAL_PROVA[canal]}${
+        detLimpo ? ` (${detLimpo})` : ''
+      }`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// =============================================================================
+// 10. INCREMENTO 5: VALIDADE DO EDITAL & ALERTA DE ESGOTAMENTO DE LISTA
+// =============================================================================
+
+export type SituacaoValidadeEdital =
+  | 'vigente'
+  | 'atencao_90d'
+  | 'critico_30d'
+  | 'vencido'
+  | 'nao_configurado';
+
+export interface DiagnosticoValidadeEdital {
+  dataHomologacaoIso: string | null;
+  prazoAnos: number;
+  prorrogado: boolean;
+  dataVencimentoInicialIso: string | null;
+  dataVencimentoFinalIso: string | null;
+  diasRestantes: number | null;
+  situacao: SituacaoValidadeEdital;
+  resumoTexto: string;
+}
+
+function somarAnosISO(dataIso: string, anos: number): string {
+  const m = dataIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return dataIso;
+  const d = new Date(Number(m[1]) + anos, Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
+  const y = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const da = String(d.getDate()).padStart(2, '0');
+  return `${y}-${mo}-${da}`;
+}
+
+export function calcularValidadeEdital(
+  params: ParametrosEditalConvocacao,
+  referenciaIso = hojeISO()
+): DiagnosticoValidadeEdital {
+  const hom = (params.dataHomologacaoIso || '').trim();
+  const prazoAnos = Math.max(1, Math.min(4, Number(params.prazoValidadeAnos) || 2));
+  const prorrogado = Boolean(params.prorrogado);
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(hom)) {
+    return {
+      dataHomologacaoIso: null,
+      prazoAnos,
+      prorrogado,
+      dataVencimentoInicialIso: null,
+      dataVencimentoFinalIso: null,
+      diasRestantes: null,
+      situacao: 'nao_configurado',
+      resumoTexto: 'Informe a data de homologação para acompanhar a validade do edital.',
+    };
+  }
+
+  const dataVencimentoInicialIso = somarAnosISO(hom, prazoAnos);
+  const dataVencimentoFinalIso = prorrogado
+    ? somarAnosISO(hom, prazoAnos * 2)
+    : dataVencimentoInicialIso;
+  const diasRestantes = diferencaDiasISO(dataVencimentoFinalIso, referenciaIso);
+
+  let situacao: SituacaoValidadeEdital = 'vigente';
+  if (diasRestantes < 0) situacao = 'vencido';
+  else if (diasRestantes <= 30) situacao = 'critico_30d';
+  else if (diasRestantes <= 90) situacao = 'atencao_90d';
+
+  const resumoTexto =
+    situacao === 'vencido'
+      ? `Edital vencido há ${Math.abs(diasRestantes)} dia(s) (expirou em ${formatarDataBR(dataVencimentoFinalIso)}).`
+      : `Vigente até ${formatarDataBR(dataVencimentoFinalIso)} (${diasRestantes} dia(s) restantes${
+          prorrogado ? ', já prorrogado' : ', prorrogável uma única vez'
+        }).`;
+
+  return {
+    dataHomologacaoIso: hom,
+    prazoAnos,
+    prorrogado,
+    dataVencimentoInicialIso,
+    dataVencimentoFinalIso,
+    diasRestantes,
+    situacao,
+    resumoTexto,
+  };
+}
+
+export interface EstoqueCargoEdital {
+  cargoNome: string;
+  totalInscritos: number;
+  convocadosOuAtivos: number;
+  disponiveisTotal: number;
+  disponiveisAmpla: number;
+  disponiveisCota: number;
+  disponiveisPcd: number;
+  vagasPendentesProcessos: number;
+  vagasLivresQuadro: number | null;
+  nivelAlerta: 'esgotado' | 'critico_baixo' | 'saudavel';
+}
+
+export function analisarEstoqueCargosEdital(params: {
+  editalCodigo: string;
+  candidatos: Candidato[];
+  solicitacoes: SolicitacaoComItens[];
+  cargos: CargoVaga[];
+}): EstoqueCargoEdital[] {
+  const { editalCodigo, candidatos, solicitacoes, cargos } = params;
+  const cargoMetaMap = new Map<string, CargoVaga>();
+  for (const cg of cargos) {
+    cargoMetaMap.set(cg.nome.trim().toLowerCase(), cg);
+  }
+
+  const pendentesPorCargo = new Map<string, number>();
+  for (const sol of solicitacoes) {
+    if (sol.status === 'arquivada') continue;
+    for (const it of sol.itens) {
+      const rem = Math.max(0, it.quantidadeSolicitada - it.quantidadeAtendida);
+      if (rem > 0) {
+        const k = it.cargoNome.trim().toLowerCase();
+        pendentesPorCargo.set(k, (pendentesPorCargo.get(k) ?? 0) + rem);
+      }
+    }
+  }
+
+  const porCargo = new Map<string, Candidato[]>();
+  for (const c of candidatos) {
+    if (editalCodigo && c.editalCodigo !== editalCodigo) continue;
+    const arr = porCargo.get(c.cargoNome) ?? [];
+    arr.push(c);
+    porCargo.set(c.cargoNome, arr);
+  }
+
+  const resultado: EstoqueCargoEdital[] = [];
+  for (const [cargoNome, lista] of porCargo.entries()) {
+    const key = cargoNome.trim().toLowerCase();
+    const disponiveis = lista.filter(
+      (c) => !c.convocado && (c.status === 'habilitado' || c.status === 'reclassificado')
+    );
+    const convocadosOuAtivos = lista.filter((c) => c.convocado || c.status !== 'habilitado').length;
+    const disponiveisAmpla = disponiveis.filter((c) => (c.posicaoAmpla ?? 0) > 0).length;
+    const disponiveisCota = disponiveis.filter((c) => (c.posicaoCotaRacial ?? 0) > 0).length;
+    const disponiveisPcd = disponiveis.filter((c) => (c.posicaoPcd ?? 0) > 0).length;
+    const vagasPendentesProcessos = pendentesPorCargo.get(key) ?? 0;
+
+    const meta = cargoMetaMap.get(key);
+    const emAndamento = lista.filter(
+      (c) =>
+        c.status === 'convocado' ||
+        c.status === 'compareceu' ||
+        c.status === 'documentacao_pendente' ||
+        c.status === 'apto_posse'
+    ).length;
+    const vagasLivresQuadro = meta
+      ? Math.max(0, meta.totalVagas - meta.vagasOcupadas - emAndamento)
+      : null;
+
+    let nivelAlerta: EstoqueCargoEdital['nivelAlerta'] = 'saudavel';
+    if (disponiveis.length === 0) {
+      nivelAlerta = 'esgotado';
+    } else if (
+      disponiveis.length <= 2 ||
+      (vagasPendentesProcessos > 0 && disponiveis.length <= vagasPendentesProcessos)
+    ) {
+      nivelAlerta = 'critico_baixo';
+    }
+
+    resultado.push({
+      cargoNome,
+      totalInscritos: lista.length,
+      convocadosOuAtivos,
+      disponiveisTotal: disponiveis.length,
+      disponiveisAmpla,
+      disponiveisCota,
+      disponiveisPcd,
+      vagasPendentesProcessos,
+      vagasLivresQuadro,
+      nivelAlerta,
+    });
+  }
+
+  const ordemAlerta = { esgotado: 0, critico_baixo: 1, saudavel: 2 };
+  return resultado.sort(
+    (a, b) =>
+      ordemAlerta[a.nivelAlerta] - ordemAlerta[b.nivelAlerta] ||
+      b.vagasPendentesProcessos - a.vagasPendentesProcessos ||
+      a.cargoNome.localeCompare(b.cargoNome)
+  );
 }

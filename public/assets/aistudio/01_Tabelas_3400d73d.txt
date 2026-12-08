@@ -1,0 +1,1519 @@
+Tipos DAO: 1=Sim/Nao 2=Byte 3=Inteiro 4=Long(ID) 5=Moeda 6=Single 7=Double 8=Data/Hora 10=Texto 11=OLE 12=Memo 15=GUID 20=Decimal
+
+TABELA: Apenados  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 243
+  - CÓD | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - processoPMRC | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - processoPJ | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - nome | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - endereço | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - dtNascimento | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - pena | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - localPrestação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RecebidaFrequencia | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ChefiaImediata | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DtInicio | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - enviadaCarta | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - enviadaApresentação | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ofícioTJ | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ofícioPMRC | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - observações | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - rua-num | tipo=10 | tam=250 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - cidade-estado | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - cep | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - bairro | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - tempoDaPena | tipo=4 | tam=4 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  - DtFinal | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - status | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - telefone | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RG | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Gen_observações | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Gen_pena | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - Aen_observações | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Aen_pena | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (CÓD,) PK UNICO
+  [IDX] processoPMRC (processoPMRC,) UNICO
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: Apenados2 | Registros: 242
+  - CÓD | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - processoPMRC | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - processoPJ | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - nome | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - endereço | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - dtNascimento | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - pena | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - localPrestação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RecebidaFrequencia | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ChefiaImediata | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DtInicio | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - enviadaCarta | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - enviadaApresentação | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ofícioTJ | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ofícioPMRC | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - observações | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - rua-num | tipo=10 | tam=250 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - cidade-estado | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - cep | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - bairro | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - tempoDaPena | tipo=4 | tam=4 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  - DtFinal | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - status | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - telefone | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RG | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Gen_observações | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Gen_pena | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - Aen_observações | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Aen_pena | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (CÓD,) PK UNICO
+  [IDX] processoPMRC (processoPMRC,) UNICO
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: Banco  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 98
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - Numeração | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital-Detalhamento | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Opções | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - data | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cargos | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretarias | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Documento | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretários | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoDoc | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Status | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ValorEstágio | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ValorTransporte | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ValorCiee | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - meses | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PrazoContrato | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Sexo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ano | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Lembretes | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] meses (meses,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: Banco2 | Registros: 98
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - Numeração | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital-Detalhamento | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Opções | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - data | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cargos | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretarias | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Documento | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretários | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoDoc | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Status | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ValorEstágio | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ValorTransporte | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ValorCiee | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - meses | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PrazoContrato | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Sexo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ano | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Lembretes | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] meses (meses,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: BaseConcurso  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 5397
+  - Identificação | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Identificação2 | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ID INSCRIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - INSCRIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - INSCRIÇÃO COMPLETA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NOME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - INSC | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - IDADE | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - IDENT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Identidade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DIGITO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NASC | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESTADO ONDE NASCEU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RNE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - FILHOS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DATA DA EXPEDIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ENDERECO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COMPLEMENTO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - BAIRRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - MUNICIPIO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - UF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CEP | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TEL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CEL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TOTAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - POSICAO | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CARGO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESPECIALIDADE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SecratariO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QtEdital | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CorrespondênciaEnviada | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Acumulação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NDemitido | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Curriculo | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - email | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ContaBanco | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Compareceu | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Documentação | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Desistente | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Reclassificado | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NãoCompareceu | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_ColLineage | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital-Detalhamento | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Orgão Expedidor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESTADO EMISSOR | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PAÍS ONDE NASCEU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CIDADE ONDE NASCEU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nome da mãe | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESTADO CIVIL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Sexo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Num | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NIS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cor da Pele | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Escolaridade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vaga PNE 2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vaga PNE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vaga AFRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PNE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PCD SITUAÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CID | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Qual Necessidade Especial? | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cond Especial | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Qual condição Especial? | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - STATUS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TÍTULOS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CG | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PORT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - LSUS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CTP | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - IDOSO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - OBJETIVA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cota Racial | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CARGO 2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - MAT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NOTA FINAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoDocCandidato | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COMO FICOU SABENDO DO CERTAME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ETNIA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ENVIOU DOCUMENTAÇÃO2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ENVIOU TITULO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SITUAÇÃO2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SOLICITA NOME SOCIAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QUAL NOME SOCIAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CIDADE DE TRABALHO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CIDADE DE PROVA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PERÍODO DA PROVA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SOLICITOU ISENÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ID DA INSCRIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ID DO CADASTRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DATA DA APLICAÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COD DO CERTAME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - FOTO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - cli_ima | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Foto Doc F | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Foto Doc V | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CLASS PCD | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CLASS COTA RACIAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ProcessoSolicitação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ProcessoAdmissão | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CID (CID,)
+  [IDX] Edital (Edital,)
+  [IDX] EditalCARGOPOSICAO (Edital,CARGO,POSICAO,)
+  [IDX] EditalCARGOPOSICAO0 (Edital,CARGO,POSICAO,)
+  [IDX] EditalCARGOPOSICAO1 (Edital,CARGO,POSICAO,)
+  [IDX] EditalCARGOPOSICAO2 (Edital,CARGO,POSICAO,)
+  [IDX] ID DA INSCRIÇÃO (ID DA INSCRIÇÃO,)
+  [IDX] ID DO CADASTRO (ID DO CADASTRO,)
+  [IDX] ID INSCRIÇÃO (ID INSCRIÇÃO,)
+  [IDX] IDADE (IDADE,)
+  [IDX] IDENT (IDENT,)
+  [IDX] Identidade (Identidade,)
+  [IDX] Identificação (Identificação2,)
+  [IDX] Identificação1 (Identificação,) PK UNICO
+  [IDX] IDOSO (IDOSO,)
+  [IDX] INSC (INSC,)
+  [IDX] NOME (NOME,)
+  [IDX] s_GUID (s_GUID,)
+
+TABELA: BaseConcurso2 | Registros: 5394
+  - Identificação | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Identificação2 | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ID INSCRIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - INSCRIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - INSCRIÇÃO COMPLETA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NOME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - INSC | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - IDADE | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - IDENT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Identidade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DIGITO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NASC | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESTADO ONDE NASCEU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RNE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - FILHOS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DATA DA EXPEDIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ENDERECO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COMPLEMENTO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - BAIRRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - MUNICIPIO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - UF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CEP | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TEL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CEL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TOTAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - POSICAO | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CARGO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESPECIALIDADE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SecratariO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QtEdital | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CorrespondênciaEnviada | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Acumulação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NDemitido | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Curriculo | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - email | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ContaBanco | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Compareceu | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Documentação | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Desistente | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Reclassificado | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NãoCompareceu | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_ColLineage | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital-Detalhamento | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Orgão Expedidor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESTADO EMISSOR | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PAÍS ONDE NASCEU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CIDADE ONDE NASCEU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nome da mãe | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESTADO CIVIL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Sexo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Num | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NIS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cor da Pele | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Escolaridade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vaga PNE 2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vaga PNE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vaga AFRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PNE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PCD SITUAÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CID | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Qual Necessidade Especial? | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cond Especial | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Qual condição Especial? | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - STATUS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TÍTULOS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CG | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PORT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - LSUS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CTP | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - IDOSO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - OBJETIVA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cota Racial | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CARGO 2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - MAT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NOTA FINAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoDocCandidato | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COMO FICOU SABENDO DO CERTAME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ETNIA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ENVIOU DOCUMENTAÇÃO2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ENVIOU TITULO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SITUAÇÃO2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SOLICITA NOME SOCIAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QUAL NOME SOCIAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CIDADE DE TRABALHO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CIDADE DE PROVA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PERÍODO DA PROVA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SOLICITOU ISENÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ID DA INSCRIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ID DO CADASTRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DATA DA APLICAÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COD DO CERTAME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - FOTO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - cli_ima | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Foto Doc F | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Foto Doc V | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CLASS PCD | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CLASS COTA RACIAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ProcessoSolicitação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ProcessoAdmissão | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CID (CID,)
+  [IDX] Edital (Edital,)
+  [IDX] EditalCARGOPOSICAO (Edital,CARGO,POSICAO,)
+  [IDX] EditalCARGOPOSICAO0 (Edital,CARGO,POSICAO,)
+  [IDX] EditalCARGOPOSICAO1 (Edital,CARGO,POSICAO,)
+  [IDX] EditalCARGOPOSICAO2 (Edital,CARGO,POSICAO,)
+  [IDX] ID DA INSCRIÇÃO (ID DA INSCRIÇÃO,)
+  [IDX] ID DO CADASTRO (ID DO CADASTRO,)
+  [IDX] ID INSCRIÇÃO (ID INSCRIÇÃO,)
+  [IDX] IDADE (IDADE,)
+  [IDX] IDENT (IDENT,)
+  [IDX] Identidade (Identidade,)
+  [IDX] Identificação (Identificação2,)
+  [IDX] Identificação1 (Identificação,) PK UNICO
+  [IDX] IDOSO (IDOSO,)
+  [IDX] INSC (INSC,)
+  [IDX] NOME (NOME,)
+  [IDX] s_GUID (s_GUID,)
+
+TABELA: BaseConcursoTotal  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 35703
+  - Identificação | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Identificação2 | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ID INSCRIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - INSCRIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - INSCRIÇÃO COMPLETA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NOME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - INSC | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - IDADE | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - IDENT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Identidade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DIGITO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NASC | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESTADO ONDE NASCEU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RNE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - FILHOS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DATA DA EXPEDIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ENDERECO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COMPLEMENTO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - BAIRRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - MUNICIPIO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - UF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CEP | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TEL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CEL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TOTAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - POSICAO | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CARGO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESPECIALIDADE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SecratariO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QtEdital | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CorrespondênciaEnviada | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Acumulação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NDemitido | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Curriculo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - email | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ContaBanco | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Compareceu | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Documentação | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Desistente | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Reclassificado | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NãoCompareceu | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_ColLineage | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital-Detalhamento | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Orgão Expedidor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESTADO EMISSOR | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PAÍS ONDE NASCEU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CIDADE ONDE NASCEU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nome da mãe | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESTADO CIVIL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Sexo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Num | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NIS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cor da Pele | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Escolaridade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vaga PNE 2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vaga PNE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vaga AFRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PNE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PCD SITUAÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CID | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Qual Necessidade Especial? | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cond Especial | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Qual condição Especial? | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - STATUS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TÍTULOS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CG | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PORT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - LSUS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CTP | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - IDOSO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - OBJETIVA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cota Racial | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CARGO 2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - MAT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NOTA FINAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoDocCandidato | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COMO FICOU SABENDO DO CERTAME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ETNIA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ENVIOU DOCUMENTAÇÃO2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ENVIOU TITULO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SITUAÇÃO2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SOLICITA NOME SOCIAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QUAL NOME SOCIAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CIDADE DE TRABALHO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CIDADE DE PROVA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PERÍODO DA PROVA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SOLICITOU ISENÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ID DA INSCRIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ID DO CADASTRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DATA DA APLICAÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COD DO CERTAME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - FOTO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - cli_ima | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Foto Doc F | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Foto Doc V | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CLASS PCD | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CLASS COTA RACIAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ProcessoSolicitação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ProcessoAdmissão | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CID (CID,)
+  [IDX] ID DA INSCRIÇÃO (ID DA INSCRIÇÃO,)
+  [IDX] ID DO CADASTRO (ID DO CADASTRO,)
+  [IDX] ID INSCRIÇÃO (ID INSCRIÇÃO,)
+  [IDX] IDADE (IDADE,)
+  [IDX] IDENT (IDENT,)
+  [IDX] Identidade (Identidade,)
+  [IDX] Identificação (Identificação,) PK UNICO
+  [IDX] Identificação2 (Identificação2,)
+  [IDX] IDOSO (IDOSO,)
+  [IDX] s_GUID (s_GUID,)
+
+TABELA: BaseConcursoTotal2 | Registros: 35703
+  - Identificação | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Identificação2 | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ID INSCRIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - INSCRIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - INSCRIÇÃO COMPLETA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NOME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - INSC | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - IDADE | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - IDENT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Identidade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DIGITO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NASC | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESTADO ONDE NASCEU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RNE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - FILHOS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DATA DA EXPEDIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ENDERECO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COMPLEMENTO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - BAIRRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - MUNICIPIO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - UF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CEP | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TEL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CEL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TOTAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - POSICAO | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CARGO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESPECIALIDADE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SecratariO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QtEdital | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CorrespondênciaEnviada | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Acumulação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NDemitido | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Curriculo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - email | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ContaBanco | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Compareceu | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Documentação | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Desistente | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Reclassificado | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NãoCompareceu | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_ColLineage | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital-Detalhamento | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Orgão Expedidor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESTADO EMISSOR | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PAÍS ONDE NASCEU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CIDADE ONDE NASCEU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nome da mãe | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ESTADO CIVIL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Sexo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Num | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NIS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cor da Pele | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Escolaridade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vaga PNE 2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vaga PNE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vaga AFRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PNE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PCD SITUAÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CID | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Qual Necessidade Especial? | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cond Especial | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Qual condição Especial? | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - STATUS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TÍTULOS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CG | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PORT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - LSUS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CTP | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - IDOSO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - OBJETIVA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cota Racial | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CARGO 2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - MAT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NOTA FINAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoDocCandidato | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COMO FICOU SABENDO DO CERTAME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ETNIA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ENVIOU DOCUMENTAÇÃO2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ENVIOU TITULO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SITUAÇÃO2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SOLICITA NOME SOCIAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QUAL NOME SOCIAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CIDADE DE TRABALHO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CIDADE DE PROVA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PERÍODO DA PROVA | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SOLICITOU ISENÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ID DA INSCRIÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ID DO CADASTRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DATA DA APLICAÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COD DO CERTAME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - FOTO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - cli_ima | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Foto Doc F | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Foto Doc V | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CLASS PCD | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CLASS COTA RACIAL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ProcessoSolicitação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ProcessoAdmissão | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CID (CID,)
+  [IDX] ID DA INSCRIÇÃO (ID DA INSCRIÇÃO,)
+  [IDX] ID DO CADASTRO (ID DO CADASTRO,)
+  [IDX] ID INSCRIÇÃO (ID INSCRIÇÃO,)
+  [IDX] IDADE (IDADE,)
+  [IDX] IDENT (IDENT,)
+  [IDX] Identidade (Identidade,)
+  [IDX] Identificação (Identificação,) PK UNICO
+  [IDX] Identificação2 (Identificação2,)
+  [IDX] IDOSO (IDOSO,)
+  [IDX] s_GUID (s_GUID,)
+
+TABELA: CaminhoFotos  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 28912
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - cli_ima | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Foto Doc F | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Foto Doc V | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: CaminhoFotos2 | Registros: 28912
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - cli_ima | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Foto Doc F | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Foto Doc V | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: ContratoEstagio  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 647
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataInicio | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataFinal | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Prazo | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - valorTransporte | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - valorCiee | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Contrato | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - valorBolsa | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - LocalEstágio | tipo=10 | tam=25 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretario | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - contaBanco | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Duracao6meses | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Duracao12meses | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - status | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Tutor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataInicioTrabalho | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ObservContrato | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CódigoDataFinal (Código,DataFinal,)
+  [IDX] Contrato (Contrato,)
+  [IDX] CPF (CPF,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+  [IDX] Tutor (Tutor,)
+
+TABELA: ContratoEstagio2 | Registros: 640
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataInicio | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataFinal | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Prazo | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - valorTransporte | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - valorCiee | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Contrato | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - valorBolsa | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - LocalEstágio | tipo=10 | tam=25 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretario | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - contaBanco | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Duracao6meses | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Duracao12meses | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - status | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Tutor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataInicioTrabalho | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ObservContrato | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CódigoDataFinal (Código,DataFinal,)
+  [IDX] Contrato (Contrato,)
+  [IDX] CPF (CPF,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+  [IDX] Tutor (Tutor,)
+
+TABELA: DadosOportunidade  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 3
+  - Código Oportunidade | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Memo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataMemo | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NumeroVagas | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Sexo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CursoSolicitado1 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CursoSolicitado2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Escolaridade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Periodo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - AnoOportunidade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - AtividadesOportunidade1 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - AtividadesOportunidade2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - AtividadesOportunidade3 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RequisitosDesejaveis | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DuraçaoEstagio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - HorarioEstagio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - OutrasInformaçoes | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - EndereçoEstagio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ValorBolsa | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ValorAuxilioTransporte | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Beneficio | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - FormaContatoCantidato | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Observaçao | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ProcurarPor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Telefone | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Email | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NumeroConvenio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código Oportunidade,) PK UNICO
+
+TABELA: DadosOportunidade2 | Registros: 3
+  - Código Oportunidade | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Memo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataMemo | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NumeroVagas | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Sexo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CursoSolicitado1 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CursoSolicitado2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Escolaridade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Periodo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - AnoOportunidade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - AtividadesOportunidade1 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - AtividadesOportunidade2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - AtividadesOportunidade3 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RequisitosDesejaveis | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DuraçaoEstagio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - HorarioEstagio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - OutrasInformaçoes | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - EndereçoEstagio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ValorBolsa | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ValorAuxilioTransporte | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Beneficio | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - FormaContatoCantidato | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Observaçao | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ProcurarPor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Telefone | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Email | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NumeroConvenio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código Oportunidade,) PK UNICO
+
+TABELA: DetalhesSolicitacao  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 225
+  - ID | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CodigoSolicitacao | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Processo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CargoSolicitado (CargoSolicitado,)
+  [IDX] CodigoSolicitacao (CodigoSolicitacao,)
+  [IDX] PrimaryKey (ID,) PK UNICO
+
+TABELA: DetalhesSolicitacao2 | Registros: 224
+  - ID | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CodigoSolicitacao | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Processo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CargoSolicitado (CargoSolicitado,)
+  [IDX] CodigoSolicitacao (CodigoSolicitacao,)
+  [IDX] PrimaryKey (ID,) PK UNICO
+
+TABELA: Documentos  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 3523
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - Documento | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Numeração | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Data | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Inscrição | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Numero | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoDoc | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Gen_TextoDoc | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - Aen_TextoDoc | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ProcessoSolicitação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CódigoData (Código,Data,)
+  [IDX] Data (Data,)
+  [IDX] Identificação (Inscrição,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+  [IDX] ProcessoSolicitação (ProcessoSolicitação,)
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: Documentos1  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 2137
+  - tipoDocumento | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataDocumento | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Destinatário | tipo=10 | tam=250 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - processo | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - texto | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CódDocumento | tipo=4 | tam=4 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  - numeração | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - NumDocumento | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - tratamento | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - informar pena? | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Comentário | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Gen_Comentário | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Gen_texto | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - Aen_Comentário | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Aen_texto | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] numeração (numeração,) UNICO
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: Documentos12 | Registros: 2131
+  - tipoDocumento | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataDocumento | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Destinatário | tipo=10 | tam=250 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - processo | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - texto | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CódDocumento | tipo=4 | tam=4 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  - numeração | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - NumDocumento | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - tratamento | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - informar pena? | tipo=1 | tam=1 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Comentário | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Gen_Comentário | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Gen_texto | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - Aen_Comentário | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Aen_texto | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] numeração (numeração,) UNICO
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: Documentos3 | Registros: 3432
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - Documento | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Numeração | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Data | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Inscrição | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Numero | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoDoc | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Gen_TextoDoc | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - Aen_TextoDoc | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ProcessoSolicitação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CódigoData (Código,Data,)
+  [IDX] Data (Data,)
+  [IDX] Identificação (Inscrição,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+  [IDX] ProcessoSolicitação (ProcessoSolicitação,)
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: DocuOficioMemo  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 1
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Insc | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Conteudo | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Data | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: DocuOficioMemo2 | Registros: 1
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Insc | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Conteudo | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Data | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: Edital  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 153
+  - Identificação | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - CARGOS / SECRETARIAS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Escolaridade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - carga horária | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - OBRAS | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ADM | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - GOV/TR | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - FIN | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - AGR | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - EDU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ASDH | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - AECTEEL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COMUN | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PROC | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CINT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SPS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SAUDE | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Total desviado | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Total solicitado | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Total Cargos | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cargos ocupa | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Após concurso | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SALDO VAGAS | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Chamada inicial | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NIVEL | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Sal Estat | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DESP ESTAT | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ###### | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] Identificação (Identificação,) PK UNICO
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: Edital2 | Registros: 153
+  - Identificação | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - CARGOS / SECRETARIAS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Escolaridade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - carga horária | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - OBRAS | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ADM | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - GOV/TR | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - FIN | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - AGR | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - EDU | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ASDH | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - AECTEEL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - COMUN | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - PROC | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CINT | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SPS | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SAUDE | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Total desviado | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Total solicitado | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Total Cargos | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cargos ocupa | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Após concurso | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - SALDO VAGAS | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Chamada inicial | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NIVEL | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Sal Estat | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DESP ESTAT | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ###### | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] Identificação (Identificação,) PK UNICO
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: Estagiarios  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 411
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nr | tipo=7 | tam=8 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  - Nome | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RG | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretária | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Supervisor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Lotação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Curso | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Turno | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Polo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Bairro | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Telefone | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - E-mail | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Deficiente | tipo=1 | tam=1 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  - Filhos | tipo=7 | tam=8 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  - Inicio do estagio | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Fim do estagio | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Obs | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Periodo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Sexo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Inicio | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Fim | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Inscrição CIEE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Endereço | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cidade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CEP | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - UF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Data de Nascimento | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TUTOR NOME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TUTOR CARGO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TUTOR FORMAÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TUTOR EMAIL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TUTOR CELULAR | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TUTOR REGISTRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - 1 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - 2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - 3 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Status | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - LocalEstágio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretario | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ValorBolsaEstagio | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Observacao | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - UltimaFolhaPonto | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ContaBanco | tipo=10 | tam=29 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataDoRegistro | tipo=8 | tam=8 | obrig=Falso | padrao==Date() | regra= | desc= | combo=
+  - ObservaçãoStatus | tipo=10 | tam=33 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TipoRenumeração | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - fotoEstagiario | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CPF (CPF,)
+  [IDX] Nome (Nome,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: Estagiarios2 | Registros: 408
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nr | tipo=7 | tam=8 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  - Nome | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RG | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretária | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Supervisor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Lotação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Curso | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Turno | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Polo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Bairro | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Telefone | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - E-mail | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Deficiente | tipo=1 | tam=1 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  - Filhos | tipo=7 | tam=8 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  - Inicio do estagio | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Fim do estagio | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Obs | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Periodo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Sexo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Inicio | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Fim | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Inscrição CIEE | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Endereço | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cidade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CEP | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - UF | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Data de Nascimento | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TUTOR NOME | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TUTOR CARGO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TUTOR FORMAÇÃO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TUTOR EMAIL | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TUTOR CELULAR | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TUTOR REGISTRO | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - 1 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - 2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - 3 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Status | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - LocalEstágio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretario | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ValorBolsaEstagio | tipo=5 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Observacao | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - UltimaFolhaPonto | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ContaBanco | tipo=10 | tam=29 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataDoRegistro | tipo=8 | tam=8 | obrig=Falso | padrao==Date() | regra= | desc= | combo=
+  - ObservaçãoStatus | tipo=10 | tam=33 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TipoRenumeração | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - fotoEstagiario | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CPF (CPF,)
+  [IDX] Nome (Nome,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: Exames  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 0
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - Exames | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Data | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Candidato | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cargo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código,) PK UNICO
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: Exames2 | Registros: 0
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - Exames | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Data | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Candidato | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cargo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código,) PK UNICO
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: FolhaPagamentoMensal  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 0
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF_freq | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ano | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - mês | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - dia | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - horaEntrada | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - horaSaida | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - faltas | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - diasTrabalhados | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Observações | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NunMemoPag | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - memoDatPag | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - mesPag | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - anoPag | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nr | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nome | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - LocalEstágio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Curso | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ContaBanco | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataInicio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataFinal | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CalcValor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: FolhaPagamentoMensal2 | Registros: 0
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF_freq | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ano | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - mês | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - dia | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - horaEntrada | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - horaSaida | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - faltas | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - diasTrabalhados | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Observações | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NunMemoPag | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - memoDatPag | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - mesPag | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - anoPag | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nr | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nome | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - LocalEstágio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Curso | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ContaBanco | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataInicio | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataFinal | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CalcValor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: FolhaPagEstagiário  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 183
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - anoPag | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - mesPag | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NunMemoPag | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoDocPag | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - memoDatPag | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - finalizada | tipo=1 | tam=1 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  [IDX] anoPag (anoPag,mesPag,)
+  [IDX] anoPagCódigo (anoPag,Código,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: FolhaPagEstagiário2 | Registros: 181
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - anoPag | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - mesPag | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NunMemoPag | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoDocPag | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - memoDatPag | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - finalizada | tipo=1 | tam=1 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  [IDX] anoPag (anoPag,mesPag,)
+  [IDX] anoPagCódigo (anoPag,Código,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: Frequencia  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 4836
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF-freq | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ano | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - mês | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - dia | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - horaEntrada | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - horaSaida | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Observações | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - faltas | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - diasTrabalhados | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - HorasTrabalhadas | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - memoPag | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - dataPag | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Férias | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NumeroContrato2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NumeroContrato | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] ano (ano,mês,)
+  [IDX] CPF-freq (CPF-freq,)
+  [IDX] diaano (dia,ano,)
+  [IDX] mês (mês,)
+  [IDX] NumeroContrato (NumeroContrato,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: Frequencia2 | Registros: 4408
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF-freq | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ano | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - mês | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - dia | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - horaEntrada | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - horaSaida | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Observações | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - faltas | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - diasTrabalhados | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - HorasTrabalhadas | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - memoPag | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - dataPag | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Férias | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NumeroContrato2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NumeroContrato | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] ano (ano,mês,)
+  [IDX] CPF-freq (CPF-freq,)
+  [IDX] diaano (dia,ano,)
+  [IDX] mês (mês,)
+  [IDX] NumeroContrato (NumeroContrato,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: Secretarias  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 0
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - Secretarias | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - vagas | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código,) PK UNICO
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: Secretarias2 | Registros: 0
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - Secretarias | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - vagas | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código,) PK UNICO
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: Solicitacoes  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 120
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Memo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataMemo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NumeroVagas | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Processo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Outras informações | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] Edital (Edital,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+  [IDX] Processo (Processo,)
+
+TABELA: Solicitacoes2 | Registros: 117
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Memo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataMemo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NumeroVagas | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Processo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Outras informações | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Edital | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] Edital (Edital,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+  [IDX] Processo (Processo,)
+
+TABELA: SolicitaçõesSecretarias  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 2
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Memo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataMemo | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NumeroVagas | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Processo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado1 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada1 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada2 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado3 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada3 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado4 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada4 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado5 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada5 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado6 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada6 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado7 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada7 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado8 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada8 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado9 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada9 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado10 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada10 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado11 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada11 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado12 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada12 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado13 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada13 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado14 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada14 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado15 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada15 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado16 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada16 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado17 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada17 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado18 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada18 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado19 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada19 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado20 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada20 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado21 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada21 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: SolicitaçõesSecretarias2 | Registros: 2
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Memo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - DataMemo | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - NumeroVagas | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Processo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado1 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada1 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado2 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada2 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado3 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada3 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado4 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada4 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado5 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada5 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado6 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada6 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado7 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada7 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado8 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada8 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado9 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada9 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado10 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada10 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado11 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada11 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado12 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada12 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado13 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada13 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado14 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada14 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado15 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada15 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado16 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada16 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado17 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada17 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado18 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada18 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado19 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada19 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado20 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada20 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CargoSolicitado21 | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - QuantidadeSolicitada21 | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: status  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 2
+  - status | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - destinatário | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: status2 | Registros: 2
+  - status | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - destinatário | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+
+TABELA: Switchboard Items  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 1
+  - SwitchboardID | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ItemNumber | tipo=3 | tam=2 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  - ItemText | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Command | tipo=3 | tam=2 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Argument | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (SwitchboardID,ItemNumber,) PK UNICO
+
+TABELA: Switchboard Items2 | Registros: 1
+  - SwitchboardID | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - ItemNumber | tipo=3 | tam=2 | obrig=Falso | padrao=0 | regra= | desc= | combo=
+  - ItemText | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Command | tipo=3 | tam=2 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Argument | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] PrimaryKey (SwitchboardID,ItemNumber,) PK UNICO
+
+TABELA: TabelaCargosVagas  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 168
+  - Identificação | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cargos Efetivos | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nível | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Total | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Ocupados | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - VagosManual | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Carga Horária Semanal | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Escolaridade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Observações | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vagos | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] Cargos Efetivos (Cargos Efetivos,)
+  [IDX] Identificação (Identificação,) PK UNICO
+
+TABELA: TabelaCargosVagas2 | Registros: 168
+  - Identificação | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cargos Efetivos | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nível | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Total | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Ocupados | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - VagosManual | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Carga Horária Semanal | tipo=7 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Escolaridade | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Observações | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Vagos | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] Cargos Efetivos (Cargos Efetivos,)
+  [IDX] Identificação (Identificação,) PK UNICO
+
+TABELA: TextoDocAdmissao  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 796
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoDocAdmissao | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CodIdentificacao | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Data | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoWhatsapp | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CodIdentificacao (CodIdentificacao,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: TextoDocAdmissao2 | Registros: 780
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoDocAdmissao | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CodIdentificacao | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Data | tipo=8 | tam=8 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - TextoWhatsapp | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] CodIdentificacao (CodIdentificacao,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: TipoDocumento  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 16
+  - tipoDocumento | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - sequencia | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - OrgãoDestinatário | tipo=10 | tam=250 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - EndDestinátario | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RespDestinatário | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - destinatário | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+  [IDX] sequencia (sequencia,) UNICO
+
+TABELA: TipoDocumento2 | Registros: 16
+  - tipoDocumento | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - sequencia | tipo=4 | tam=4 | obrig=Falso | padrao=GenUniqueID() | regra= | desc= | combo=
+  - OrgãoDestinatário | tipo=10 | tam=250 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - EndDestinátario | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - RespDestinatário | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - destinatário | tipo=10 | tam=50 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_GUID | tipo=15 | tam=16 | obrig=Falso | padrao=GenGUID() | regra= | desc= | combo=
+  - s_ColLineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Generation | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - s_Lineage | tipo=11 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] s_Generation (s_Generation,)
+  [IDX] s_GUID (s_GUID,) UNICO
+  [IDX] sequencia (sequencia,) UNICO
+
+TABELA: Tutor  [VINCULADA: ;DATABASE=C:\Users\Augusto\OneDrive\Desktop\Sistema do RH_be.accdb] | Registros: 90
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nome | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Formação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Registro | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Email | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Celular | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cargo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Local | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Atividades1 | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Atividades2 | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Atividades3 | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF-tutor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] Nome (Nome,)
+  [IDX] PrimaryKey (Código,) PK UNICO
+
+TABELA: Tutor2 | Registros: 88
+  - Código | tipo=4 | tam=4 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Nome | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Formação | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Registro | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Email | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Celular | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Cargo | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Local | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Secretaria | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Atividades1 | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Atividades2 | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - Atividades3 | tipo=12 | tam=0 | obrig=Falso | padrao= | regra= | desc= | combo=
+  - CPF-tutor | tipo=10 | tam=255 | obrig=Falso | padrao= | regra= | desc= | combo=
+  [IDX] Nome (Nome,)
+  [IDX] PrimaryKey (Código,) PK UNICO

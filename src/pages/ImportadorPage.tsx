@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -8,20 +9,27 @@ import {
   FileSpreadsheet,
   KeyRound,
   Loader2,
+  RefreshCw,
   ShieldCheck,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import type { PerfilUsuario, UsuarioPerfil } from '../types/database.ts';
 import {
-  executarImportacaoEmLote,
+  analisarSincronizacaoPlanilha,
+  detectarDestinoPlanilhaAutomatico,
+  executarSincronizacaoPlanilha,
   lerArquivoPlanilha,
-  validarPreviaImportacao,
+  type AcaoLinhaSync,
   type DestinoImportacao,
+  type ModoSincronizacaoPlanilha,
+  type ResultadoExecucaoImportacao,
   type ResultadoPreviaImportacao,
 } from '../services/spreadsheetImporter.ts';
 import {
   DESTINO_ACCDB_META,
   detectarDestinoTabelaAccess,
+  enriquecerTabelasAccessRelacional,
   enviarArquivoAccdbParaLeitura,
   executarMigracaoCompletaAccdb,
   mapearTabelaAccdb,
@@ -48,30 +56,42 @@ interface DestinoMeta {
 const DESTINOS_PLANILHA: DestinoMeta[] = [
   {
     id: 'candidatos',
-    titulo: 'Candidatos de Concursos / PSS',
-    descricao: 'Importação de planilhas de bancas organizadoras ou tabelas exportadas do Access.',
+    titulo: 'Candidatos de Concursos / PSS (incl. Convocações)',
+    descricao:
+      'Compatível com 01_Candidatos_Completo.xlsx (VBA Access) ou planilhas de banca. Reconcilia por CPF + Edital + Cargo sem duplicar.',
     colunasExemplo:
-      'Nome, CPF, Cargo, Edital, Inscricao, Posicao, Class Cota Racial, Class PcD, Nota, Email, Telefone',
+      'Nome, CPF, Cargo, Edital, PosicaoAmpla, PosicaoCotaRacial, PosicaoPcd, Convocado, StatusConsolidado, SecretariaDestino, ProcessoSolicitacao, DataUltimaConvocacao, EnderecoCompleto, Telefone',
+    roles: ['admin_rh', 'operador_concursos'],
+  },
+  {
+    id: 'solicitacoes',
+    titulo: 'Processos / Pleitos de Secretarias',
+    descricao:
+      'Compatível com 02_Processos_Secretarias_Completo.xlsx (VBA Access). Agrupa todos os cargos de cada processo e sincroniza vagas solicitadas e atendidas.',
+    colunasExemplo:
+      'ProtocoloProcesso, Secretaria, DataSolicitacao, Memo, Edital, CargoSolicitado, QuantidadeSolicitada, QuantidadeAtendidaEstimada',
     roles: ['admin_rh', 'operador_concursos'],
   },
   {
     id: 'cargos_vagas',
     titulo: 'Quadro de Cargos e Vagas',
-    descricao: 'Importação da Tabela de Cargos e Vagas (Total, Ocupados, Escolaridade).',
-    colunasExemplo: 'Codigo, Cargo, Total, Ocupados, Escolaridade',
+    descricao:
+      'Compatível com 03_Cargos_Vagas.xlsx. Atualiza totais, vagas ocupadas, carga horária e escolaridade sem duplicar cargos.',
+    colunasExemplo: 'Codigo, Cargo, TotalVagas, VagasOcupadas, CargaHoraria, Escolaridade',
     roles: ['admin_rh', 'operador_concursos'],
   },
   {
     id: 'estagiarios',
     titulo: 'Estagiários (CIEE)',
-    descricao: 'Importação em lote do cadastro de estagiários ativos com validação de CPF.',
-    colunasExemplo: 'Nome, CPF, Secretaria, Curso, Instituicao, PcD, Regime, Meses Acumulados',
+    descricao: 'Sincroniza cadastro de estagiários por CPF completando dados faltantes.',
+    colunasExemplo:
+      'Nome, CPF, Secretaria, Curso, Instituicao, PcD, Regime, Meses Acumulados, Telefone, Endereco',
     roles: ['admin_rh', 'operador_estagios'],
   },
   {
     id: 'apenados',
     titulo: 'Serviços Comunitários (Apenados TJ-RJ)',
-    descricao: 'Importação de prestadores com cálculo automático da data final prevista da pena.',
+    descricao: 'Sincroniza prestadores por CPF + Processo Judicial com cálculo da data final prevista.',
     colunasExemplo:
       'Nome, CPF, Processo, Vara, Secretaria, Local, Dt Inicio, Tempo da Pena, Carga Horaria, Horas Cumpridas',
     roles: ['admin_rh', 'operador_comunitario'],
@@ -80,8 +100,10 @@ const DESTINOS_PLANILHA: DestinoMeta[] = [
 
 const DESTINOS_ACCDB_LISTA = Object.keys(DESTINO_ACCDB_META) as DestinoAccdb[];
 
+type FiltroPreviaPlanilha = 'todos' | AcaoLinhaSync;
+
 export function ImportadorPage({ perfil, onNotify, onContextSummary }: ImportadorPageProps) {
-  const [modoImportador, setModoImportador] = useState<'accdb' | 'planilha'>('accdb');
+  const [modoImportador, setModoImportador] = useState<'planilha' | 'accdb'>('planilha');
 
   // =========================================================================
   // ESTADO: MIGRADOR DIRETO DE ACCESS (.accdb / .mdb)
@@ -127,7 +149,7 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
   }, [previasAccdb]);
 
   // =========================================================================
-  // ESTADO: PLANILHA AVULSA (.xlsx / .csv / .json)
+  // ESTADO: IMPORTADOR INTELIGENTE DE PLANILHAS (.xlsx / .csv / .json)
   // =========================================================================
   const destinosPlanilhaPermitidos = useMemo(
     () => DESTINOS_PLANILHA.filter((d) => d.roles.includes(perfil.perfil)),
@@ -136,18 +158,35 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
   const [destinoPlanilha, setDestinoPlanilha] = useState<DestinoImportacao>(
     destinosPlanilhaPermitidos[0]?.id ?? 'candidatos'
   );
+  const [modoSyncPlanilha, setModoSyncPlanilha] = useState<ModoSincronizacaoPlanilha>(
+    'completar_e_corrigir'
+  );
   const [editalPadraoPlanilha, setEditalPadraoPlanilha] = useState(
     'MUNICÍPIO DE RIO CLARO - CONCURSO PÚBLICO - 01/2023'
   );
   const [nomeArquivoPlanilha, setNomeArquivoPlanilha] = useState('');
+  const [rowsPlanilhaBrutas, setRowsPlanilhaBrutas] = useState<Record<string, unknown>[]>([]);
   const [lendoPlanilha, setLendoPlanilha] = useState(false);
   const [importandoPlanilha, setImportandoPlanilha] = useState(false);
+  const [etapaSyncPlanilha, setEtapaSyncPlanilha] = useState('');
   const [previaPlanilha, setPreviaPlanilha] = useState<ResultadoPreviaImportacao | null>(null);
+  const [filtroPrevia, setFiltroPrevia] = useState<FiltroPreviaPlanilha>('todos');
+  const [removerDuplicatasAntigas, setRemoverDuplicatasAntigas] = useState(true);
+  const [resultadoSyncPlanilha, setResultadoSyncPlanilha] =
+    useState<ResultadoExecucaoImportacao | null>(null);
   const planilhaInputRef = useRef<HTMLInputElement | null>(null);
+
+  const ehAdmin = perfil.perfil === 'admin_rh';
 
   const destinoPlanilhaAtual =
     destinosPlanilhaPermitidos.find((d) => d.id === destinoPlanilha) ??
     destinosPlanilhaPermitidos[0];
+
+  const linhasFiltradasPrevia = useMemo(() => {
+    if (!previaPlanilha) return [];
+    if (filtroPrevia === 'todos') return previaPlanilha.linhas;
+    return previaPlanilha.linhas.filter((l) => l.acao === filtroPrevia);
+  }, [previaPlanilha, filtroPrevia]);
 
   useEffect(() => {
     if (modoImportador === 'accdb') {
@@ -160,9 +199,13 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
       );
     } else {
       onContextSummary(
-        `Importador de Planilhas (.xlsx, .csv, .json). Destino: ${
+        `Importador Inteligente de Planilhas (.xlsx, .csv, .json). Destino: ${
           destinoPlanilhaAtual?.titulo || destinoPlanilha
-        }.`
+        }${
+          previaPlanilha
+            ? ` · Prévia: ${previaPlanilha.novos} novos, ${previaPlanilha.atualizar} a completar/corrigir, ${previaPlanilha.identicos} idênticos.`
+            : '.'
+        }`
       );
     }
   }, [
@@ -171,6 +214,7 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
     totaisAccdb,
     destinoPlanilha,
     destinoPlanilhaAtual,
+    previaPlanilha,
     onContextSummary,
   ]);
 
@@ -196,10 +240,13 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
           setPercentualLeituraAccdb(Math.max(0, Math.min(100, Math.round(pct))));
         }
       });
-      setTabelasAccdb(parsed.tables);
+
+      // Cruzamento relacional automático (BaseConcurso + Documentos + TextoDocAdmissao; Solicitacoes + DetalhesSolicitacao)
+      const enriquecidas = enriquecerTabelasAccessRelacional(parsed.tables);
+      setTabelasAccdb(enriquecidas);
 
       const autoMap: Record<string, DestinoAccdb> = {};
-      for (const tbl of parsed.tables) {
+      for (const tbl of enriquecidas) {
         autoMap[tbl.name] = detectarDestinoTabelaAccess(tbl, perfil.perfil);
       }
       setMapaDestinos(autoMap);
@@ -207,7 +254,7 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
       const qtdMapeadas = Object.values(autoMap).filter((v) => v !== 'ignorar').length;
       onNotify(
         'sucesso',
-        `Banco Access lido em memória: ${parsed.totalTables} tabela(s) encontrada(s), ${qtdMapeadas} mapeada(s) automaticamente.`
+        `Banco Access lido e cruzado automaticamente: ${parsed.totalTables} tabela(s), ${qtdMapeadas} mapeada(s) (cópias *2/*3 e base total descartadas).`
       );
     } catch (err) {
       setTabelasAccdb([]);
@@ -228,7 +275,7 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
     if (totaisAccdb.validosUnicos === 0) return;
     setMigrandoAccdb(true);
     setResultadoMigracao(null);
-    setEtapaMigracao('Preparando índices e verificando registros existentes...');
+    setEtapaMigracao('Preparando índices e reconciliando registros existentes...');
 
     try {
       const resultado = await executarMigracaoCompletaAccdb({
@@ -253,29 +300,75 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
   }
 
   // =========================================================================
-  // HANDLERS: PLANILHA AVULSA (.xlsx / .csv / .json)
+  // HANDLERS: IMPORTADOR INTELIGENTE DE PLANILHAS (.xlsx / .csv / .json)
   // =========================================================================
+
+  async function rodarAnalisePlanilha(
+    rows: Record<string, unknown>[],
+    destino: DestinoImportacao,
+    modo: ModoSincronizacaoPlanilha,
+    editalPadrao: string
+  ) {
+    setLendoPlanilha(true);
+    setResultadoSyncPlanilha(null);
+    try {
+      const resultado = await analisarSincronizacaoPlanilha({
+        rows,
+        destino,
+        modo,
+        editalPadrao,
+      });
+      setPreviaPlanilha(resultado);
+      setFiltroPrevia('todos');
+      onNotify(
+        'info',
+        `Prévia reconciliada com o banco: ${resultado.novos} novo(s), ${resultado.atualizar} a completar/corrigir e ${resultado.identicos} idêntico(s).`
+      );
+    } catch (err) {
+      setPreviaPlanilha(null);
+      onNotify(
+        'erro',
+        err instanceof Error ? err.message : 'Erro ao comparar a planilha com os dados atuais.'
+      );
+    } finally {
+      setLendoPlanilha(false);
+    }
+  }
 
   async function handleSelecionarPlanilha(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     setLendoPlanilha(true);
     setNomeArquivoPlanilha(file.name);
+    setResultadoSyncPlanilha(null);
     try {
       const rows = await lerArquivoPlanilha(file);
       if (rows.length === 0) {
         onNotify('erro', 'O arquivo selecionado não contém linhas de dados.');
+        setRowsPlanilhaBrutas([]);
         setPreviaPlanilha(null);
         return;
       }
-      const resultado = validarPreviaImportacao(rows, destinoPlanilha, editalPadraoPlanilha);
-      setPreviaPlanilha(resultado);
-      onNotify(
-        'info',
-        `Arquivo lido: ${resultado.validas} linha(s) válida(s) e ${resultado.invalidas} com pendência.`
-      );
+      setRowsPlanilhaBrutas(rows);
+
+      // Detecção automática do destino pela assinatura do arquivo (01/02/03 do VBA ou colunas)
+      const colunas = Object.keys(rows[0] || {});
+      const permitidosIds = destinosPlanilhaPermitidos.map((d) => d.id);
+      const destinoDetectado = detectarDestinoPlanilhaAutomatico(file.name, colunas, permitidosIds);
+      const destinoEfetivo = destinoDetectado ?? destinoPlanilha;
+      if (destinoDetectado && destinoDetectado !== destinoPlanilha) {
+        setDestinoPlanilha(destinoDetectado);
+        const meta = DESTINOS_PLANILHA.find((d) => d.id === destinoDetectado);
+        onNotify(
+          'info',
+          `Destino ajustado automaticamente para "${meta?.titulo || destinoDetectado}" conforme as colunas do arquivo.`
+        );
+      }
+
+      await rodarAnalisePlanilha(rows, destinoEfetivo, modoSyncPlanilha, editalPadraoPlanilha);
     } catch (err) {
       setPreviaPlanilha(null);
+      setRowsPlanilhaBrutas([]);
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao ler o arquivo selecionado.');
     } finally {
       setLendoPlanilha(false);
@@ -283,37 +376,68 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
   }
 
   async function handleConfirmarImportacaoPlanilha() {
-    if (!previaPlanilha || previaPlanilha.validas === 0) return;
+    if (!previaPlanilha) return;
+    const totalAlteraveis = previaPlanilha.novos + previaPlanilha.atualizar;
+    const vaiLimparDuplicatas =
+      ehAdmin && removerDuplicatasAntigas && previaPlanilha.duplicatasNoBanco > 0;
+    if (totalAlteraveis === 0 && !vaiLimparDuplicatas) return;
+
     setImportandoPlanilha(true);
+    setEtapaSyncPlanilha('Aplicando sincronização inteligente no banco...');
     try {
-      const { importados } = await executarImportacaoEmLote(previaPlanilha);
+      const res = await executarSincronizacaoPlanilha({
+        previa: previaPlanilha,
+        removerDuplicatasAntigas: vaiLimparDuplicatas,
+        podeRemoverDuplicatas: ehAdmin,
+        onProgress: (msg) => setEtapaSyncPlanilha(msg),
+      });
+      setResultadoSyncPlanilha(res);
       onNotify(
         'sucesso',
-        `Importação concluída: ${importados} registro(s) gravado(s) em "${destinoPlanilhaAtual?.titulo}".`
+        `Sincronização concluída: ${res.novos} novo(s), ${res.atualizados} completado(s)/corrigido(s)${
+          res.duplicatasRemovidas > 0 ? ` e ${res.duplicatasRemovidas} duplicata(s) removida(s)` : ''
+        }.`
       );
       setPreviaPlanilha(null);
+      setRowsPlanilhaBrutas([]);
       setNomeArquivoPlanilha('');
       if (planilhaInputRef.current) planilhaInputRef.current.value = '';
     } catch (err) {
-      onNotify('erro', err instanceof Error ? err.message : 'Erro ao importar registros em lote.');
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao sincronizar registros em lote.');
     } finally {
       setImportandoPlanilha(false);
+      setEtapaSyncPlanilha('');
     }
   }
+
+  const totalAcoesPlanilha = previaPlanilha ? previaPlanilha.novos + previaPlanilha.atualizar : 0;
 
   return (
     <div className="space-y-6">
       {/* Cabeçalho + Seletor de Modo */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">Importação e Migração do Access 2010</h2>
+          <h2 className="text-xl font-bold text-slate-900">Importador Inteligente e Migração Access</h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            Carregue diretamente o arquivo <span className="font-mono text-slate-700">Sistema do RH_be.accdb</span>{' '}
-            sem duplicidades ou importe planilhas avulsas (.xlsx, .csv, .json).
+            Sincronize planilhas consolidadas do Access 2010 (.xlsx) completando dados faltantes e
+            corrigindo status sem duplicar registros, ou importe diretamente o arquivo{' '}
+            <span className="font-mono text-slate-700">.accdb</span>.
           </p>
         </div>
 
         <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 self-start">
+          <button
+            type="button"
+            onClick={() => setModoImportador('planilha')}
+            className={`px-3.5 py-2 text-sm font-medium rounded-md inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+              modoImportador === 'planilha'
+                ? 'bg-blue-900 text-white'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            Planilhas Inteligentes (.xlsx / .csv)
+          </button>
           <button
             type="button"
             onClick={() => setModoImportador('accdb')}
@@ -326,23 +450,462 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
             <Database className="w-4 h-4" />
             Migrador Direto (.accdb)
           </button>
-          <button
-            type="button"
-            onClick={() => setModoImportador('planilha')}
-            className={`px-3.5 py-2 text-sm font-medium rounded-md inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
-              modoImportador === 'planilha'
-                ? 'bg-blue-900 text-white'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-            }`}
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-            Planilhas (.xlsx / .csv)
-          </button>
         </div>
       </div>
 
       {/* =================================================================== */}
-      {/* ABA 1: MIGRADOR DIRETO DE MICROSOFT ACCESS (.accdb / .mdb)          */}
+      {/* ABA 1: IMPORTADOR INTELIGENTE DE PLANILHAS (.xlsx / .csv / .json)   */}
+      {/* =================================================================== */}
+      {modoImportador === 'planilha' && (
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <div>
+                <label
+                  htmlFor="select-destino"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  1. Destino no SGRH (auto-detectado ao escolher o arquivo)
+                </label>
+                <select
+                  id="select-destino"
+                  value={destinoPlanilha}
+                  onChange={(e) => {
+                    const novoDest = e.target.value as DestinoImportacao;
+                    setDestinoPlanilha(novoDest);
+                    if (rowsPlanilhaBrutas.length > 0) {
+                      void rodarAnalisePlanilha(
+                        rowsPlanilhaBrutas,
+                        novoDest,
+                        modoSyncPlanilha,
+                        editalPadraoPlanilha
+                      );
+                    }
+                  }}
+                  className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+                >
+                  {destinosPlanilhaPermitidos.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.titulo}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="select-modo-sync"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  2. Modo de reconciliação com dados já cadastrados
+                </label>
+                <select
+                  id="select-modo-sync"
+                  value={modoSyncPlanilha}
+                  onChange={(e) => {
+                    const novoModo = e.target.value as ModoSincronizacaoPlanilha;
+                    setModoSyncPlanilha(novoModo);
+                    if (rowsPlanilhaBrutas.length > 0) {
+                      void rodarAnalisePlanilha(
+                        rowsPlanilhaBrutas,
+                        destinoPlanilha,
+                        novoModo,
+                        editalPadraoPlanilha
+                      );
+                    }
+                  }}
+                  className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+                >
+                  <option value="completar_e_corrigir">
+                    Completar vazios e corrigir status (Recomendado)
+                  </option>
+                  <option value="sobrescrever_tudo">
+                    Sobrescrever existentes pela planilha
+                  </option>
+                  <option value="apenas_novos">
+                    Apenas inserir novos (pular já existentes)
+                  </option>
+                </select>
+              </div>
+
+              {destinoPlanilha === 'candidatos' ? (
+                <div>
+                  <label
+                    htmlFor="input-edital-padrao"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Edital padrão (se ausente na planilha)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="input-edital-padrao"
+                      type="text"
+                      value={editalPadraoPlanilha}
+                      onChange={(e) => setEditalPadraoPlanilha(e.target.value)}
+                      className="flex-1 min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                    {rowsPlanilhaBrutas.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void rodarAnalisePlanilha(
+                            rowsPlanilhaBrutas,
+                            destinoPlanilha,
+                            modoSyncPlanilha,
+                            editalPadraoPlanilha
+                          )
+                        }
+                        aria-label="Reanalisar planilha"
+                        className="min-h-[42px] px-3 border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50"
+                      >
+                        <RefreshCw className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-end">
+                  <p className="text-xs text-slate-500 pb-1.5">
+                    {destinoPlanilhaAtual?.descricao}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {destinoPlanilhaAtual && (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 text-xs text-slate-600 space-y-1">
+                <p className="text-slate-700">{destinoPlanilhaAtual.descricao}</p>
+                <p>
+                  <span className="font-semibold text-slate-800">Colunas reconhecidas: </span>
+                  <span className="font-mono">{destinoPlanilhaAtual.colunasExemplo}</span>
+                </p>
+              </div>
+            )}
+
+            <div className="border-2 border-dashed border-slate-300 hover:border-blue-900/50 rounded-xl p-6 flex flex-col sm:flex-row items-center justify-between gap-4 bg-slate-50/50 transition-colors">
+              <div className="flex items-start gap-3.5">
+                <FileSpreadsheet className="w-8 h-8 text-blue-900 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">
+                    {nomeArquivoPlanilha ||
+                      'Selecione 01_Candidatos_Completo.xlsx, 02_Processos_Secretarias_Completo.xlsx ou 03_Cargos_Vagas.xlsx'}
+                  </p>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    O importador compara cada linha com o banco atual antes de gravar, mostra
+                    exatamente quais campos serão completados ou corrigidos e evita duplicidades.
+                  </p>
+                </div>
+              </div>
+
+              <label
+                className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0 ${
+                  lendoPlanilha ? 'opacity-70 cursor-wait pointer-events-none' : 'cursor-pointer'
+                }`}
+              >
+                {lendoPlanilha ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Upload className="w-4 h-4" />
+                )}
+                <span>{lendoPlanilha ? 'Comparando com o banco...' : 'Escolher arquivo'}</span>
+                <input
+                  ref={planilhaInputRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv,.json"
+                  disabled={lendoPlanilha}
+                  onChange={handleSelecionarPlanilha}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* Confirmação após Sincronização */}
+          {resultadoSyncPlanilha && (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-5 space-y-2">
+              <div className="flex items-center gap-2 text-emerald-900 font-bold text-sm">
+                <CheckCircle2 className="w-5 h-5 text-emerald-700" />
+                Sincronização inteligente concluída e auditada
+              </div>
+              <p className="text-sm text-emerald-900 tabular-nums">
+                <strong>{resultadoSyncPlanilha.novos}</strong> novo(s) inserido(s) ·{' '}
+                <strong>{resultadoSyncPlanilha.atualizados}</strong> existente(s) completado(s)/corrigido(s) ·{' '}
+                <strong>{resultadoSyncPlanilha.identicos}</strong> já estavam atualizados
+                {resultadoSyncPlanilha.itensProcessoGravados > 0
+                  ? ` · ${resultadoSyncPlanilha.itensProcessoGravados} item(ns) de cargo sincronizados`
+                  : ''}
+                {resultadoSyncPlanilha.duplicatasRemovidas > 0
+                  ? ` · ${resultadoSyncPlanilha.duplicatasRemovidas} duplicata(s) antiga(s) removida(s)`
+                  : ''}
+                .
+              </p>
+            </div>
+          )}
+
+          {/* Prévia Inteligente de Reconciliação ("O que vai mudar") */}
+          {previaPlanilha && (
+            <div className="space-y-4">
+              {/* KPIs da Prévia */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs font-medium text-slate-500">A completar / corrigir</p>
+                  <p className="text-2xl font-bold text-blue-900 mt-1">
+                    {previaPlanilha.atualizar}
+                  </p>
+                  <p className="text-xs text-slate-500 mt-0.5">já existem e serão enriquecidos</p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs font-medium text-slate-500">Novos registros</p>
+                  <p className="text-2xl font-bold text-emerald-700 mt-1">
+                    {previaPlanilha.novos}
+                  </p>
+                  <p className="text-xs text-slate-500 mt-0.5">inéditos para inserção</p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs font-medium text-slate-500">Já idênticos</p>
+                  <p className="text-2xl font-bold text-slate-700 mt-1">
+                    {previaPlanilha.identicos}
+                  </p>
+                  <p className="text-xs text-slate-500 mt-0.5">nenhuma alteração necessária</p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs font-medium text-slate-500">Ignorados / erro</p>
+                  <p className="text-2xl font-bold text-amber-700 mt-1">
+                    {previaPlanilha.invalidas}
+                  </p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {previaPlanilha.duplicadasNoArquivo > 0
+                      ? `+ ${previaPlanilha.duplicadasNoArquivo} repetido(s) no arquivo`
+                      : 'ex.: CPF inválido ou ausente'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Alertas Inteligentes (Mudanças de Status + Duplicatas Antigas no Banco) */}
+              {(previaPlanilha.mudancasStatusConvocacao > 0 ||
+                previaPlanilha.duplicatasNoBanco > 0) && (
+                <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-4 space-y-2.5 text-xs text-blue-950">
+                  {previaPlanilha.mudancasStatusConvocacao > 0 && (
+                    <p className="flex items-center gap-2 font-medium tabular-nums">
+                      <ShieldCheck className="w-4 h-4 text-blue-900 shrink-0" />
+                      <span>
+                        <strong>{previaPlanilha.mudancasStatusConvocacao} candidato(s)</strong>{' '}
+                        terão o status de convocação atualizado/corrigido automaticamente (ex.: de
+                        Aguardando para Convocado, Compareceu, Empossado ou Desistente).
+                      </span>
+                    </p>
+                  )}
+
+                  {previaPlanilha.duplicatasNoBanco > 0 && (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-blue-200/80">
+                      <p className="flex items-center gap-2 text-amber-900 font-medium tabular-nums">
+                        <Trash2 className="w-4 h-4 text-amber-700 shrink-0" />
+                        <span>
+                          Detectados{' '}
+                          <strong>{previaPlanilha.duplicatasNoBanco} registro(s) duplicado(s)</strong>{' '}
+                          de importações anteriores no banco.
+                        </span>
+                      </p>
+                      {ehAdmin && (
+                        <label className="inline-flex items-center gap-2 font-semibold text-slate-800 cursor-pointer select-none whitespace-nowrap">
+                          <input
+                            type="checkbox"
+                            checked={removerDuplicatasAntigas}
+                            onChange={(e) => setRemoverDuplicatasAntigas(e.target.checked)}
+                            className="rounded border-slate-300"
+                          />
+                          Remover duplicatas antigas após consolidar
+                        </label>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tabela de Prévia com Diff Campo a Campo */}
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <h3 className="text-base font-bold text-slate-900">
+                      Prévia do que será gravado ({previaPlanilha.validas} válidos de{' '}
+                      {previaPlanilha.totalLinhas} linhas)
+                    </h3>
+                    <div className="inline-flex flex-wrap rounded-lg bg-slate-100 p-0.5 mt-1">
+                      {(
+                        [
+                          { id: 'todos', label: `Todos (${previaPlanilha.linhas.length})` },
+                          { id: 'atualizar', label: `Completar/Corrigir (${previaPlanilha.atualizar})` },
+                          { id: 'novo', label: `Novos (${previaPlanilha.novos})` },
+                          { id: 'identico', label: `Idênticos (${previaPlanilha.identicos})` },
+                          { id: 'invalido', label: `Erros (${previaPlanilha.invalidas})` },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setFiltroPrevia(opt.id)}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                            filtroPrevia === opt.id
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={
+                      importandoPlanilha ||
+                      (totalAcoesPlanilha === 0 &&
+                        !(ehAdmin && removerDuplicatasAntigas && previaPlanilha.duplicatasNoBanco > 0))
+                    }
+                    onClick={() => void handleConfirmarImportacaoPlanilha()}
+                    className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0"
+                  >
+                    {importandoPlanilha ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4" />
+                    )}
+                    {importandoPlanilha
+                      ? 'Sincronizando...'
+                      : `Aplicar Sincronização (${totalAcoesPlanilha} alterações)`}
+                  </button>
+                </div>
+
+                {importandoPlanilha && etapaSyncPlanilha && (
+                  <div className="px-5 py-3 bg-blue-50 border-b border-blue-200 text-xs font-medium text-blue-950 flex items-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-900 shrink-0" />
+                    <span>{etapaSyncPlanilha}</span>
+                  </div>
+                )}
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                        <th className="py-2.5 px-4">Linha</th>
+                        <th className="py-2.5 px-4">Ação</th>
+                        <th className="py-2.5 px-4">Registro</th>
+                        <th className="py-2.5 px-4">O que muda / Detalhe</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {linhasFiltradasPrevia.slice(0, 80).map((item) => (
+                        <tr
+                          key={`${item.linha}-${item.chaveNatural || item.erro}`}
+                          className={
+                            item.acao === 'invalido'
+                              ? 'bg-red-50/40'
+                              : item.acao === 'atualizar'
+                                ? 'bg-blue-50/25'
+                                : ''
+                          }
+                        >
+                          <td className="py-2.5 px-4 font-mono text-xs text-slate-500 tabular-nums">
+                            #{item.linha}
+                          </td>
+                          <td className="py-2.5 px-4 text-xs font-semibold whitespace-nowrap">
+                            {item.acao === 'atualizar' ? (
+                              <span className="text-blue-900">Completar / Corrigir</span>
+                            ) : item.acao === 'novo' ? (
+                              <span className="text-emerald-700">Novo</span>
+                            ) : item.acao === 'identico' ? (
+                              <span className="text-slate-500">Idêntico</span>
+                            ) : (
+                              <span className="text-red-700 inline-flex items-center gap-1">
+                                <AlertTriangle className="w-3.5 h-3.5" /> Inválida
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-4 text-xs text-slate-800">
+                            <p className="font-semibold text-slate-900">
+                              {String(item.dadosMapeados.nome || '-')}
+                            </p>
+                            <p className="text-slate-500 tabular-nums">
+                              {item.dadosMapeados.cpfMascarado
+                                ? `CPF ${String(item.dadosMapeados.cpfMascarado)}`
+                                : ''}
+                              {item.dadosMapeados.cargoNome
+                                ? ` · ${String(item.dadosMapeados.cargoNome)}`
+                                : ''}
+                              {item.dadosMapeados.secretaria
+                                ? ` · ${String(item.dadosMapeados.secretaria)}`
+                                : ''}
+                              {item.dadosMapeados.secretariaDestino
+                                ? ` · ${String(item.dadosMapeados.secretariaDestino)}`
+                                : ''}
+                              {item.dadosMapeados.processoJudicial
+                                ? ` · Proc. ${String(item.dadosMapeados.processoJudicial)}`
+                                : ''}
+                            </p>
+                          </td>
+                          <td className="py-2.5 px-4 text-xs">
+                            {item.acao === 'invalido' ? (
+                              <span className="text-red-700">{item.erro}</span>
+                            ) : item.acao === 'atualizar' ? (
+                              <div className="space-y-0.5 text-slate-700">
+                                {item.alteracoes.slice(0, 4).map((diff) => (
+                                  <p key={`${diff.campo}-${diff.depois}`} className="flex items-center gap-1 flex-wrap">
+                                    <span className="font-semibold text-slate-800">{diff.campo}:</span>
+                                    <span className="text-slate-400">{diff.antes}</span>
+                                    <ArrowRight className="w-3 h-3 text-blue-900 shrink-0" />
+                                    <span className="font-medium text-blue-950">{diff.depois}</span>
+                                  </p>
+                                ))}
+                                {item.alteracoes.length > 4 && (
+                                  <p className="text-slate-500">
+                                    +{item.alteracoes.length - 4} campo(s) adicional(is)
+                                  </p>
+                                )}
+                                {item.duplicatasParaLimparIds &&
+                                  item.duplicatasParaLimparIds.length > 0 && (
+                                    <p className="text-amber-800 font-medium">
+                                      +{item.duplicatasParaLimparIds.length} duplicata(s) antiga(s)
+                                      no banco
+                                    </p>
+                                  )}
+                              </div>
+                            ) : item.acao === 'novo' ? (
+                              <span className="text-emerald-800">
+                                Será inserido
+                                {item.dadosMapeados.status
+                                  ? ` (${String(item.dadosMapeados.status)})`
+                                  : ''}
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">
+                                Já atualizado no SGRH
+                                {item.duplicatasParaLimparIds &&
+                                item.duplicatasParaLimparIds.length > 0
+                                  ? ` · ${item.duplicatasParaLimparIds.length} duplicata(s) antiga(s)`
+                                  : ''}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {linhasFiltradasPrevia.length > 80 && (
+                    <p className="p-3 text-xs text-slate-500 text-center border-t border-slate-200">
+                      Exibindo as primeiras 80 linhas de {linhasFiltradasPrevia.length} neste filtro.
+                      Todas as {totalAcoesPlanilha} alterações serão aplicadas ao confirmar.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* ABA 2: MIGRADOR DIRETO DE MICROSOFT ACCESS (.accdb / .mdb)          */}
       {/* =================================================================== */}
       {modoImportador === 'accdb' && (
         <div className="space-y-6">
@@ -412,9 +975,11 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
                     {accdbNomeArquivo || 'Selecione o arquivo Sistema do RH_be.accdb'}
                   </p>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Leitura 100% em memória (até 200 MB, com envio automático em partes de 4 MB).
-                    Descarta automaticamente tabelas de senha, temporárias e duplicatas por chave
-                    natural (CPF, Código ou Processo).
+                    Leitura em memória (até 200 MB em partes de 4 MB). Cruza automaticamente{' '}
+                    <span className="font-mono">BaseConcurso + Documentos + TextoDocAdmissao</span>{' '}
+                    e <span className="font-mono">Solicitacoes + DetalhesSolicitacao</span>,
+                    descartando cópias <span className="font-mono">*2/*3</span> e{' '}
+                    <span className="font-mono">BaseConcursoTotal</span>.
                   </p>
                 </div>
               </div>
@@ -464,9 +1029,8 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
             <div className="flex items-start gap-2.5 text-xs text-slate-500">
               <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
               <span>
-                Os dados são extraídos com validação de CPF e mascaramento LGPD automático. Contratos
-                de estágio e frequências de apenados são vinculados aos registros-pai e recalculam
-                automaticamente o teto de 24 meses e as horas cumpridas.
+                Os dados são reconciliados por chave natural (CPF + Edital + Cargo) mesmo para
+                registros importados anteriormente, com mascaramento LGPD automático.
               </span>
             </div>
           </div>
@@ -711,204 +1275,6 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
                     </tbody>
                   </table>
                 </div>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* =================================================================== */}
-      {/* ABA 2: IMPORTADOR DE PLANILHA AVULSA (.xlsx / .csv / .json)         */}
-      {/* =================================================================== */}
-      {modoImportador === 'planilha' && (
-        <div className="space-y-6">
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label
-                  htmlFor="select-destino"
-                  className="block text-xs font-semibold text-slate-700 mb-1.5"
-                >
-                  1. Tabela de destino no SGRH
-                </label>
-                <select
-                  id="select-destino"
-                  value={destinoPlanilha}
-                  onChange={(e) => {
-                    setDestinoPlanilha(e.target.value as DestinoImportacao);
-                    setPreviaPlanilha(null);
-                    setNomeArquivoPlanilha('');
-                    if (planilhaInputRef.current) planilhaInputRef.current.value = '';
-                  }}
-                  className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
-                >
-                  {destinosPlanilhaPermitidos.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.titulo}
-                    </option>
-                  ))}
-                </select>
-                {destinoPlanilhaAtual && (
-                  <p className="text-xs text-slate-500 mt-1.5">{destinoPlanilhaAtual.descricao}</p>
-                )}
-              </div>
-
-              {destinoPlanilha === 'candidatos' && (
-                <div>
-                  <label
-                    htmlFor="input-edital-padrao"
-                    className="block text-xs font-semibold text-slate-700 mb-1.5"
-                  >
-                    Edital padrão (usado se a planilha não tiver coluna &ldquo;Edital&rdquo;)
-                  </label>
-                  <input
-                    id="input-edital-padrao"
-                    type="text"
-                    value={editalPadraoPlanilha}
-                    onChange={(e) => setEditalPadraoPlanilha(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-              )}
-            </div>
-
-            {destinoPlanilhaAtual && (
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 text-xs text-slate-600">
-                <span className="font-semibold text-slate-800">
-                  Colunas reconhecidas automaticamente:{' '}
-                </span>
-                <span className="font-mono">{destinoPlanilhaAtual.colunasExemplo}</span>
-              </div>
-            )}
-
-            <div className="pt-2">
-              <p className="text-xs font-semibold text-slate-700 mb-2">
-                2. Selecionar arquivo Excel (.xlsx/.xls), CSV ou JSON
-              </p>
-              <div className="border-2 border-dashed border-slate-300 hover:border-blue-900/50 rounded-xl p-6 flex flex-col sm:flex-row items-center justify-between gap-4 bg-slate-50/50 transition-colors">
-                <div className="flex items-center gap-3.5">
-                  <FileSpreadsheet className="w-8 h-8 text-blue-900 shrink-0" />
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">
-                      {nomeArquivoPlanilha || 'Nenhum arquivo selecionado'}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      CPFs inválidos ou com dígitos repetidos são bloqueados na prévia antes de
-                      gravar.
-                    </p>
-                  </div>
-                </div>
-
-                <label className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg cursor-pointer whitespace-nowrap shrink-0">
-                  {lendoPlanilha ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Upload className="w-4 h-4" />
-                  )}
-                  <span>{lendoPlanilha ? 'Lendo...' : 'Escolher arquivo'}</span>
-                  <input
-                    ref={planilhaInputRef}
-                    type="file"
-                    accept=".xlsx,.xls,.csv,.json"
-                    onChange={handleSelecionarPlanilha}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-            </div>
-          </div>
-
-          {previaPlanilha && (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <h3 className="text-base font-bold text-slate-900">
-                    Prévia de Validação ({previaPlanilha.totalLinhas} linhas)
-                  </h3>
-                  <p className="text-xs text-slate-600 tabular-nums">
-                    <span className="font-semibold text-emerald-700">
-                      {previaPlanilha.validas} válidas
-                    </span>{' '}
-                    ·{' '}
-                    <span className="font-semibold text-red-700">
-                      {previaPlanilha.invalidas} com erro (ignoradas)
-                    </span>{' '}
-                    · Colunas detectadas: {previaPlanilha.colunasDetectadas.join(', ')}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={importandoPlanilha || previaPlanilha.validas === 0}
-                  onClick={() => void handleConfirmarImportacaoPlanilha()}
-                  className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0"
-                >
-                  {importandoPlanilha ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="w-4 h-4" />
-                  )}
-                  {importandoPlanilha
-                    ? 'Importando lote...'
-                    : `Confirmar Importação (${previaPlanilha.validas} registros)`}
-                </button>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                      <th className="py-2.5 px-4">Linha</th>
-                      <th className="py-2.5 px-4">Status</th>
-                      <th className="py-2.5 px-4">Resumo Mapeado</th>
-                      <th className="py-2.5 px-4">Motivo / Observação</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {previaPlanilha.linhas.slice(0, 60).map((item) => (
-                      <tr key={item.linha} className={item.valido ? '' : 'bg-red-50/40'}>
-                        <td className="py-2.5 px-4 font-mono text-xs text-slate-500 tabular-nums">
-                          #{item.linha}
-                        </td>
-                        <td className="py-2.5 px-4 text-xs font-semibold">
-                          {item.valido ? (
-                            <span className="text-emerald-700 inline-flex items-center gap-1">
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Válida
-                            </span>
-                          ) : (
-                            <span className="text-red-700 inline-flex items-center gap-1">
-                              <AlertTriangle className="w-3.5 h-3.5" /> Inválida
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-4 text-xs text-slate-800">
-                          {String(item.dadosMapeados.nome || '-')}
-                          {item.dadosMapeados.cpfMascarado
-                            ? ` · CPF ${String(item.dadosMapeados.cpfMascarado)}`
-                            : ''}
-                          {item.dadosMapeados.cargoNome
-                            ? ` · ${String(item.dadosMapeados.cargoNome)}`
-                            : ''}
-                          {item.dadosMapeados.secretaria
-                            ? ` · ${String(item.dadosMapeados.secretaria)}`
-                            : ''}
-                          {item.dadosMapeados.processoJudicial
-                            ? ` · Proc. ${String(item.dadosMapeados.processoJudicial)}`
-                            : ''}
-                        </td>
-                        <td className="py-2.5 px-4 text-xs text-red-700">
-                          {item.erro || 'Pronto para gravar'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {previaPlanilha.linhas.length > 60 && (
-                  <p className="p-3 text-xs text-slate-500 text-center border-t border-slate-200">
-                    Exibindo as primeiras 60 linhas de {previaPlanilha.linhas.length}. Todas as{' '}
-                    {previaPlanilha.validas} linhas válidas serão gravadas ao confirmar.
-                  </p>
-                )}
               </div>
             </div>
           )}

@@ -1,10 +1,23 @@
 import { jsPDF } from 'jspdf';
-import { formatarDataBR, formatarDataExtensoPTBR, hojeISO } from './domainRules.ts';
-import { BRASAO_PMRC_URL } from './templatesCatalog.ts';
+import autoTable from 'jspdf-autotable';
+import type { Candidato } from '../types/database.ts';
+import {
+  formatarCPF,
+  formatarDataBR,
+  formatarDataExtensoPTBR,
+  hojeISO,
+  mascararCPF,
+} from './domainRules.ts';
+import { BRASAO_PMRC_URL, DADOS_INSTITUCIONAIS_PADRAO } from './templatesCatalog.ts';
 import {
   gerarTextoTelegramaConvocacao,
+  inferirListaOrigemCandidato,
+  LABEL_LISTA_CONVOCACAO,
+  SIGLA_LISTA_CONVOCACAO,
   type ItemLoteConvocacao,
+  type ListaConvocacao,
   type ParametrosEditalConvocacao,
+  type RadarPrazoCandidato,
 } from './convocacaoEngine.ts';
 
 let cachedBrasaoConvocacao: string | null = null;
@@ -654,5 +667,504 @@ export function gerarPdfTelegramaCorreios(params: {
   return {
     blob: doc.output('blob'),
     nomeArquivo: `Telegrama_Convocacao_${sufixo}_${dataIso}.pdf`,
+  };
+}
+
+// =============================================================================
+// AUXILIAR DE CABEÇALHO E RODAPÉ INSTITUCIONAL PMRC PARA NOVOS ATOS DE CONVOCAÇÃO
+// =============================================================================
+
+async function desenharCabecalhoInstitucionalAto(
+  doc: jsPDF,
+  titulo: string,
+  subtitulo: string
+): Promise<number> {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const brasao = await carregarBrasaoDataUrl();
+
+  if (brasao) {
+    try {
+      doc.addImage(brasao, 'PNG', 16, 12, 19, 23);
+    } catch {
+      // prossegue sem brasão
+    }
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(15, 23, 42);
+  doc.text('MUNICÍPIO DE RIO CLARO — ESTADO DO RIO DE JANEIRO', pageWidth / 2 + 6, 17, {
+    align: 'center',
+  });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(51, 65, 85);
+  doc.text(DADOS_INSTITUCIONAIS_PADRAO.secretariaAdministracao, pageWidth / 2 + 6, 22, {
+    align: 'center',
+  });
+  doc.setFontSize(8);
+  doc.text(
+    `CNPJ: ${DADOS_INSTITUCIONAIS_PADRAO.cnpj} · ${DADOS_INSTITUCIONAIS_PADRAO.enderecoInstitucional}`,
+    pageWidth / 2 + 6,
+    27,
+    { align: 'center' }
+  );
+
+  doc.setDrawColor(30, 58, 138);
+  doc.setLineWidth(0.55);
+  doc.line(15, 37, pageWidth - 15, 37);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11.5);
+  doc.setTextColor(15, 23, 42);
+  const titleLines = doc.splitTextToSize(titulo, pageWidth - 32);
+  doc.text(titleLines, pageWidth / 2, 45, { align: 'center' });
+
+  let y = 45 + titleLines.length * 5.2;
+  if (subtitulo) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(71, 85, 105);
+    doc.text(subtitulo, pageWidth / 2, y + 1, { align: 'center' });
+    y += 8;
+  } else {
+    y += 4;
+  }
+  return y;
+}
+
+function desenharRodapeAto(doc: jsPDF, dataIso: string) {
+  const total = doc.getNumberOfPages();
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const dataBr = formatarDataBR(dataIso);
+
+  for (let i = 1; i <= total; i++) {
+    doc.setPage(i);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.25);
+    doc.line(15, pageHeight - 15, pageWidth - 15, pageHeight - 15);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `SGRH-PMRC · Departamento de Recursos Humanos · Emitido em ${dataBr}`,
+      15,
+      pageHeight - 10
+    );
+    doc.text(`Página ${i} de ${total}`, pageWidth - 15, pageHeight - 10, { align: 'right' });
+  }
+}
+
+// =============================================================================
+// 3. RELATÓRIO / EDITAL DE DESCLASSIFICAÇÃO POR NÃO COMPARECIMENTO (PRAZO 10 DIAS)
+// =============================================================================
+
+export function gerarTextoRelatorioDesclassificacao(params: {
+  itens: RadarPrazoCandidato[];
+  editalParams: ParametrosEditalConvocacao;
+  dataAtoIso?: string;
+}): string {
+  const { itens, editalParams } = params;
+  const dataIso = params.dataAtoIso || hojeISO();
+  const prazo = editalParams.prazoComparecimentoDias ?? 10;
+
+  const linhas = itens.map((r, idx) => {
+    const lista = inferirListaOrigemCandidato(r.candidato);
+    const pos =
+      lista === 'cota_racial'
+        ? r.candidato.posicaoCotaRacial
+        : lista === 'pcd'
+          ? r.candidato.posicaoPcd
+          : r.candidato.posicaoAmpla;
+    return `${idx + 1}. ${r.candidato.nome.toUpperCase()} — CPF ${r.candidato.cpfMascarado || mascararCPF(r.candidato.cpf)} — Cargo: ${r.candidato.cargoNome} (${SIGLA_LISTA_CONVOCACAO[lista]} ${pos ?? '-'}º) — Convocado para: ${r.candidato.eventoComparecimento || '-'} — Prazo encerrado em: ${r.dataLimiteIso ? formatarDataBR(r.dataLimiteIso) : '-'}`;
+  });
+
+  return [
+    `${editalParams.tituloPublicacao.toUpperCase()}`,
+    `ATO / RELATÓRIO DE DESCLASSIFICAÇÃO POR NÃO COMPARECIMENTO`,
+    '',
+    `O Departamento de Recursos Humanos da Prefeitura Municipal de Rio Claro/RJ, no uso de suas atribuições legais e em cumprimento ao disposto no Edital ${editalParams.numeroEditalCurto} (homologado pelo Decreto ${editalParams.decretoHomologacao}), Portaria ${editalParams.portariaPrazo} e ${editalParams.capituloItemDesclassificacao}, torna pública a relação de candidatos convocados que NÃO COMPARECERAM no prazo máximo de ${prazo} (${editalParams.prazoDiasTexto}) dias contados da data de convocação, implicando em sua exclusão e desclassificação do certame, bem como na liberação da respectiva vaga para convocação do próximo candidato classificado:`,
+    '',
+    ...linhas,
+    '',
+    formatarDataExtensoPTBR(dataIso, 'Rio Claro, RJ'),
+    '',
+    `${editalParams.prefeitoNome} — ${editalParams.prefeitoCargo} (${editalParams.prefeitoMatricula})`,
+    `${DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorNome} — ${DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorCargo}`,
+  ].join('\n');
+}
+
+export async function gerarPdfRelatorioDesclassificacao(params: {
+  itens: RadarPrazoCandidato[];
+  editalParams: ParametrosEditalConvocacao;
+  dataAtoIso?: string;
+}): Promise<{ blob: Blob; nomeArquivo: string; conteudoTexto: string }> {
+  const { itens, editalParams } = params;
+  const dataIso = params.dataAtoIso || hojeISO();
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const prazo = editalParams.prazoComparecimentoDias ?? 10;
+
+  let y = await desenharCabecalhoInstitucionalAto(
+    doc,
+    'RELATÓRIO DE DESCLASSIFICAÇÃO POR NÃO COMPARECIMENTO',
+    `${editalParams.tituloPublicacao} · Edital ${editalParams.numeroEditalCurto} · Portaria ${editalParams.portariaPrazo}`
+  );
+
+  const textoLegal = `O Departamento de Recursos Humanos da Prefeitura Municipal de Rio Claro, Estado do Rio de Janeiro, no uso de suas atribuições legais, certifica e torna público que os candidatos abaixo relacionados, regularmente convocados nos termos do Edital ${editalParams.numeroEditalCurto} (Decreto de Homologação ${editalParams.decretoHomologacao}), não compareceram dentro do prazo máximo de ${prazo} dias previsto na Portaria ${editalParams.portariaPrazo}, implicando em exclusão e desclassificação nos termos do ${editalParams.capituloItemDesclassificacao}, com consequente liberação das vagas para convocação dos classificados subsequentes.`;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.8);
+  doc.setTextColor(15, 23, 42);
+  const linhasTexto = doc.splitTextToSize(textoLegal, pageWidth - 32);
+  doc.text(linhasTexto, 16, y, { maxWidth: pageWidth - 32, align: 'justify' });
+  y += linhasTexto.length * 4.7 + 6;
+
+  autoTable(doc, {
+    startY: y,
+    head: [['Candidato / CPF (LGPD)', 'Cargo / Lista', 'Convocado para', 'Prazo Final', 'Atraso']],
+    body: itens.map((r) => {
+      const lista = inferirListaOrigemCandidato(r.candidato);
+      const pos =
+        lista === 'cota_racial'
+          ? r.candidato.posicaoCotaRacial
+          : lista === 'pcd'
+            ? r.candidato.posicaoPcd
+            : r.candidato.posicaoAmpla;
+      return [
+        `${r.candidato.nome.toUpperCase()}\nCPF: ${r.candidato.cpfMascarado || mascararCPF(r.candidato.cpf)}`,
+        `${r.candidato.cargoNome}\n${SIGLA_LISTA_CONVOCACAO[lista]} (${pos ?? '-'}º)`,
+        r.candidato.eventoComparecimento || '-',
+        r.dataLimiteIso ? formatarDataBR(r.dataLimiteIso) : '-',
+        r.diasVencidos > 0 ? `${r.diasVencidos} dia(s)` : 'Vencido',
+      ];
+    }),
+    theme: 'grid',
+    headStyles: { fillColor: [30, 58, 138], textColor: 255, fontSize: 8.5 },
+    bodyStyles: { fontSize: 8.2, textColor: [15, 23, 42] },
+    margin: { left: 16, right: 16 },
+  });
+
+  const lastTable = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
+  y = (lastTable?.finalY ?? y + 50) + 12;
+  if (y > 245) {
+    doc.addPage();
+    y = 28;
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(formatarDataExtensoPTBR(dataIso, 'Rio Claro, RJ'), pageWidth / 2, y, {
+    align: 'center',
+  });
+  y += 18;
+
+  doc.line(30, y, 95, y);
+  doc.line(115, y, 180, y);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text(DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorNome, 62.5, y + 4.5, { align: 'center' });
+  doc.text(editalParams.prefeitoNome, 147.5, y + 4.5, { align: 'center' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.text(DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorCargo, 62.5, y + 8.5, { align: 'center' });
+  doc.text(`${editalParams.prefeitoCargo} · ${editalParams.prefeitoMatricula}`, 147.5, y + 8.5, {
+    align: 'center',
+  });
+
+  desenharRodapeAto(doc, dataIso);
+  const slugEdital = editalParams.numeroEditalCurto.replace(/[^0-9a-zA-Z]/g, '_');
+  return {
+    blob: doc.output('blob'),
+    nomeArquivo: `Relatorio_Desclassificacao_${slugEdital}_${dataIso}.pdf`,
+    conteudoTexto: gerarTextoRelatorioDesclassificacao(params),
+  };
+}
+
+// =============================================================================
+// 4. PAUTA DO DIA — LISTA DE ATENDIMENTO E ASSINATURA NO BALCÃO DO RH
+// =============================================================================
+
+export async function gerarPdfPautaDoDia(params: {
+  dataIso: string;
+  itens: Array<{ horaHHMM: string; candidato: Candidato }>;
+}): Promise<{ blob: Blob; nomeArquivo: string; conteudoTexto: string }> {
+  const { dataIso, itens } = params;
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const dataBr = formatarDataBR(dataIso);
+
+  const y = await desenharCabecalhoInstitucionalAto(
+    doc,
+    `PAUTA DE ATENDIMENTO DE CONVOCADOS — ${dataBr}`,
+    `Departamento de Recursos Humanos · Total agendado no dia: ${itens.length} candidato(s)`
+  );
+
+  autoTable(doc, {
+    startY: y + 2,
+    head: [
+      [
+        'Hora',
+        'Candidato',
+        'CPF (LGPD)',
+        'Cargo / Lista',
+        'Secretaria / SEI',
+        'Situação',
+        'Assinatura do Candidato',
+      ],
+    ],
+    body: itens.map(({ horaHHMM, candidato }) => {
+      const lista = inferirListaOrigemCandidato(candidato);
+      const pos =
+        lista === 'cota_racial'
+          ? candidato.posicaoCotaRacial
+          : lista === 'pcd'
+            ? candidato.posicaoPcd
+            : candidato.posicaoAmpla;
+      return [
+        horaHHMM,
+        candidato.nome.toUpperCase(),
+        candidato.cpfMascarado || mascararCPF(candidato.cpf),
+        `${candidato.cargoNome}\n${SIGLA_LISTA_CONVOCACAO[lista]} (${pos ?? '-'}º)`,
+        `${candidato.secretariaDestino || '-'}\n${candidato.seiNup || candidato.processoSolicitacao || ''}`,
+        candidato.compareceu ? 'Compareceu' : candidato.naoCompareceu ? 'Ausente' : '[  ] Pres.  [  ] Aus.',
+        '',
+      ];
+    }),
+    theme: 'grid',
+    headStyles: { fillColor: [30, 58, 138], textColor: 255, fontSize: 8.5 },
+    bodyStyles: { fontSize: 8.2, textColor: [15, 23, 42], minCellHeight: 11 },
+    columnStyles: {
+      0: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
+      2: { cellWidth: 28 },
+      5: { cellWidth: 32, halign: 'center' },
+      6: { cellWidth: 52 },
+    },
+    margin: { left: 14, right: 14 },
+  });
+
+  desenharRodapeAto(doc, dataIso);
+
+  const conteudoTexto = [
+    `PAUTA DE ATENDIMENTO DE CONVOCADOS — ${dataBr}`,
+    `Prefeitura Municipal de Rio Claro/RJ — Departamento de Recursos Humanos`,
+    '',
+    ...itens.map(
+      ({ horaHHMM, candidato }) =>
+        `${horaHHMM} — ${candidato.nome.toUpperCase()} (${candidato.cargoNome}) · ${candidato.secretariaDestino || 'DRH'} · SEI: ${candidato.seiNup || '-'}`
+    ),
+  ].join('\n');
+
+  return {
+    blob: doc.output('blob'),
+    nomeArquivo: `Pauta_Atendimento_Convocados_${dataIso}.pdf`,
+    conteudoTexto,
+  };
+}
+
+// =============================================================================
+// 5. TERMO OFICIAL DE DESISTÊNCIA DEFINITIVA DE VAGA
+// =============================================================================
+
+export function gerarTextoTermoDesistencia(params: {
+  candidato: Candidato;
+  editalParams: ParametrosEditalConvocacao;
+  motivo?: string;
+  dataIso?: string;
+}): string {
+  const { candidato, editalParams, motivo } = params;
+  const dataIso = params.dataIso || hojeISO();
+  const lista = inferirListaOrigemCandidato(candidato);
+  const pos =
+    lista === 'cota_racial'
+      ? candidato.posicaoCotaRacial
+      : lista === 'pcd'
+        ? candidato.posicaoPcd
+        : candidato.posicaoAmpla;
+
+  return [
+    'TERMO DE DESISTÊNCIA DEFINITIVA DE VAGA EM CONCURSO PÚBLICO / PROCESSO SELETIVO',
+    '',
+    `Eu, ${candidato.nome.toUpperCase()}, inscrito(a) no CPF sob o nº ${formatarCPF(candidato.cpf)}${
+      candidato.rg ? `, RG nº ${candidato.rg}` : ''
+    }, aprovado(a) e classificado(a) em ${pos ?? '-'}º lugar na lista de ${LABEL_LISTA_CONVOCACAO[lista]} para o cargo de ${candidato.cargoNome.toUpperCase()}, regido pelo ${candidato.editalCodigo} (Edital ${editalParams.numeroEditalCurto}), convocado(a) para comparecimento em ${candidato.eventoComparecimento || 'convocação oficial'}, DECLARO, de livre e espontânea vontade, para todos os fins de direito, que DESISTO DEFINITIVAMENTE da nomeação, posse e exercício no referido cargo público junto à Prefeitura Municipal de Rio Claro/RJ.`,
+    '',
+    motivo?.trim() ? `Motivo declarado: ${motivo.trim()}` : '',
+    'Declaro ainda estar plenamente ciente de que a presente desistência possui caráter irretratável e irrevogável, autorizando a Administração Pública Municipal a convocar imediatamente o(a) próximo(a) candidato(a) habilitado(a) na ordem de classificação vigente.',
+    '',
+    formatarDataExtensoPTBR(dataIso, 'Rio Claro, RJ'),
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export async function gerarPdfTermoDesistencia(params: {
+  candidato: Candidato;
+  editalParams: ParametrosEditalConvocacao;
+  motivo?: string;
+  dataIso?: string;
+}): Promise<{ blob: Blob; nomeArquivo: string; conteudoTexto: string }> {
+  const { candidato, editalParams } = params;
+  const dataIso = params.dataIso || hojeISO();
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+
+  let y = await desenharCabecalhoInstitucionalAto(
+    doc,
+    'TERMO DE DESISTÊNCIA DEFINITIVA DE VAGA',
+    `${editalParams.tituloPublicacao} · Edital ${editalParams.numeroEditalCurto}`
+  );
+
+  const texto = gerarTextoTermoDesistencia(params);
+  const paragrafos = texto.split('\n').slice(1); // pula título já impresso no cabeçalho
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 23, 42);
+
+  for (const p of paragrafos) {
+    if (!p.trim()) {
+      y += 4;
+      continue;
+    }
+    const lines = doc.splitTextToSize(p.trim(), pageWidth - 32);
+    doc.text(lines, 16, y, { maxWidth: pageWidth - 32, align: 'justify' });
+    y += lines.length * 5.4 + 4;
+  }
+
+  y = Math.min(y + 20, 225);
+  doc.line(42, y, pageWidth - 42, y);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text(candidato.nome.toUpperCase(), pageWidth / 2, y + 5, { align: 'center' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(`CPF: ${formatarCPF(candidato.cpf)} · Candidato(a) Desistente`, pageWidth / 2, y + 9.5, {
+    align: 'center',
+  });
+
+  const yDrh = y + 26;
+  doc.line(42, yDrh, pageWidth - 42, yDrh);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(
+    'Recebido e conferido pelo Departamento de Recursos Humanos — PMRC (Servidor / Matrícula)',
+    pageWidth / 2,
+    yDrh + 5,
+    { align: 'center' }
+  );
+
+  desenharRodapeAto(doc, dataIso);
+  const nomeLimpo = candidato.nome.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 32);
+  return {
+    blob: doc.output('blob'),
+    nomeArquivo: `Termo_Desistencia_${nomeLimpo}_${dataIso}.pdf`,
+    conteudoTexto: texto,
+  };
+}
+
+// =============================================================================
+// 6. REQUERIMENTO OFICIAL DE PEDIDO DE FINAL DE FILA (RECLASSIFICAÇÃO)
+// =============================================================================
+
+export function gerarTextoPedidoFinalDeFila(params: {
+  candidato: Candidato;
+  editalParams: ParametrosEditalConvocacao;
+  novaPosicao: number;
+  lista: ListaConvocacao;
+  motivo?: string;
+  dataIso?: string;
+}): string {
+  const { candidato, editalParams, novaPosicao, lista, motivo } = params;
+  const dataIso = params.dataIso || hojeISO();
+  const posAnterior =
+    lista === 'cota_racial'
+      ? candidato.posicaoCotaRacial
+      : lista === 'pcd'
+        ? candidato.posicaoPcd
+        : candidato.posicaoAmpla;
+
+  return [
+    'REQUERIMENTO DE RECLASSIFICAÇÃO — PEDIDO DE FINAL DE FILA',
+    '',
+    `Ao Departamento de Recursos Humanos da Prefeitura Municipal de Rio Claro/RJ.`,
+    '',
+    `Eu, ${candidato.nome.toUpperCase()}, portador(a) do CPF nº ${formatarCPF(candidato.cpf)}${
+      candidato.rg ? ` e RG nº ${candidato.rg}` : ''
+    }, originalmente classificado(a) em ${posAnterior ?? '-'}º lugar na lista de ${LABEL_LISTA_CONVOCACAO[lista]} para o cargo de ${candidato.cargoNome.toUpperCase()} (${candidato.editalCodigo} — Edital ${editalParams.numeroEditalCurto}), tendo sido convocado(a) para comparecimento em ${candidato.eventoComparecimento || 'convocação vigente'}, venho REQUERER minha RECLASSIFICAÇÃO PARA O FINAL DA FILA de aprovados da respectiva lista, passando a ocupar a ${novaPosicao}ª colocação.`,
+    '',
+    motivo?.trim() ? `Justificativa apresentada: ${motivo.trim()}` : '',
+    'Declaro ciência de que uma nova convocação dependerá exclusivamente do surgimento de novas vagas, da conveniência administrativa e da vigência do prazo de validade do referido certame, sem garantia de chamamento futuro, autorizando desde já a convocação imediata do(a) próximo(a) candidato(a) classificado(a).',
+    '',
+    formatarDataExtensoPTBR(dataIso, 'Rio Claro, RJ'),
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export async function gerarPdfPedidoFinalDeFila(params: {
+  candidato: Candidato;
+  editalParams: ParametrosEditalConvocacao;
+  novaPosicao: number;
+  lista: ListaConvocacao;
+  motivo?: string;
+  dataIso?: string;
+}): Promise<{ blob: Blob; nomeArquivo: string; conteudoTexto: string }> {
+  const { candidato, editalParams } = params;
+  const dataIso = params.dataIso || hojeISO();
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+
+  let y = await desenharCabecalhoInstitucionalAto(
+    doc,
+    'REQUERIMENTO DE RECLASSIFICAÇÃO (FINAL DE FILA)',
+    `${editalParams.tituloPublicacao} · Edital ${editalParams.numeroEditalCurto}`
+  );
+
+  const texto = gerarTextoPedidoFinalDeFila(params);
+  const paragrafos = texto.split('\n').slice(1);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 23, 42);
+
+  for (const p of paragrafos) {
+    if (!p.trim()) {
+      y += 4;
+      continue;
+    }
+    const lines = doc.splitTextToSize(p.trim(), pageWidth - 32);
+    doc.text(lines, 16, y, { maxWidth: pageWidth - 32, align: 'justify' });
+    y += lines.length * 5.4 + 4;
+  }
+
+  y = Math.min(y + 18, 225);
+  doc.line(42, y, pageWidth - 42, y);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text(candidato.nome.toUpperCase(), pageWidth / 2, y + 5, { align: 'center' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(
+    `CPF: ${formatarCPF(candidato.cpf)} · Requerente (Nova posição: ${params.novaPosicao}º ${SIGLA_LISTA_CONVOCACAO[params.lista]})`,
+    pageWidth / 2,
+    y + 9.5,
+    { align: 'center' }
+  );
+
+  const yDrh = y + 26;
+  doc.line(42, yDrh, pageWidth - 42, yDrh);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(
+    'Protocolado e deferido no Departamento de Recursos Humanos — PMRC',
+    pageWidth / 2,
+    yDrh + 5,
+    { align: 'center' }
+  );
+
+  desenharRodapeAto(doc, dataIso);
+  const nomeLimpo = candidato.nome.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 32);
+  return {
+    blob: doc.output('blob'),
+    nomeArquivo: `Pedido_Final_de_Fila_${nomeLimpo}_${dataIso}.pdf`,
+    conteudoTexto: texto,
   };
 }
