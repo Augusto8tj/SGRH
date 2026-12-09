@@ -31,11 +31,13 @@ import {
 } from 'lucide-react';
 import type { Candidato, CargoVaga } from '../types/database.ts';
 import {
+  atualizarDadosConvocacaoCandidato,
   listarCandidatosPorFiltro,
   listarCargosVagas,
   obterCandidatosCacheCompletoLocal,
   obterIndiceConcursos,
   registrarAuditoriaLGPD,
+  type AtualizacaoConvocacaoInput,
   type IndiceConcursosResumo,
 } from '../services/rhRepository.ts';
 import { formatarDataBR, hojeISO, limparDocumento } from '../services/domainRules.ts';
@@ -90,6 +92,7 @@ import {
   CandidatePhotoLightbox,
   PastaFotosBar,
 } from '../components/CandidatePhotoComponents.tsx';
+import { VacancySequenceCarousel } from '../components/VacancySequenceCarousel.tsx';
 import {
   exportarPacoteOfflinePmrcJson,
   montarPayloadInicialPmrc,
@@ -153,6 +156,27 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
   const [buscaCandidato, setBuscaCandidato] = useState('');
   const [filtroSituacao, setFiltroSituacao] = useState<FiltroSituacaoLista>('aguardando');
   const [filtroLista, setFiltroLista] = useState<FiltroTipoLista>('todas');
+  const [limiteExibicaoLista, setLimiteExibicaoLista] = useState<number>(() => {
+    try {
+      const salvo = window.localStorage.getItem('sgrh_convocacoes_limite_lista_v1');
+      if (salvo !== null) {
+        const parsed = Number(salvo);
+        if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+      }
+    } catch {
+      // ignora storage indisponível
+    }
+    return 80;
+  });
+
+  function handleAlterarLimiteExibicao(novoLimite: number) {
+    setLimiteExibicaoLista(novoLimite);
+    try {
+      window.localStorage.setItem('sgrh_convocacoes_limite_lista_v1', String(novoLimite));
+    } catch {
+      // ignora storage indisponível
+    }
+  }
 
   // Parâmetros editáveis do Edital (Alternância + Publicidade + Telegrama)
   const [paramsEdital, setParamsEdital] = useState<ParametrosEditalConvocacao>(() =>
@@ -1209,6 +1233,52 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
       );
     } finally {
       setEfetivandoLote(false);
+    }
+  }
+
+  async function handleSalvarEdicaoCardVaga(
+    candidato: Candidato,
+    dados: AtualizacaoConvocacaoInput
+  ) {
+    if (!candidato.id) {
+      onNotify('erro', 'Candidato sem identificador válido para edição.');
+      throw new Error('Candidato sem ID');
+    }
+    try {
+      const patch = await atualizarDadosConvocacaoCandidato({
+        candidatoId: candidato.id,
+        candidatoNome: candidato.nome,
+        dados,
+      });
+      setCandidatos((prev) =>
+        prev.map((c) => (c.id === candidato.id ? { ...c, ...patch } : c))
+      );
+      setLote((prev) =>
+        prev.map((item) => {
+          if (item.candidato.id !== candidato.id) return item;
+          return {
+            ...item,
+            candidato: { ...item.candidato, ...patch },
+            secretariaDestino: patch.secretariaDestino ?? item.secretariaDestino,
+            seiNup: patch.seiNup ?? item.seiNup,
+            situacaoTexto: patch.eventoComparecimento || item.situacaoTexto,
+            tipoConvocacao:
+              patch.tipoConvocacao && patch.tipoConvocacao !== 'nao_convocado'
+                ? patch.tipoConvocacao
+                : item.tipoConvocacao,
+          };
+        })
+      );
+      onNotify(
+        'sucesso',
+        `Informações e status da convocação de ${candidato.nome} atualizados com sucesso.`
+      );
+    } catch (err) {
+      onNotify(
+        'erro',
+        err instanceof Error ? err.message : 'Não foi possível salvar as alterações da convocação.'
+      );
+      throw err;
     }
   }
 
@@ -2350,32 +2420,15 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                     </div>
                   </div>
 
-                  <div className="pt-4 border-t border-slate-200 space-y-2">
-                    <p className="text-xs font-medium text-slate-500">
-                      Sequência de alternância configurada ({analiseCargo.regraTexto})
-                    </p>
-                    <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5 tabular-nums">
-                      {analiseCargo.mapaProximasVagas.map((slot) => (
-                        <div
-                          key={slot.vagaNumero}
-                          className={`px-2 py-2 rounded-md border text-center ${
-                            slot.atual
-                              ? 'bg-blue-900 border-blue-900 text-white'
-                              : slot.lista === 'cota_racial'
-                                ? 'bg-amber-50/70 border-amber-200 text-amber-950'
-                                : slot.lista === 'pcd'
-                                  ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
-                                  : 'bg-slate-50 border-slate-200 text-slate-700'
-                          }`}
-                        >
-                          <p className="text-[11px] font-mono font-semibold">{slot.vagaNumero}ª</p>
-                          <p className="text-[11px] font-medium mt-0.5">
-                            {SIGLA_LISTA_CONVOCACAO[slot.lista]}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                  <VacancySequenceCarousel
+                    slots={analiseCargo.mapaProximasVagas}
+                    regraTexto={analiseCargo.regraTexto}
+                    proximaVagaNumero={analiseCargo.proximaVagaNumero}
+                    idsNoLote={idsNoLote}
+                    onAdicionarAoLote={handleAdicionarAoLote}
+                    onAbrirFoto={setCandFotoViewer}
+                    onSalvarEdicaoCandidato={handleSalvarEdicaoCardVaga}
+                  />
 
                   {erroIa && (
                     <div className="bg-red-50 border border-red-200 rounded-lg p-3.5 text-xs text-red-900 flex items-start gap-2.5">
@@ -2418,9 +2471,35 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                         Candidatos — {cargoSelecionado || 'Selecione um cargo'}
                       </h3>
                       <p className="text-xs text-slate-500 tabular-nums">
-                        Exibindo {Math.min(candidatosFiltrados.length, 80)} de{' '}
-                        {candidatosFiltrados.length} candidato(s) filtrado(s)
+                        Exibindo{' '}
+                        {limiteExibicaoLista === 0
+                          ? candidatosFiltrados.length
+                          : Math.min(candidatosFiltrados.length, limiteExibicaoLista)}{' '}
+                        de {candidatosFiltrados.length} candidato(s) filtrado(s)
                       </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <label
+                        htmlFor="convocacoes-limite-exibicao"
+                        className="text-xs font-medium text-slate-600 whitespace-nowrap"
+                      >
+                        Exibir na lista:
+                      </label>
+                      <select
+                        id="convocacoes-limite-exibicao"
+                        value={limiteExibicaoLista}
+                        onChange={(e) => handleAlterarLimiteExibicao(Number(e.target.value))}
+                        className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900 tabular-nums"
+                      >
+                        <option value={10}>10</option>
+                        <option value={25}>25</option>
+                        <option value={50}>50</option>
+                        <option value={80}>80</option>
+                        <option value={100}>100</option>
+                        <option value={200}>200</option>
+                        <option value={0}>Todos ({candidatosFiltrados.length})</option>
+                      </select>
                     </div>
                   </div>
                   <PastaFotosBar compact />
@@ -2447,7 +2526,10 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                           </td>
                         </tr>
                       ) : (
-                        candidatosFiltrados.slice(0, 80).map((cand) => {
+                        (limiteExibicaoLista === 0
+                          ? candidatosFiltrados
+                          : candidatosFiltrados.slice(0, limiteExibicaoLista)
+                        ).map((cand) => {
                           const jaNoLote = Boolean(cand.id && idsNoLote.has(cand.id));
                           const ehRecomendado = analiseCargo?.proximoRecomendado?.id === cand.id;
                           return (

@@ -1341,6 +1341,77 @@ export async function salvarCandidato(
   }
 }
 
+export interface AtualizacaoConvocacaoInput {
+  status: Candidato['status'];
+  convocado: boolean;
+  compareceu: boolean;
+  naoCompareceu: boolean;
+  documentacaoOk: boolean;
+  exameMedicoOk: boolean;
+  tipoConvocacao: Candidato['tipoConvocacao'];
+  eventoComparecimento: string;
+  secretariaDestino: string;
+  seiNup: string;
+  processoSolicitacao: string;
+  numeracaoConvocacao: string;
+  telefone: string;
+  email: string;
+  observacoes: string;
+}
+
+export async function atualizarDadosConvocacaoCandidato(params: {
+  candidatoId: string;
+  candidatoNome: string;
+  dados: AtualizacaoConvocacaoInput;
+}): Promise<Partial<Candidato>> {
+  exigirUsuarioAutenticado();
+  const checkPresenca = validarExclusividadePresenca({
+    naoCompareceu: params.dados.naoCompareceu,
+    compareceu: params.dados.compareceu,
+    documentacaoOk: params.dados.documentacaoOk,
+  });
+  if (!checkPresenca.valido) {
+    throw new Error(checkPresenca.erro);
+  }
+
+  const path = `candidatos/${params.candidatoId}`;
+  const patch: Partial<Candidato> = {
+    status: params.dados.status,
+    convocado: params.dados.convocado,
+    compareceu: params.dados.compareceu,
+    naoCompareceu: params.dados.naoCompareceu,
+    documentacaoOk: params.dados.documentacaoOk,
+    exameMedicoOk: params.dados.exameMedicoOk,
+    tipoConvocacao: params.dados.tipoConvocacao,
+    eventoComparecimento: params.dados.eventoComparecimento.trim().slice(0, 120),
+    secretariaDestino: params.dados.secretariaDestino.trim().slice(0, 160),
+    seiNup: params.dados.seiNup.trim().slice(0, 60),
+    processoSolicitacao: params.dados.processoSolicitacao.trim().slice(0, 80),
+    numeracaoConvocacao: params.dados.numeracaoConvocacao.trim().slice(0, 60),
+    telefone: params.dados.telefone.trim().slice(0, 40),
+    email: params.dados.email.trim().slice(0, 180),
+    observacoes: params.dados.observacoes.trim().slice(0, 2000),
+  };
+
+  try {
+    await updateDoc(doc(db, 'candidatos', params.candidatoId), {
+      ...patch,
+      updatedAt: serverTimestamp(),
+    });
+
+    patchCandidatoInCache(params.candidatoId, patch);
+    await registrarAuditoriaLGPD({
+      acao: 'atualizar',
+      entidade: 'candidatos',
+      entidadeId: params.candidatoId,
+      resumo: `Editada convocação/situação no mapa de vagas para ${params.candidatoNome} (${patch.status})`,
+    });
+    return patch;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 /**
  * Fluxo corrigido da macro legada de Convocação:
  * Cria o expediente em `documentos_rh` e, se o tipo for Convocação, vincula automaticamente

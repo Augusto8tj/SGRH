@@ -106,10 +106,29 @@ export interface ItemLoteConvocacao {
   itemSolicitacaoId?: string;
 }
 
+export type OrigemSlotVaga =
+  | 'ocupada_banco'
+  | 'no_lote'
+  | 'proxima_vaga'
+  | 'prevista'
+  | 'desistente_sem_reposicao'
+  | 'vaga_sem_candidato';
+
 export interface ProximoSlotPreview {
   vagaNumero: number;
+  /** Lista prevista pela regra de alternância para esta vaga */
   lista: ListaConvocacao;
+  /** Lista efetivamente utilizada (pode divergir em caso de reversão ou reposição reservada) */
+  listaEfetiva: ListaConvocacao;
   atual: boolean;
+  origem: OrigemSlotVaga;
+  candidato: Candidato | null;
+  posicaoNoConcurso: number | null;
+  itemLote?: ItemLoteConvocacao | null;
+  /** Candidatos chamados anteriormente para esta vaga/lista que não compareceram ou desistiram */
+  tentativasAnteriores: Candidato[];
+  houveReversao?: boolean;
+  ehReposicao?: boolean;
 }
 
 export interface AnaliseDeterministicaCargo {
@@ -663,14 +682,238 @@ export function analisarProximaConvocacaoCargo(params: {
     motivoDeterministico = `Com ${chamadasEfetivasTotal} convocação(ões) ativa(s) já contabilizada(s) neste cargo, a ${proximaVagaNumero}ª vaga corresponde à lista ${LABEL_LISTA_CONVOCACAO[listaEfetiva]}.`;
   }
 
-  const inicioJanela = Math.max(1, proximaVagaNumero - 2);
+  // Constrói o mapa completo da 1ª vaga até +10 vagas futuras, atrelando candidatos reais,
+  // itens do lote atual, próximos previstos e eventuais desistentes/faltosos de cada vaga.
+  const obterPosicaoNaLista = (c: Candidato, lista: ListaConvocacao): number | null => {
+    if (lista === 'cota_racial') return c.posicaoCotaRacial ?? c.posicaoAmpla ?? null;
+    if (lista === 'pcd') return c.posicaoPcd ?? c.posicaoAmpla ?? null;
+    return c.posicaoAmpla ?? c.posicaoCotaRacial ?? c.posicaoPcd ?? null;
+  };
+
+  const ordenarPorLista = (arr: Candidato[], lista: ListaConvocacao) =>
+    [...arr].sort(
+      (a, b) =>
+        (obterPosicaoNaLista(a, lista) ?? 999999) - (obterPosicaoNaLista(b, lista) ?? 999999) ||
+        a.nome.localeCompare(b.nome, 'pt-BR')
+    );
+
+  const historicoPorLista: Record<ListaConvocacao, Candidato[]> = {
+    ampla: ordenarPorLista(
+      candidatosCargo.filter(
+        (c) =>
+          inferirListaOrigemCandidato(c) === 'ampla' &&
+          (candidatoContaComoChamadaAtiva(c) || candidatoDesistiuOuFaltou(c))
+      ),
+      'ampla'
+    ),
+    cota_racial: ordenarPorLista(
+      candidatosCargo.filter(
+        (c) =>
+          inferirListaOrigemCandidato(c) === 'cota_racial' &&
+          (candidatoContaComoChamadaAtiva(c) || candidatoDesistiuOuFaltou(c))
+      ),
+      'cota_racial'
+    ),
+    pcd: ordenarPorLista(
+      candidatosCargo.filter(
+        (c) =>
+          inferirListaOrigemCandidato(c) === 'pcd' &&
+          (candidatoContaComoChamadaAtiva(c) || candidatoDesistiuOuFaltou(c))
+      ),
+      'pcd'
+    ),
+  };
+
+  const lotePorLista: Record<ListaConvocacao, ItemLoteConvocacao[]> = {
+    ampla: itensLoteMesmoCargo.filter((i) => i.listaUsada === 'ampla'),
+    cota_racial: itensLoteMesmoCargo.filter((i) => i.listaUsada === 'cota_racial'),
+    pcd: itensLoteMesmoCargo.filter((i) => i.listaUsada === 'pcd'),
+  };
+
+  const disponiveisSimulados: Record<ListaConvocacao, Candidato[]> = {
+    ampla: [...amplaFinal],
+    cota_racial: [...disponiveisCota],
+    pcd: [...disponiveisPcd],
+  };
+  const idsUsadosFuturo = new Set<string>();
+
+  const consumirDesistentesIniciais = (lista: ListaConvocacao): Candidato[] => {
+    const fila = historicoPorLista[lista];
+    const ausentes: Candidato[] = [];
+    while (fila.length > 0 && candidatoDesistiuOuFaltou(fila[0])) {
+      ausentes.push(fila.shift()!);
+    }
+    return ausentes;
+  };
+
+  const consumirProximoAtivo = (
+    listaPreferida: ListaConvocacao
+  ): {
+    candidato: Candidato;
+    listaUsada: ListaConvocacao;
+    origem: 'ocupada_banco' | 'no_lote';
+    itemLote?: ItemLoteConvocacao;
+    ausentes: Candidato[];
+  } | null => {
+    const ordem: ListaConvocacao[] =
+      listaPreferida === 'pcd'
+        ? ['pcd', 'ampla', 'cota_racial']
+        : listaPreferida === 'cota_racial'
+          ? ['cota_racial', 'ampla', 'pcd']
+          : ['ampla', 'cota_racial', 'pcd'];
+
+    for (const l of ordem) {
+      const ausentes = l === listaPreferida ? consumirDesistentesIniciais(l) : [];
+      if (historicoPorLista[l].length > 0 && !candidatoDesistiuOuFaltou(historicoPorLista[l][0])) {
+        const cand = historicoPorLista[l].shift()!;
+        return { candidato: cand, listaUsada: l, origem: 'ocupada_banco', ausentes };
+      }
+      if (lotePorLista[l].length > 0) {
+        const item = lotePorLista[l].shift()!;
+        return {
+          candidato: item.candidato,
+          listaUsada: l,
+          origem: 'no_lote',
+          itemLote: item,
+          ausentes,
+        };
+      }
+      if (ausentes.length > 0) {
+        // Caso especial: houve desistente/faltoso nesta lista reservada e ainda não há substituto ativo
+        const ultimoAusente = ausentes[ausentes.length - 1];
+        return {
+          candidato: ultimoAusente,
+          listaUsada: l,
+          origem: 'ocupada_banco',
+          ausentes,
+        };
+      }
+    }
+    return null;
+  };
+
+  const consumirProximoDisponivel = (
+    listaPreferida: ListaConvocacao
+  ): { candidato: Candidato | null; listaUsada: ListaConvocacao } => {
+    const ordem: ListaConvocacao[] =
+      listaPreferida === 'pcd'
+        ? ['pcd', 'ampla', 'cota_racial']
+        : listaPreferida === 'cota_racial'
+          ? ['cota_racial', 'ampla', 'pcd']
+          : ['ampla', 'cota_racial', 'pcd'];
+
+    for (const l of ordem) {
+      const fila = disponiveisSimulados[l];
+      while (fila.length > 0) {
+        const cand = fila.shift()!;
+        const chave = cand.id || cand.cpf || cand.nome;
+        if (idsUsadosFuturo.has(chave)) continue;
+        idsUsadosFuturo.add(chave);
+        return { candidato: cand, listaUsada: l };
+      }
+    }
+    return { candidato: null, listaUsada: listaPreferida };
+  };
+
+  const totalSlots = Math.max(12, proximaVagaNumero + 9);
   const mapaProximasVagas: ProximoSlotPreview[] = [];
-  for (let v = inicioJanela; v < inicioJanela + 10; v++) {
+
+  for (let v = 1; v <= totalSlots; v++) {
+    const listaRegra = determinarListaParaVaga(v, regra);
+
+    if (v < proximaVagaNumero) {
+      const achado = consumirProximoAtivo(listaRegra);
+      if (achado) {
+        const ehDesistenteSemReposicao = candidatoDesistiuOuFaltou(achado.candidato);
+        mapaProximasVagas.push({
+          vagaNumero: v,
+          lista: listaRegra,
+          listaEfetiva: achado.listaUsada,
+          atual: false,
+          origem: ehDesistenteSemReposicao ? 'desistente_sem_reposicao' : achado.origem,
+          candidato: achado.candidato,
+          posicaoNoConcurso: obterPosicaoNaLista(achado.candidato, achado.listaUsada),
+          itemLote: achado.itemLote ?? null,
+          tentativasAnteriores: ehDesistenteSemReposicao
+            ? achado.ausentes.slice(0, -1)
+            : achado.ausentes,
+          houveReversao: achado.listaUsada !== listaRegra,
+        });
+      } else {
+        mapaProximasVagas.push({
+          vagaNumero: v,
+          lista: listaRegra,
+          listaEfetiva: listaRegra,
+          atual: false,
+          origem: 'vaga_sem_candidato',
+          candidato: null,
+          posicaoNoConcurso: null,
+          tentativasAnteriores: [],
+        });
+      }
+      continue;
+    }
+
+    if (v === proximaVagaNumero) {
+      const ausentesPendentes = consumirDesistentesIniciais(listaEfetiva);
+      let candAtual: Candidato | null = proximoRecomendado;
+      if (candAtual) {
+        const chave = candAtual.id || candAtual.cpf || candAtual.nome;
+        idsUsadosFuturo.add(chave);
+      } else {
+        const fallback = consumirProximoDisponivel(listaEfetiva);
+        candAtual = fallback.candidato;
+      }
+      mapaProximasVagas.push({
+        vagaNumero: v,
+        lista: listaRegra,
+        listaEfetiva,
+        atual: true,
+        origem: candAtual ? 'proxima_vaga' : 'vaga_sem_candidato',
+        candidato: candAtual,
+        posicaoNoConcurso: candAtual ? obterPosicaoNaLista(candAtual, listaEfetiva) : null,
+        tentativasAnteriores: ausentesPendentes,
+        houveReversao: houveFallback,
+        ehReposicao: ehReposicaoReservada,
+      });
+      continue;
+    }
+
+    // Vagas futuras previstas (> proximaVagaNumero)
+    const previsto = consumirProximoDisponivel(listaRegra);
     mapaProximasVagas.push({
       vagaNumero: v,
-      lista: determinarListaParaVaga(v, regra),
-      atual: v === proximaVagaNumero,
+      lista: listaRegra,
+      listaEfetiva: previsto.listaUsada,
+      atual: false,
+      origem: previsto.candidato ? 'prevista' : 'vaga_sem_candidato',
+      candidato: previsto.candidato,
+      posicaoNoConcurso: previsto.candidato
+        ? obterPosicaoNaLista(previsto.candidato, previsto.listaUsada)
+        : null,
+      tentativasAnteriores: [],
+      houveReversao: Boolean(previsto.candidato && previsto.listaUsada !== listaRegra),
     });
+  }
+
+  // Se ainda restaram desistentes/faltosos no histórico de alguma lista sem slot anterior,
+  // anexa-os à vaga atual ou última vaga correspondente para não ocultar nenhum histórico.
+  for (const listaKey of ['ampla', 'cota_racial', 'pcd'] as const) {
+    const sobras = historicoPorLista[listaKey].filter((c) => candidatoDesistiuOuFaltou(c));
+    if (sobras.length === 0) continue;
+    const alvo =
+      mapaProximasVagas.find((s) => s.atual && s.listaEfetiva === listaKey) ??
+      mapaProximasVagas.find((s) => s.atual);
+    if (alvo) {
+      const jaInclusos = new Set(alvo.tentativasAnteriores.map((c) => c.id || c.cpf));
+      for (const s of sobras) {
+        const k = s.id || s.cpf;
+        if (!jaInclusos.has(k)) {
+          alvo.tentativasAnteriores.push(s);
+          jaInclusos.add(k);
+        }
+      }
+    }
   }
 
   return {
