@@ -8,12 +8,12 @@ import {
   Scale,
   Upload,
   Settings,
-  HelpCircle,
   LogOut,
   Menu,
   X,
   ShieldCheck,
   Megaphone,
+  BookOpen,
 } from 'lucide-react';
 import type { PerfilUsuario, UsuarioPerfil } from '../types/database.ts';
 import { BRASAO_PMRC_URL } from '../services/templatesCatalog.ts';
@@ -150,7 +150,7 @@ interface SidebarLayoutProps {
   activeSection: NavSectionId;
   onSelectSection: (id: NavSectionId) => void;
   perfil: UsuarioPerfil;
-  onOpenAssistant: () => void;
+  onOpenGuide?: () => void;
   onLogout: () => void;
   children: React.ReactNode;
 }
@@ -159,7 +159,7 @@ export function SidebarLayout({
   activeSection,
   onSelectSection,
   perfil,
-  onOpenAssistant,
+  onOpenGuide,
   onLogout,
   children,
 }: SidebarLayoutProps) {
@@ -225,6 +225,7 @@ export function SidebarLayout({
                       <button
                         key={item.id}
                         type="button"
+                        data-tip={`nav-${item.id}`}
                         onClick={() => {
                           onSelectSection(item.id);
                           setMobileMenuOpen(false);
@@ -259,6 +260,7 @@ export function SidebarLayout({
             </div>
             <button
               type="button"
+              data-tip="btn-sair-sistema"
               onClick={onLogout}
               className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:text-red-700 bg-white border border-slate-200 hover:bg-red-50 hover:border-red-200 rounded-lg transition-colors whitespace-nowrap"
             >
@@ -319,15 +321,18 @@ export function SidebarLayout({
 
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton compact />
-            <button
-              type="button"
-              onClick={onOpenAssistant}
-              aria-label="Abrir Assistente RH"
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center gap-2 px-2.5 sm:px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <HelpCircle className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">Assistente RH</span>
-            </button>
+            {onOpenGuide && (
+              <button
+                type="button"
+                data-tip="btn-guia-ajuda"
+                onClick={onOpenGuide}
+                aria-label="Abrir Guia de Orientações e Manual A4"
+                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center gap-2 px-2.5 sm:px-3.5 py-2 text-sm font-medium text-blue-950 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <BookOpen className="w-4 h-4 shrink-0 text-blue-900" />
+                <span className="hidden sm:inline">Guia e Ajuda</span>
+              </button>
+            )}
           </div>
         </header>
 

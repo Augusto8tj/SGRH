@@ -830,6 +830,10 @@
           "type": "string",
           "maxLength": 60
         },
+        "numeroMemorando": {
+          "type": "string",
+          "maxLength": 40
+        },
         "observacoes": {
           "type": "string",
           "maxLength": 1000
@@ -922,6 +926,18 @@
         },
         "conferido": {
           "type": "boolean"
+        },
+        "pontoRecebido": {
+          "type": "boolean"
+        },
+        "dataRecebimentoPonto": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "mapaFrequencia": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[PFJRHS\\-]{0,31}$"
         },
         "justificativa": {
           "type": "string",

@@ -2061,8 +2061,7 @@ export async function listarLancamentosFolha(
   );
 }
 
-export async function salvarLancamentoFolhaEstagio(params: {
-  folha: FolhaEstagio;
+export interface InputLancamentoFolhaEstagio {
   lancamentoId?: string;
   estagiarioId: string;
   estagiarioNome: string;
@@ -2077,85 +2076,238 @@ export async function salvarLancamentoFolhaEstagio(params: {
   valorTransporteBase: number;
   foraDaFolha: boolean;
   conferido: boolean;
+  pontoRecebido?: boolean;
+  dataRecebimentoPonto?: string;
+  mapaFrequencia?: string;
   justificativa?: string;
-}): Promise<string> {
+}
+
+function sanitizarMapaFrequencia(mapa?: string): string | undefined {
+  if (mapa === undefined) return undefined;
+  return mapa
+    .toUpperCase()
+    .replace(/[^PFJRHS-]/g, '')
+    .slice(0, 31);
+}
+
+function sanitizarDataRecebimento(data?: string): string | undefined {
+  if (data === undefined) return undefined;
+  const trimmed = data.trim();
+  if (!trimmed) return '';
+  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : '';
+}
+
+function montarPayloadBaseLancamento(folha: FolhaEstagio, item: InputLancamentoFolhaEstagio) {
+  const diasTrabalhados = Math.max(0, Math.min(31, Math.round(item.diasTrabalhados)));
+  const faltas = Math.max(0, Math.min(31, Math.round(item.faltas)));
+  const diasRecessoRemunerado = Math.max(0, Math.min(30, Math.round(item.diasRecessoRemunerado)));
+
+  const calc = calcularLancamentoEstagio({
+    diasTrabalhados,
+    faltas,
+    diasRecessoRemunerado,
+    valorBolsaBase: item.valorBolsaBase,
+    valorTransporteBase: item.valorTransporteBase,
+    taxaCiee: folha.valorTaxaCieePadrao,
+    formula: folha.formulaRegra,
+    foraDaFolha: item.foraDaFolha,
+  });
+
+  const payloadMutavel = limparUndefined({
+    estagiarioNome: item.estagiarioNome.trim().slice(0, 180),
+    estagiarioCpfMascarado: item.estagiarioCpfMascarado.trim().slice(0, 18),
+    contratoId: item.contratoId?.trim().slice(0, 128),
+    numeroContrato: item.numeroContrato?.trim().slice(0, 60),
+    secretaria: (item.secretaria || 'Não Informada').trim().slice(0, 160),
+    diasTrabalhados,
+    faltas,
+    diasRecessoRemunerado,
+    valorBolsaBase: arredondar2(Math.max(0, item.valorBolsaBase)),
+    valorTransporteBase: arredondar2(Math.max(0, item.valorTransporteBase)),
+    valorBolsaCalculado: calc.valorBolsaCalculado,
+    valorTransporteCalculado: calc.valorTransporteCalculado,
+    valorRecessoCalculado: calc.valorRecessoCalculado,
+    valorLiquido: calc.valorLiquido,
+    taxaCiee: calc.taxaCieeAplicada,
+    foraDaFolha: Boolean(item.foraDaFolha),
+    conferido: Boolean(item.conferido),
+    pontoRecebido: item.pontoRecebido !== undefined ? Boolean(item.pontoRecebido) : undefined,
+    dataRecebimentoPonto: sanitizarDataRecebimento(item.dataRecebimentoPonto),
+    mapaFrequencia: sanitizarMapaFrequencia(item.mapaFrequencia),
+    justificativa:
+      item.justificativa !== undefined ? item.justificativa.trim().slice(0, 600) : undefined,
+  });
+
+  return { calc, payloadMutavel };
+}
+
+async function recalcularTotaisFolhaEstagio(folhaId: string): Promise<void> {
+  const todos = await listarLancamentosFolha(folhaId, true);
+  const totais = calcularTotaisFolhaEstagio(todos);
+  await updateDoc(doc(db, 'folhas_estagio', folhaId), {
+    totalEstagiarios: totais.totalEstagiarios,
+    totalLiquido: totais.totalLiquido,
+    totalTaxaCiee: totais.totalTaxaCiee,
+    updatedAt: serverTimestamp(),
+  });
+  invalidateRepoCache('folhas_estagio');
+  invalidateRepoCache(`folhas_lancamentos:${folhaId}`);
+}
+
+export async function salvarLancamentoFolhaEstagio(
+  params: { folha: FolhaEstagio } & InputLancamentoFolhaEstagio
+): Promise<string> {
   const user = exigirUsuarioAutenticado();
   if (!params.folha.id) throw new Error('Folha inválida.');
   const lancId = params.lancamentoId || `lanc_${params.estagiarioId}`;
   const path = `folhas_estagio/${params.folha.id}/lancamentos/${lancId}`;
 
-  const calc = calcularLancamentoEstagio({
-    diasTrabalhados: params.diasTrabalhados,
-    faltas: params.faltas,
-    diasRecessoRemunerado: params.diasRecessoRemunerado,
-    valorBolsaBase: params.valorBolsaBase,
-    valorTransporteBase: params.valorTransporteBase,
-    taxaCiee: params.folha.valorTaxaCieePadrao,
-    formula: params.folha.formulaRegra,
-    foraDaFolha: params.foraDaFolha,
-  });
+  const { payloadMutavel } = montarPayloadBaseLancamento(params.folha, params);
 
   try {
     const ref = doc(db, 'folhas_estagio', params.folha.id, 'lancamentos', lancId);
     const snap = await getDoc(ref);
-    const payload = limparUndefined({
-      folhaId: params.folha.id,
-      estagiarioId: params.estagiarioId,
-      estagiarioNome: params.estagiarioNome.trim().slice(0, 180),
-      estagiarioCpfMascarado: params.estagiarioCpfMascarado,
-      contratoId: params.contratoId,
-      numeroContrato: params.numeroContrato,
-      secretaria: params.secretaria.trim().slice(0, 160),
-      diasTrabalhados: Math.round(params.diasTrabalhados),
-      faltas: Math.round(params.faltas),
-      diasRecessoRemunerado: Math.round(params.diasRecessoRemunerado),
-      valorBolsaBase: arredondar2(params.valorBolsaBase),
-      valorTransporteBase: arredondar2(params.valorTransporteBase),
-      valorBolsaCalculado: calc.valorBolsaCalculado,
-      valorTransporteCalculado: calc.valorTransporteCalculado,
-      valorRecessoCalculado: calc.valorRecessoCalculado,
-      valorLiquido: calc.valorLiquido,
-      taxaCiee: calc.taxaCieeAplicada,
-      foraDaFolha: params.foraDaFolha,
-      conferido: params.conferido,
-      justificativa: params.justificativa?.trim().slice(0, 600),
-    });
 
     if (snap.exists()) {
-      await updateDoc(ref, { ...payload, updatedAt: serverTimestamp() });
+      await updateDoc(ref, { ...payloadMutavel, updatedAt: serverTimestamp() });
     } else {
       await setDoc(ref, {
-        ...payload,
+        folhaId: params.folha.id,
+        estagiarioId: params.estagiarioId,
+        ...payloadMutavel,
         createdBy: user.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
 
-    const todos = await listarLancamentosFolha(params.folha.id, true);
-    const totais = calcularTotaisFolhaEstagio(todos);
-    await updateDoc(doc(db, 'folhas_estagio', params.folha.id), {
-      totalEstagiarios: totais.totalEstagiarios,
-      totalLiquido: totais.totalLiquido,
-      totalTaxaCiee: totais.totalTaxaCiee,
-      updatedAt: serverTimestamp(),
-    });
-    invalidateRepoCache('folhas_estagio');
-
+    await recalcularTotaisFolhaEstagio(params.folha.id);
     return lancId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function finalizarFolhaEstagio(folhaId: string, seiNup?: string): Promise<void> {
+export async function salvarLancamentosEmLote(
+  folha: FolhaEstagio,
+  itens: InputLancamentoFolhaEstagio[],
+  idsExistentes?: Set<string>
+): Promise<number> {
+  const user = exigirUsuarioAutenticado();
+  if (!folha.id) throw new Error('Folha inválida.');
+  if (itens.length === 0) return 0;
+
+  const folhaId = folha.id;
+  const path = `folhas_estagio/${folhaId}/lancamentos`;
+
+  try {
+    let existentes = idsExistentes;
+    if (!existentes) {
+      const atuais = await listarLancamentosFolha(folhaId, true);
+      existentes = new Set(atuais.map((l) => l.id || `lanc_${l.estagiarioId}`));
+    }
+
+    const CHUNK = 350;
+    for (let i = 0; i < itens.length; i += CHUNK) {
+      const slice = itens.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+
+      for (const item of slice) {
+        const lancId = item.lancamentoId || `lanc_${item.estagiarioId}`;
+        const ref = doc(db, 'folhas_estagio', folhaId, 'lancamentos', lancId);
+        const { payloadMutavel } = montarPayloadBaseLancamento(folha, item);
+
+        if (existentes.has(lancId)) {
+          batch.update(ref, {
+            ...payloadMutavel,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(ref, {
+            folhaId,
+            estagiarioId: item.estagiarioId,
+            ...payloadMutavel,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      await batch.commit();
+    }
+
+    await recalcularTotaisFolhaEstagio(folhaId);
+    await registrarAuditoriaLGPD({
+      acao: 'atualizar',
+      entidade: 'folhas_estagio',
+      entidadeId: folhaId,
+      resumo: `Lançamento em lote salvo na folha ${folha.competencia}: ${itens.length} estagiário(s) atualizados.`,
+    });
+    return itens.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function excluirLancamentoFolhaEstagio(
+  folhaId: string,
+  lancamentoId: string
+): Promise<void> {
+  const path = `folhas_estagio/${folhaId}/lancamentos/${lancamentoId}`;
+  try {
+    await deleteDoc(doc(db, 'folhas_estagio', folhaId, 'lancamentos', lancamentoId));
+    await recalcularTotaisFolhaEstagio(folhaId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function atualizarMetadadosFolhaEstagio(
+  folhaId: string,
+  dados: {
+    status?: FolhaEstagio['status'];
+    seiNup?: string;
+    numeroMemorando?: string;
+    observacoes?: string;
+    formulaRegra?: FolhaEstagio['formulaRegra'];
+  }
+): Promise<void> {
+  const path = `folhas_estagio/${folhaId}`;
+  try {
+    const payload = limparUndefined({
+      status: dados.status,
+      seiNup: dados.seiNup !== undefined ? dados.seiNup.trim().slice(0, 60) : undefined,
+      numeroMemorando:
+        dados.numeroMemorando !== undefined
+          ? dados.numeroMemorando.trim().slice(0, 40)
+          : undefined,
+      observacoes:
+        dados.observacoes !== undefined ? dados.observacoes.trim().slice(0, 1000) : undefined,
+      formulaRegra: dados.formulaRegra,
+      updatedAt: serverTimestamp(),
+    });
+    await updateDoc(doc(db, 'folhas_estagio', folhaId), payload);
+    invalidateRepoCache('folhas_estagio');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function finalizarFolhaEstagio(
+  folhaId: string,
+  seiNup?: string,
+  numeroMemorando?: string
+): Promise<void> {
   const path = `folhas_estagio/${folhaId}`;
   try {
     await updateDoc(
       doc(db, 'folhas_estagio', folhaId),
       limparUndefined({
         status: 'finalizada',
-        seiNup: seiNup?.trim().slice(0, 60),
+        seiNup: seiNup !== undefined ? seiNup.trim().slice(0, 60) : undefined,
+        numeroMemorando:
+          numeroMemorando !== undefined ? numeroMemorando.trim().slice(0, 40) : undefined,
         updatedAt: serverTimestamp(),
       })
     );
@@ -2165,6 +2317,25 @@ export async function finalizarFolhaEstagio(folhaId: string, seiNup?: string): P
       entidade: 'folhas_estagio',
       entidadeId: folhaId,
       resumo: `Folha de estágio ${folhaId} finalizada e travada para transparência.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function reabrirFolhaEstagio(folhaId: string): Promise<void> {
+  const path = `folhas_estagio/${folhaId}`;
+  try {
+    await updateDoc(doc(db, 'folhas_estagio', folhaId), {
+      status: 'aberta',
+      updatedAt: serverTimestamp(),
+    });
+    invalidateRepoCache('folhas_estagio');
+    await registrarAuditoriaLGPD({
+      acao: 'atualizar',
+      entidade: 'folhas_estagio',
+      entidadeId: folhaId,
+      resumo: `Folha de estágio ${folhaId} reaberta pela administração do RH.`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);

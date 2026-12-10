@@ -60,6 +60,7 @@ import {
 } from '../services/docsPmrcBridge.ts';
 import { useDrivePhotos } from '../contexts/DrivePhotosContext.tsx';
 import { PdfOnScreenViewer, PdfPreviewModal } from './PdfOnScreenViewer.tsx';
+import { HelpTooltip } from './HelpTooltip.tsx';
 import { nomeMesPTBR } from '../services/domainRules.ts';
 
 interface DocumentStudioPanelProps {
@@ -630,7 +631,10 @@ export function DocumentStudioPanel({
         </div>
 
         {/* Barra de Pacotes ZIP 1-Clique */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+        <div
+          data-tip="btn-kits-zip"
+          className="flex flex-col lg:flex-row lg:items-center justify-between gap-2"
+        >
           <span className="text-xs font-semibold text-slate-600 uppercase tracking-wide flex items-center gap-1.5 shrink-0">
             <FileArchive className="w-3.5 h-3.5 text-blue-900" />
             Pacotes ZIP (1 clique):
@@ -670,6 +674,7 @@ export function DocumentStudioPanel({
               <div className="relative w-48">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
+                  data-tip="filtro-docs-busca"
                   value={buscaModelo}
                   onChange={(e) => setBuscaModelo(e.target.value)}
                   placeholder="Filtrar formulário..."
@@ -976,17 +981,23 @@ export function DocumentStudioPanel({
                 )}
 
                 {specAtual.camposRelevantes.includes('lgpd_mascara') && (
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
-                    <input
-                      type="checkbox"
-                      checked={custom.mascararCpfLgpd}
-                      onChange={(e) =>
-                        setCustom((prev) => ({ ...prev, mascararCpfLgpd: e.target.checked }))
-                      }
-                      className="rounded border-slate-300"
+                  <div className="inline-flex items-center gap-1.5 pt-1">
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={custom.mascararCpfLgpd}
+                        onChange={(e) =>
+                          setCustom((prev) => ({ ...prev, mascararCpfLgpd: e.target.checked }))
+                        }
+                        className="rounded border-slate-300"
+                      />
+                      Mascarar CPF no relatório (LGPD — Portal da Transparência)
+                    </label>
+                    <HelpTooltip
+                      title="Mascaramento LGPD"
+                      text="Oculta dígitos do CPF (***.XXX.XXX-**) para relatórios destinados a publicação externa ou Portal da Transparência, conforme Lei nº 13.709/2018."
                     />
-                    Mascarar CPF no relatório (LGPD — Portal da Transparência)
-                  </label>
+                  </div>
                 )}
               </div>
             )}
@@ -1046,10 +1057,15 @@ export function DocumentStudioPanel({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                    Processo SEI (NUP)
+                  <label className="flex items-center gap-1 text-[11px] font-medium text-slate-600 mb-1">
+                    <span>Processo SEI (NUP)</span>
+                    <HelpTooltip
+                      title="Número Único de Protocolo (SEI)"
+                      text="Informe o número do processo administrativo no SEI. Ele é inserido automaticamente no cabeçalho do PDF, no HTML SEI e no envio ao Docs PMRC."
+                    />
                   </label>
                   <input
+                    data-tip="campo-processo-sei"
                     value={custom.seiNup}
                     onChange={(e) => setCustom((p) => ({ ...p, seiNup: e.target.value }))}
                     placeholder="Ex: SEI-010001/..."

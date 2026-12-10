@@ -353,7 +353,7 @@ service cloud.firestore {
 
     function isValidFolhaEstagio(data) {
       return data.keys().hasAll(['competencia', 'ano', 'mes', 'status', 'formulaRegra', 'valorBolsaPadrao', 'valorTransportePadrao', 'valorTaxaCieePadrao', 'totalEstagiarios', 'totalLiquido', 'totalTaxaCiee', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['competencia', 'ano', 'mes', 'status', 'formulaRegra', 'valorBolsaPadrao', 'valorTransportePadrao', 'valorTaxaCieePadrao', 'totalEstagiarios', 'totalLiquido', 'totalTaxaCiee', 'seiNup', 'observacoes', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['competencia', 'ano', 'mes', 'status', 'formulaRegra', 'valorBolsaPadrao', 'valorTransportePadrao', 'valorTaxaCieePadrao', 'totalEstagiarios', 'totalLiquido', 'totalTaxaCiee', 'seiNup', 'numeroMemorando', 'observacoes', 'createdBy', 'createdAt', 'updatedAt']) &&
         isCompetencia(data.competencia) &&
         data.ano is int && data.ano >= 2010 && data.ano <= 2100 &&
         data.mes is int && data.mes >= 1 && data.mes <= 12 &&
@@ -366,6 +366,7 @@ service cloud.firestore {
         (data.totalLiquido is int || data.totalLiquido is float) && data.totalLiquido >= 0 &&
         (data.totalTaxaCiee is int || data.totalTaxaCiee is float) && data.totalTaxaCiee >= 0 &&
         isOptionalString(data, 'seiNup', 60) &&
+        isOptionalString(data, 'numeroMemorando', 40) &&
         isOptionalString(data, 'observacoes', 1000) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
@@ -378,7 +379,8 @@ service cloud.firestore {
           'folhaId', 'estagiarioId', 'estagiarioNome', 'estagiarioCpfMascarado', 'contratoId', 'numeroContrato',
           'secretaria', 'diasTrabalhados', 'faltas', 'diasRecessoRemunerado', 'valorBolsaBase', 'valorTransporteBase',
           'valorBolsaCalculado', 'valorTransporteCalculado', 'valorRecessoCalculado', 'valorLiquido', 'taxaCiee',
-          'foraDaFolha', 'conferido', 'justificativa', 'createdBy', 'createdAt', 'updatedAt'
+          'foraDaFolha', 'conferido', 'pontoRecebido', 'dataRecebimentoPonto', 'mapaFrequencia', 'justificativa',
+          'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         data.folhaId == folhaId &&
         isValidId(data.estagiarioId) &&
@@ -399,6 +401,11 @@ service cloud.firestore {
         (data.taxaCiee is int || data.taxaCiee is float) && data.taxaCiee >= 0 &&
         data.foraDaFolha is bool &&
         data.conferido is bool &&
+        isOptionalBool(data, 'pontoRecebido') &&
+        isOptionalString(data, 'dataRecebimentoPonto', 10) &&
+        (!('dataRecebimentoPonto' in data) || data.dataRecebimentoPonto == '' || isIsoDate(data.dataRecebimentoPonto)) &&
+        isOptionalString(data, 'mapaFrequencia', 40) &&
+        (!('mapaFrequencia' in data) || data.mapaFrequencia.matches('^[PFJRHS\\-]{0,31}$')) &&
         isOptionalString(data, 'justificativa', 600) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
@@ -840,7 +847,10 @@ service cloud.firestore {
           isAdmin() ||
           (existing().status != 'finalizada' && incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'formulaRegra', 'valorBolsaPadrao', 'valorTransportePadrao', 'valorTaxaCieePadrao',
-            'totalEstagiarios', 'totalLiquido', 'totalTaxaCiee', 'seiNup', 'observacoes', 'updatedAt'
+            'totalEstagiarios', 'totalLiquido', 'totalTaxaCiee', 'seiNup', 'numeroMemorando', 'observacoes', 'updatedAt'
+          ])) ||
+          (existing().status == 'finalizada' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'seiNup', 'numeroMemorando', 'observacoes', 'updatedAt'
           ]))
         );
       allow delete: if isValidId(folhaId) && isAdmin();
@@ -873,7 +883,8 @@ service cloud.firestore {
                 'estagiarioNome', 'estagiarioCpfMascarado', 'contratoId', 'numeroContrato', 'secretaria',
                 'diasTrabalhados', 'faltas', 'diasRecessoRemunerado', 'valorBolsaBase', 'valorTransporteBase',
                 'valorBolsaCalculado', 'valorTransporteCalculado', 'valorRecessoCalculado', 'valorLiquido',
-                'taxaCiee', 'foraDaFolha', 'conferido', 'justificativa', 'updatedAt'
+                'taxaCiee', 'foraDaFolha', 'conferido', 'pontoRecebido', 'dataRecebimentoPonto',
+                'mapaFrequencia', 'justificativa', 'updatedAt'
               ])
             )
           );

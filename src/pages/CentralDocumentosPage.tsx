@@ -477,6 +477,7 @@ export function CentralDocumentosPage({
           <div className="inline-flex bg-slate-100 p-1 rounded-lg border border-slate-200">
             <button
               type="button"
+              data-tip="tab-docs-estudio"
               onClick={() => setAbaAtiva('estudio')}
               className={`px-3 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 transition-colors ${
                 abaAtiva === 'estudio'
@@ -489,6 +490,7 @@ export function CentralDocumentosPage({
             </button>
             <button
               type="button"
+              data-tip="tab-docs-expedientes"
               onClick={() => setAbaAtiva('expedientes')}
               className={`px-3 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 transition-colors ${
                 abaAtiva === 'expedientes'
@@ -503,6 +505,7 @@ export function CentralDocumentosPage({
 
           <button
             type="button"
+            data-tip="btn-expediente-livre"
             onClick={() => setModalNovo(true)}
             className="min-h-[38px] px-3.5 py-2 bg-blue-900 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
@@ -534,6 +537,7 @@ export function CentralDocumentosPage({
             <div className="relative w-full sm:w-72">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
+                data-tip="filtro-docs-busca"
                 value={buscaHistorico}
                 onChange={(e) => setBuscaHistorico(e.target.value)}
                 placeholder="Buscar por tipo, assunto, candidato ou SEI..."

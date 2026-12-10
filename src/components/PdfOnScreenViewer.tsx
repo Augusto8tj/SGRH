@@ -340,6 +340,7 @@ export function PdfOnScreenViewer({
           {onCopiarSei && (
             <button
               type="button"
+              data-tip="btn-copiar-sei"
               onClick={onCopiarSei}
               className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg inline-flex items-center gap-1"
             >
@@ -360,6 +361,7 @@ export function PdfOnScreenViewer({
 
           <button
             type="button"
+            data-tip="btn-baixar-pdf"
             disabled={!blob}
             onClick={() => blob && baixarBlob(blob, nomeArquivo)}
             className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-40 rounded-lg inline-flex items-center gap-1"
@@ -371,6 +373,7 @@ export function PdfOnScreenViewer({
           {onSalvarCentral && (
             <button
               type="button"
+              data-tip="btn-registrar-central"
               disabled={!blob || salvandoCentral}
               onClick={onSalvarCentral}
               className="px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 disabled:opacity-40 rounded-lg inline-flex items-center gap-1"
@@ -397,6 +400,7 @@ export function PdfOnScreenViewer({
           {onEnviarDocsPmrc && (
             <button
               type="button"
+              data-tip="btn-enviar-docs-pmrc"
               disabled={!blob || enviandoDocsPmrc}
               onClick={onEnviarDocsPmrc}
               className="px-2.5 py-1.5 text-xs font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 disabled:opacity-40 rounded-lg inline-flex items-center gap-1 whitespace-nowrap"
@@ -413,6 +417,7 @@ export function PdfOnScreenViewer({
           {onExportarPacoteJson && (
             <button
               type="button"
+              data-tip="btn-exportar-pmrc-json"
               disabled={!blob || exportandoPacoteJson}
               onClick={onExportarPacoteJson}
               title="Exportar pacote portátil PMRC_BRIDGE_V1 (.pmrc.json) para importação offline no Docs PMRC"

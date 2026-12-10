@@ -25,7 +25,9 @@ import { BRASAO_PMRC_URL } from './services/templatesCatalog.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
 import { NAV_ITEMS, SidebarLayout, type NavSectionId } from './components/SidebarLayout.tsx';
-import { AssistantDrawer } from './components/AssistantDrawer.tsx';
+import { HelpGuideProvider } from './components/FloatingTips.tsx';
+import { SuporteIAWidget } from './components/SuporteIAWidget.tsx';
+import { GuiaAjudaModal } from './components/GuiaAjudaModal.tsx';
 import { ToastBanner, type ToastMessage } from './components/ToastBanner.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { DrivePhotosProvider } from './contexts/DrivePhotosContext.tsx';
@@ -50,7 +52,7 @@ function SgrhApplication() {
   const [quotaBannerOpen, setQuotaBannerOpen] = useState(false);
 
   const [activeSection, setActiveSection] = useState<NavSectionId>('dashboard');
-  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [guiaOpen, setGuiaOpen] = useState(false);
   const [screenSummary, setScreenSummary] = useState(
     'Usuário autenticado no SGRH da Prefeitura Municipal de Rio Claro/RJ.'
   );
@@ -68,6 +70,29 @@ function SgrhApplication() {
     }
     setToast({ id, tipo, texto: mensagemFinal });
   }, []);
+
+  const handleAcionarBuscaGlobal = useCallback(() => {
+    const mainEl = document.querySelector('main');
+    if (mainEl) {
+      const inputs = Array.from(
+        mainEl.querySelectorAll<HTMLInputElement>(
+          'input[type="search"], input[type="text"], input:not([type])'
+        )
+      ).filter((el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && !el.disabled;
+      });
+      const alvo =
+        inputs.find((el) => /busc|filtr|pesquis|procur/i.test(el.placeholder || '')) || inputs[0];
+      if (alvo) {
+        alvo.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        alvo.focus();
+        alvo.select();
+        return;
+      }
+    }
+    handleNotify('info', 'Use os filtros desta tela ou navegue pelo menu lateral para buscar registros.');
+  }, [handleNotify]);
 
   useEffect(() => {
     if (!toast) return;
@@ -274,12 +299,15 @@ function SgrhApplication() {
     allowedSections.find((i) => i.id === safeSection) ?? allowedSections[0];
 
   return (
-    <>
+    <HelpGuideProvider
+      userKey={perfil.uid || perfil.email}
+      onNavigateSection={setActiveSection}
+    >
       <SidebarLayout
         activeSection={safeSection}
         onSelectSection={setActiveSection}
         perfil={perfil}
-        onOpenAssistant={() => setAssistantOpen(true)}
+        onOpenGuide={() => setGuiaOpen(true)}
         onLogout={() => void handleLogout()}
       >
         {quotaBannerOpen && (
@@ -367,15 +395,27 @@ function SgrhApplication() {
         )}
       </SidebarLayout>
 
-      <AssistantDrawer
-        open={assistantOpen}
-        onClose={() => setAssistantOpen(false)}
-        screenName={currentNavItem?.screenTitle ?? 'Painel Executivo'}
+      <SuporteIAWidget
+        activeSection={safeSection}
+        screenTitle={currentNavItem?.screenTitle ?? 'Painel Executivo'}
         screenSummary={screenSummary}
+        perfil={perfil}
+        onAbrirGuiaCompleto={() => setGuiaOpen(true)}
+        onAcionarBuscaGlobal={handleAcionarBuscaGlobal}
+      />
+
+      <GuiaAjudaModal
+        aberto={guiaOpen}
+        onClose={() => setGuiaOpen(false)}
+        activeSection={safeSection}
+        screenTitle={currentNavItem?.screenTitle ?? 'Painel Executivo'}
+        screenSummary={screenSummary}
+        perfil={perfil}
+        onNotify={handleNotify}
       />
 
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
-    </>
+    </HelpGuideProvider>
   );
 }
 

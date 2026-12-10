@@ -11,6 +11,14 @@ import {
   gerarFeriadosDoAno,
   type FormulaCalculoEstagio,
 } from './src/services/domainRules.ts';
+import {
+  callNvidiaNimChat,
+  getNvidiaConfig,
+  isNvidiaConfigured,
+  NvidiaNimError,
+} from './src/ai/nvidiaNimClient.ts';
+import { analyzeAndMaskLGPD, maskPIIReversible } from './src/lib/piiMasking.ts';
+import { DICAS_SGRH, extractGuidedSteps } from './src/lib/sgrhHelpCatalog.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -446,27 +454,30 @@ app.post('/api/import/accdb/finalize/:uploadId', (req: Request, res: Response) =
 });
 
 // Assistente de IA contextual para orientar operadores do RH em qualquer tela
-const ASSISTANT_SYSTEM_INSTRUCTION = `Você é o Assistente Técnico do SGRH — Sistema de Gerenciamento de Recursos Humanos da Prefeitura Municipal de Rio Claro/RJ (Divisão de Recursos Humanos / Secretaria Municipal de Administração, CNPJ 29.051.216/0001-68).
+const ASSISTANT_SYSTEM_INSTRUCTION = `Você é o Assistente Técnico do SGRH — Sistema de Gerenciamento de Recursos Humanos da Prefeitura Municipal de Rio Claro/RJ (Departamento de Recursos Humanos / Secretaria Municipal de Administração, CNPJ 29.051.216/0001-68).
 
-Sua missão é orientar servidores novos e experientes do RH com precisão, clareza e objetividade em português do Brasil (pt-BR), seguindo rigorosamente as regras institucionais da PMRC:
-1. CONCURSOS E VAGAS:
+Sua missão é orientar servidores novos e experientes do RH com precisão, clareza e objetividade em português do Brasil (pt-BR), seguindo rigorosamente as regras e telas reais do SGRH:
+1. CONCURSOS, CONVOCAÇÕES, CARGOS & POSSE:
    - Saldo de vagas: Vagos = Total - Ocupados; Saldo Futuro = Vagos - Total Solicitado em pleitos pendentes.
-   - 3 listas oficiais: Ampla Concorrência, Cota Racial (Lei 12.990/2014 e comissão de heteroidentificação) e PcD.
+   - 3 listas oficiais: Ampla Concorrência, Cota Racial (Lei 12.990/2014 e comissão de heteroidentificação) e PcD, com alternância automática e carrossel de vagas na aba Convocações.
+   - Fotos 3x4 dos candidatos carregam automaticamente sob demanda direto da pasta oficial "Fotos" no Google Drive do RH apenas para os candidatos visíveis na tela (sem varrer milhares de arquivos).
    - Exclusividade mútua: não é permitido marcar "Não compareceu" simultaneamente com "Compareceu" ou "Documentação".
-   - Convocação gera expediente na Central de Documentos e vincula automaticamente processo, secretaria, numeração e evento ao candidato.
-   - Pacote Admissional em 1 clique gera os 8 PDFs oficiais em arquivo .zip prontos para o SEI.
-   - Ao empossar servidor estatutário, o sistema já registra a ponte de admissão para o SGEP (Estágio Probatório de 36 meses).
-2. ESTÁGIOS (CIEE — Lei 11.788/2008):
-   - Teto legal de 24 meses no CNPJ do município (exceção legal para PcD).
-   - Folha de pagamento reformulada suporta recesso remunerado (bolsa proporcional sem vale-transporte nos dias de recesso), além das fórmulas legadas quando necessário.
-   - Ao finalizar a folha mensal, ela é travada contra edição por operadores e libera o pacote de 4 PDFs do Portal da Transparência.
-3. SERVIÇOS COMUNITÁRIOS (APENADOS / TJ-RJ):
-   - Data final prevista = Data de início + tempo da pena em dias corridos.
-   - CPF é obrigatório para lançamento de frequência e soma cumulativa de horas cumpridas.
-   - Expedientes oficiais (Despacho, Telegrama, Memorando, Ofício, Ofício de Frequência, Termo de Compromisso, Capa de Envelope e Folha de Frequência) podem ser impressos em PDF ou copiados em HTML limpo para o SEI.
-4. LGPD E SEGURANÇA:
-   - CPFs ficam mascarados por padrão (***.XXX.XXX-**) e toda revelação ou exportação gera trilha de auditoria.
-   - Nunca oriente o usuário a compartilhar dados pessoais fora de canais oficiais ou desabilitar proteções.
+   - Ao empossar servidor estatutário, o sistema registra a ponte de admissão para o SGEP (Estágio Probatório de 36 meses).
+2. CENTRAL DE DOCUMENTOS & DOCS PMRC:
+   - Estúdio & Visualizador com 35 formulários e relatórios oficiais com Brasão PMRC renderizados ao vivo na tela, 4 Kits ZIP em 1 clique (Posse Efetivo, Contrato Temporário, Convocação em Lote e Estágios & Transparência), cópia em HTML limpo para o SEI e Expediente Livre.
+   - Integração Docs PMRC (Protocolo PMRC-BRIDGE v1): envio direto servidor-para-servidor (PDF até 8 MB, retorna Protocolo e Hash SHA-256) e contingência offline (.pmrc.json).
+3. ESTÁGIOS (CIEE — Lei 11.788/2008):
+   - Aba principal "Frequência & Folha" guiada em 3 passos: (1) Receber & Conferir Frequências, (2) Lançar Dias, Faltas & Recesso em lote na tabela e (3) Emitir Memorando de Pagamento.
+   - Controle de Frequência: botão "Folhas em Branco (PDF)" (lote com feriados de Rio Claro), toggle "Recebido / Aguardando" da folha de ponto assinada e gaveta "Calendário" diário interativo (P=Presença, F=Falta, J=Justificada sem desconto, R=Recesso, H=Feriado RC, S=FDS, com presets 30d, 15d Recesso e 30d Recesso).
+   - Lançamento em lote: "Carregar Ativos (30d)", contadores -/+ por linha, cálculo ao vivo de Líquido e Taxa CIEE, "Receber Ponto (Visíveis)", "Conferir Visíveis", Resumo por Secretaria clicável e botão "Salvar Alterações (N)" que grava tudo em lote.
+   - Estúdio do Memorando de Pagamento: abre PDF oficial A4 paisagem ao vivo na tela com Nº do Memorando, Processo SEI, máscara LGPD de CPF, cópia SEI, registro na Central de Documentos, envio ao Docs PMRC e 4 PDFs da Transparência (.zip).
+   - Teto legal de 24 meses no CNPJ (exceção automática para PcD); "Finalizar Folha" trava a competência (Admin RH pode "Reabrir Folha").
+4. SERVIÇOS COMUNITÁRIOS (APENADOS / TJ-RJ):
+   - Data final prevista = Data de início + tempo da pena em dias corridos; CPF válido é obrigatório para lançar frequência e somar horas cumpridas.
+   - 6 expedientes oficiais para o Juízo (Ofício, Ofício de Frequência, Memorando, Despacho, Termo de Compromisso e Telegrama).
+5. IMPORTADOR, CONFIGURAÇÕES, PWA & LGPD:
+   - Importador aceita Excel (.xlsx), CSV e Microsoft Access (.accdb/.mdb até 200 MB) com validação de CPF e saneamento.
+   - CPFs ficam mascarados por padrão (***.XXX.XXX-**), perfis seguem RBAC estrito e toda ação sensível gera trilha de auditoria LGPD. O SGRH pode ser instalado como app (PWA).
 
 Formato da resposta:
 - Seja direto, didático, acolhedor e prático (máximo ~180 palavras, usando passos numerados curtos quando ensinar um procedimento).
@@ -788,6 +799,452 @@ app.post(
     }
   }
 );
+
+// =============================================================================
+// ECOSSISTEMA "AJUDA IA & SUPORTE AO SERVIDOR" (/api/ai/*)
+// Motor Híbrido: NVIDIA NIM (primário) + Google Gemini (contingência automática)
+// =============================================================================
+
+const AI_RATE_LIMIT_WINDOW_MS = 60_000;
+const AI_RATE_LIMIT_MAX_REQ = 30;
+const aiRateLimitByIp = new Map<string, number[]>();
+
+function aiRateLimiterMiddleware(req: Request, res: Response, next: express.NextFunction) {
+  const rawIp =
+    (typeof req.headers['x-forwarded-for'] === 'string'
+      ? req.headers['x-forwarded-for'].split(',')[0]?.trim()
+      : '') ||
+    req.ip ||
+    req.socket.remoteAddress ||
+    'unknown';
+  const agora = Date.now();
+  const janelaInicio = agora - AI_RATE_LIMIT_WINDOW_MS;
+
+  // Limpeza periódica para evitar crescimento ilimitado em memória
+  if (aiRateLimitByIp.size > 500) {
+    for (const [ip, timestamps] of aiRateLimitByIp.entries()) {
+      const ativos = timestamps.filter((t) => t > janelaInicio);
+      if (ativos.length === 0) aiRateLimitByIp.delete(ip);
+      else aiRateLimitByIp.set(ip, ativos);
+    }
+  }
+
+  const historicoIp = (aiRateLimitByIp.get(rawIp) || []).filter((t) => t > janelaInicio);
+  if (historicoIp.length >= AI_RATE_LIMIT_MAX_REQ) {
+    const oldest = historicoIp[0] ?? agora;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + AI_RATE_LIMIT_WINDOW_MS - agora) / 1000));
+    res.setHeader('Retry-After', String(retryAfterSec));
+    res.status(429).json({
+      success: false,
+      error: `Limite de ${AI_RATE_LIMIT_MAX_REQ} consultas por minuto atingido para este endereço. Aguarde ${retryAfterSec}s e tente novamente.`,
+    });
+    return;
+  }
+
+  historicoIp.push(agora);
+  aiRateLimitByIp.set(rawIp, historicoIp);
+  next();
+}
+
+app.use('/api/ai', aiRateLimiterMiddleware);
+
+const CATALOGO_ALVOS_PROMPT = DICAS_SGRH.map(
+  (d) => `- "${d.id}" (${d.modulo}): ${d.titulo} — ${d.texto}`
+).join('\n');
+
+const SGRH_AJUDA_SYSTEM_INSTRUCTION = `Você é o Especialista de Suporte Oficial do SGRH — Sistema de Gestão de Recursos Humanos da Prefeitura Municipal de Rio Claro – RJ (Departamento de Recursos Humanos / Secretaria Municipal de Administração, CNPJ 29.051.216/0001-68).
+
+VISÃO GERAL DE COMO O SGRH FUNCIONA:
+- Aplicação web institucional (instalável como PWA) com persistência em nuvem segura (Firebase Firestore com regras RBAC por perfil), servidor backend próprio (Express) para geração/integração segura (sem expor chaves no navegador), integração com Google Drive oficial do RH (carregamento automático sob demanda de fotos 3x4), ponte documental com o Docs PMRC (Protocolo PMRC-BRIDGE v1 com integridade SHA-256), ponte de estágio probatório com o SGEP (36 meses) e Ajuda IA com Escudo LGPD Reversível (11 categorias de PII mascaradas + bloqueio automático de alto risco).
+
+REGRAS DE CONDUTA E VERACIDADE:
+1. NUNCA invente telas, botões, menus ou funcionalidades que não existam no mapa real abaixo.
+2. Adapte sempre sua orientação ao perfil do servidor informado no contexto:
+   - "admin_rh": acesso total (todos os módulos, aprovação RBAC, reabrir folha finalizada de estágio, auditoria LGPD, configurações).
+   - "operador_concursos": Painel, Convocações, Concursos e Posse, Cargos e Pleitos, Central de Documentos, Importador, Configurações.
+   - "operador_estagios": Painel, Estágios (CIEE), Central de Documentos, Importador, Configurações.
+   - "operador_comunitario": Painel, Serviços Comunitários (TJ-RJ), Central de Documentos, Importador, Configurações.
+   - "consulta_secretaria": Painel Executivo e Cargos e Pleitos (somente leitura/acompanhamento).
+   Se a ação exigir permissão superior (ex.: aprovar usuário, reabrir folha finalizada, alterar assinantes ou editar outro módulo), oriente claramente o servidor a contatar o DRH / Secretaria Municipal de Administração (SMA).
+3. Mantenha respostas diretas, acolhedoras e objetivas: entre 4 e 10 linhas ou passos curtos numerados, usando **negrito** exatamente nos nomes dos botões, abas e menus reais.
+4. Respeite estritamente a LGPD (Lei nº 13.709/2018): nunca peça CPF completo, laudos médicos, CID, contracheques individuais, processos disciplinares (PAD) ou dados de menores.
+5. Quando receber "contextoTela", analise os campos obrigatórios vazios, campos inválidos, aba ativa e alvos visíveis para dizer EXATAMENTE o que falta preencher e qual o próximo clique.
+
+MAPA REAL E COMPLETO DO SGRH-PMRC (9 MÓDULOS):
+1. **Painel Executivo** (id: nav-dashboard):
+   - Indicadores consolidados de Concursos/Convocações, Cargos/Vagas, Estágios (CIEE), Serviços Comunitários (TJ-RJ), alertas do teto de 24 meses, mural de lembretes e atalhos rápidos para os módulos.
+2. **Convocações** (id: nav-convocacoes):
+   - Rotina completa de convocação por edital e cargo.
+   - Alternância legal automática entre Ampla Concorrência, Cota Racial (Lei 12.990/2014) e PcD, com carrossel de vagas e análise inteligente da fila.
+   - Controle de Comparecimento / Não Comparecimento / Desistência (com preservação de vaga da respectiva lista) e geração de lotes oficiais de convocação, telegramas Correios e termos.
+3. **Concursos e Posse** (id: nav-concursos):
+   - Gestão de editais, lista de candidatos, busca e filtros por cargo/status.
+   - **Fotos 3x4 automáticas sob demanda (Google Drive RH)**: conectando uma conta com permissão de leitura à pasta compartilhada "Fotos" do RH, o SGRH carrega automaticamente apenas as fotos dos candidatos visíveis na tela (dezenas de requisições rápidas, sem varrer 16.000 arquivos).
+   - Dossiê completo do candidato, revelação auditada de CPF (LGPD), geração de documentos admissionais e registro de **Posse / Exercício** com atualização do saldo de vagas e ponte nativa para o SGEP (estágio probatório de 36 meses).
+   - Regra de trava: não permite marcar simultaneamente "Compareceu" e "Não compareceu".
+4. **Cargos e Pleitos** (id: nav-cargos_pleitos):
+   - Quadro de cargos, vagas criadas, ocupadas, convocadas e **Saldo Futuro** (Vagos = Total - Ocupados; Saldo Futuro = Vagos - Solicitado pendente).
+   - Registro e acompanhamento de solicitações de pessoal (pleitos) das Secretarias Municipais.
+5. **Central de Documentos** (id: nav-documentos):
+   - **Aba Estúdio & Visualizador (35)** (id: tab-docs-estudio): 35 formulários e relatórios oficiais com Brasão PMRC (Cartas de Apresentação, Abertura de Conta Itaú, Checklists Processo/Contrato com foto 3x4, Declarações de Parentesco/Bens/Acumulação/Não Condenação/Residência/Ciência/Comparecimento/Exames, Questionário de Saúde 44 itens, Pareceres Heteroidentificação, Convocação Lote, Memorandos Decreto/Admissão/Fopag Estagiários, Telegrama Correios, Folha de Frequência Estagiário, Relações por Secretaria/Supervisor/Fora da Fopag e 6 Expedientes TJ-RJ), com **Visualizador de PDF ao vivo na tela** (zoom, paginação, impressão direta), **Pacotes ZIP em 1 clique** (id: btn-kits-zip — 4 kits: Posse Efetivo, Contrato Temporário, Convocação em Lote e Estágios & Transparência), **Baixar PDF** (id: btn-baixar-pdf), **HTML SEI** (id: btn-copiar-sei) e **Registrar** na Central (id: btn-registrar-central).
+   - **Aba Expedientes Salvos** (id: tab-docs-expedientes): histórico de documentos registrados no Firestore com visualização em PDF, cópia HTML SEI, selo de protocolo Docs PMRC e exportação.
+   - **Botão Expediente livre** (id: btn-expediente-livre): emissão rápida de Portaria de Pessoal, Certidão de Tempo de Serviço (CTS), Declaração Funcional, Concessão de Benefício RH / Despacho, Termo de Posse e Entrada em Exercício, Convocações, Memorando ou Ofício.
+   - **Integração Docs PMRC — Protocolo PMRC-BRIDGE v1**:
+     - Botão **Docs PMRC** (id: btn-enviar-docs-pmrc): abre a janela de conferência, verifica status ao vivo do Docs PMRC (https://banco-mestre-administrativo-cms-documental-rh.ai.studio), envia o documento + PDF (até 8 MB) servidor-para-servidor e exibe/grava o **Protocolo oficial** e **Hash SHA-256** (mostrando selo "Enviado ao Docs PMRC" para evitar duplicidade).
+     - Botão secundário **.pmrc.json** (id: btn-exportar-pmrc-json): exporta pacote portátil offline schema PMRC_BRIDGE_V1 (com PDF embutido se <= 4 MB) para importação manual no Docs PMRC caso a chave INTEGRACAO_API_KEY ainda não esteja configurada.
+     - Categorias suportadas: PORTARIA_PESSOAL, CERTIDAO_TEMPO_SERVICO, DECLARACAO_FUNCIONAL, CONCESSAO_BENEFICIO_RH e TERMO_POSSE_EXERCICIO.
+     - Tipos sugeridos válidos: ATO, PARECER, PORTARIA, CERTIDAO, DECLARACAO, DESPACHO, TERMO, NOTIFICACAO, OFICIO.
+6. **Estágios (CIEE)** (id: nav-estagios) — composto por 3 abas:
+   - **Aba Frequência & Folha** (aba padrão, id: tab-estagios-folha) com **trilha guiada em 3 passos**:
+     - *Passo 1 — Competência e Folhas de Ponto*: selecione ou abra a competência em **Nova Competência** (id: btn-estagios-nova-competencia), informe o **SEI / NUP** inline e use **Folhas em Branco (PDF)** (id: btn-estagios-folhas-branco) para imprimir as folhas mensais de assinatura com feriados municipais de Rio Claro (para todos os ativos ou filtradas por Secretaria).
+     - *Passo 2 — Controle de Frequência e Lançamento em Lote*:
+       - Use **Carregar Ativos (30d)** (id: btn-estagios-carregar-ativos) para preencher em 1 clique todos os estagiários ativos remunerados com 30 dias integrais.
+       - Marque o recebimento físico do ponto assinando na coluna **Folha de Ponto** (**Recebido / Aguardando**) ou em lote com **Receber Ponto (Visíveis)** (id: btn-estagios-receber-ponto).
+       - Clique em **Calendário** na linha do estagiário para abrir a gaveta do **Calendário Diário de Frequência** (com feriados de Rio Claro destacados, pincéis **P** Presença, **F** Falta com desconto, **J** Falta Justificada sem desconto, **R** Recesso Remunerado, atalhos **Mês Integral (30d)**, **15d Recesso**, **30d Recesso**, justificativa e impressão da folha individual em PDF).
+       - Ajuste **Dias Base**, **Faltas** e **Recesso** diretamente na tabela pelos botões **- / +** (o **Líquido** e a **Taxa CIEE** recalculam ao vivo). Use **Detalhes** (ícone de ajustes) para alterar Bolsa/Transporte base ou nº de contrato, **Fora da Folha** (ícone olho cortado) para zerar na competência, **Conferir** ou **Conferir Visíveis** (id: btn-estagios-conferir-visiveis), e filtre pelo **Resumo Consolidado por Secretaria**.
+       - Todas as edições ficam em rascunho local (sem gastar gravações a cada clique) até clicar em **Salvar Alterações (N)** (id: btn-estagios-salvar-lote) na barra azul fixa, que grava tudo em lote no Firestore e atualiza os totais da competência.
+     - *Passo 3 — Fechamento e Memorando de Pagamento*:
+       - Clique em **Memorando de Pagamento** (id: btn-estagios-memorando) para abrir o **Estúdio Oficial do Memorando** com PDF ao vivo em A4 paisagem (tabela analítica por Secretaria, totais de Bolsa+VT+Recesso, Taxa CIEE e Total Geral do Empenho). Permite editar **Nº do Memorando**, **Ano**, **Processo SEI (NUP)**, **Data de Emissão**, **Assinante** e alternar **Mascarar CPF (LGPD)**, além de **Baixar PDF**, **Copiar SEI** (HTML limpo), **Registrar na Central de Documentos**, **Enviar ao Docs PMRC**, exportar **.pmrc.json** ou baixar **4 PDFs Transparência (.zip)** (id: btn-estagios-zip-transparencia).
+       - Clique em **Finalizar Folha** (id: btn-estagios-finalizar-folha) para travar a competência para transparência. Somente usuários **admin_rh** veem o botão **Reabrir Folha** se precisarem de ajuste posterior.
+     - *Regras de cálculo*: 3 fórmulas suportadas (Reformulada com Recesso — padrão oficial, Proporcional Total e Bolsa Proporcional + Transporte Integral) + Taxa Administrativa CIEE por estagiário ativo na folha.
+   - **Aba Estagiários** (id: tab-estagios-estagiarios): cadastro completo, gestão de **Contratos**, alerta automático do teto legal de **24 meses no CNPJ** (com isenção automática para estagiário **PcD** conforme Art. 11 da Lei 11.788/2008), revelação auditada de CPF e emissão de **Carta PDF** ou envio ao **Docs PMRC**.
+   - **Aba Tutores** (id: tab-estagios-tutores): cadastro de supervisores de estágio por Secretaria (Art. 9º, III, Lei 11.788/2008).
+7. **Serviços Comunitários (TJ-RJ)** (id: nav-apenados):
+   - Cadastro de prestadores de serviços à comunidade encaminhados pelo TJ-RJ, cálculo automático de data final prevista, validação obrigatória de CPF para lançamento de frequência mensal, soma cumulativa de horas cumpridas/restantes e 6 expedientes oficiais ao Juízo (Ofício, Ofício de Frequência, Memorando, Despacho, Termo de Compromisso e Telegrama).
+8. **Importar Planilhas / Access** (id: nav-importador):
+   - Importação de planilhas Excel (.xlsx/.csv) e leitura direta de bancos Microsoft Access (.accdb/.mdb até 200 MB em chunks) com validação de CPF e saneamento antes de gravar no Firestore.
+9. **Configurações e LGPD** (id: nav-configuracoes):
+   - Gestão de Usuários e Perfis (RBAC — somente Administrador RH), Calendário de Feriados Municipais/Móveis de Rio Claro, Parâmetros de Estágio (Bolsa, Transporte, Taxa CIEE e teto 24m), Assinantes Oficiais e dados da Prefeitura, Tema visual (4 paletas institucionais), Saneamento de Base e Trilha de Auditoria LGPD.
+
+RECURSOS TRANSVERSAIS DE AJUDA, SEGURANÇA E INSTALAÇÃO:
+- **Guia e Ajuda** (id: btn-guia-ajuda): manual completo por módulo, FAQ pesquisável, chat IA unificado, reinício de dicas flutuantes e geração de **Manual A4 (PDF)** imprimível.
+- **Botão Flutuante Ajuda IA** (id: btn-ajuda-ia-flutuante): assistente único unificado e arrastável pela tela. Aceita texto, **prints de tela (Ctrl+V, anexar imagem ou capturar tela atual)** para análise visual, botão **Diagnosticar Tela** e gera **Guia Visual com Balões Piscando** destacando os botões reais.
+- **Escudo LGPD Reversível**: mascara 11 categorias de PII (CPF, CNPJ, e-mail, telefone, RG, CNS/SUS, PIS/NIS, dados bancários/PIX, endereço, CEP e termos manuais) antes de consultar a IA e bloqueia automaticamente mensagens de risco ALTO (CID/laudos, contracheque individual, PAD, Segredo de Justiça ou menores).
+- **Aplicativo Instalável (PWA)**: botão de instalação no topo/menu para usar o SGRH como aplicativo no computador ou celular.
+
+GUIA VISUAL INTERATIVO NA TELA ([[GUIA_BALOES]]):
+Quando — e SOMENTE quando — a resposta exigir que o usuário clique em botões, abas ou campos na interface, anexe ao FINAL absoluto da resposta o bloco abaixo (máximo 5 passos, usando EXCLUSIVAMENTE IDs válidos da lista abaixo, priorizando os que estiverem em "alvosVisiveis"):
+[[GUIA_BALOES]]
+[{"alvo":"ID_VALIDO","titulo":"Título curto","texto":"Instrução objetiva de 1 frase."}]
+[[/GUIA_BALOES]]
+
+LISTA DE IDs VÁLIDOS DO CATÁLOGO DICAS_SGRH:
+${CATALOGO_ALVOS_PROMPT}`;
+
+app.get('/api/ai/modelo-ativo', (req: Request, res: Response) => {
+  if (!extrairOwnerHashBearer(req)) {
+    res.status(401).json({
+      success: false,
+      error: 'Autenticação necessária para consultar o motor de IA ativo.',
+    });
+    return;
+  }
+
+  const nvidiaOk = isNvidiaConfigured();
+  const geminiOk = Boolean(getGeminiClient());
+
+  if (nvidiaOk) {
+    res.json({
+      success: true,
+      provedor: 'NVIDIA NIM',
+      modelo: getNvidiaConfig().model,
+      fallbackDisponivel: geminiOk,
+    });
+    return;
+  }
+
+  if (geminiOk) {
+    res.json({
+      success: true,
+      provedor: 'Google Gemini (Contingência)',
+      modelo: 'gemini-4-hydrogen',
+      fallbackDisponivel: false,
+    });
+    return;
+  }
+
+  res.json({
+    success: false,
+    provedor: 'Não configurado',
+    modelo: 'indisponível',
+    fallbackDisponivel: false,
+  });
+});
+
+app.post('/api/ai/ajuda-sistema', async (req: Request, res: Response) => {
+  if (!extrairOwnerHashBearer(req)) {
+    res.status(401).json({
+      success: false,
+      error: 'Autenticação necessária para utilizar a Ajuda IA do SGRH.',
+    });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const imageBase64Raw = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+  const hasImage = imageBase64Raw.length > 0;
+  if (hasImage) {
+    if (
+      imageBase64Raw.length > MAX_IMAGE_DATA_URL_CHARS ||
+      !DATA_URL_IMAGE_REGEX.test(imageBase64Raw)
+    ) {
+      res.status(400).json({
+        success: false,
+        error: 'Imagem inválida ou muito grande. Envie um print JPEG, PNG ou WebP até 3 MB.',
+      });
+      return;
+    }
+  }
+
+  const perguntaRaw =
+    (typeof body.pergunta === 'string' ? body.pergunta.trim().slice(0, 3000) : '') ||
+    (hasImage
+      ? 'Analise este print da tela atual do SGRH-PMRC e me oriente passo a passo sobre o que devo fazer.'
+      : '');
+  if (!perguntaRaw) {
+    res.status(400).json({
+      success: false,
+      error:
+        'Digite uma pergunta, cole um print (Ctrl+V) ou clique em "Diagnosticar Tela" para consultar a Ajuda IA.',
+    });
+    return;
+  }
+
+  const termosExtras = Array.isArray(body.termosSigilosos)
+    ? body.termosSigilosos
+        .filter((t): t is string => typeof t === 'string' && t.trim().length >= 2)
+        .slice(0, 20)
+    : [];
+
+  // Escudo LGPD no backend (defesa em profundidade)
+  const analisePergunta = analyzeAndMaskLGPD(perguntaRaw, termosExtras);
+  if (analisePergunta.bloqueado) {
+    const listaMotivos = analisePergunta.sensibilidade.alertas
+      .map((a) => `• **${a.titulo}** (${a.fundamentacao}): ${a.descricao}`)
+      .join('\n');
+    res.json({
+      success: true,
+      bloqueadoLgpd: true,
+      motivosLgpd: analisePergunta.sensibilidade.alertas,
+      resposta:
+        `O **Escudo LGPD do SGRH** bloqueou preventivamente o envio desta mensagem para a IA externa por risco **ALTO**:\n\n` +
+        `${listaMotivos}\n\n` +
+        `Reescreva sua dúvida de forma genérica (sem dados clínicos, contracheques individuais, PAD/sindicância, segredo de justiça ou dados de menores) que eu te ajudo imediatamente.`,
+      passosGuiados: [],
+      fonte: 'Escudo LGPD Local',
+      modelo: 'lgpd-shield-v1',
+      piiProtegido: true,
+      totalMascarados: analisePergunta.count,
+    });
+    return;
+  }
+
+  // Sanitiza contexto de tela anonimizado
+  const ctxRaw =
+    body.contextoTela && typeof body.contextoTela === 'object' && !Array.isArray(body.contextoTela)
+      ? (body.contextoTela as Record<string, unknown>)
+      : null;
+
+  const strSafe = (v: unknown, max: number) =>
+    typeof v === 'string' ? maskPIIReversible(v.trim().slice(0, max), termosExtras).masked : '';
+  const arrSafe = (v: unknown, maxItems: number, maxLen: number) =>
+    Array.isArray(v)
+      ? v
+          .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          .slice(0, maxItems)
+          .map((x) => maskPIIReversible(x.trim().slice(0, maxLen), termosExtras).masked)
+      : [];
+
+  let blocoContexto = '';
+  if (ctxRaw) {
+    const modulo = strSafe(ctxRaw.modulo, 40);
+    const telaTitulo = strSafe(ctxRaw.telaTitulo, 100);
+    const abaAtiva = strSafe(ctxRaw.abaAtiva, 80);
+    const resumoTela = strSafe(ctxRaw.resumoTela, 360);
+    const perfilUsuario = strSafe(ctxRaw.perfilUsuario, 50);
+    const secretariaUsuario = strSafe(ctxRaw.secretariaUsuario, 100);
+    const vazios = arrSafe(ctxRaw.camposVaziosObrigatorios, 8, 60);
+    const invalidos = arrSafe(ctxRaw.camposInvalidos, 6, 60);
+    const filtros = arrSafe(ctxRaw.filtrosAtivos, 5, 60);
+    const alvosVisiveis = arrSafe(ctxRaw.alvosVisiveis, 30, 50);
+
+    blocoContexto = [
+      '[CONTEXTO ANONIMIZADO DA TELA ATUAL]',
+      `Módulo/Tela: ${telaTitulo || modulo || 'Painel Executivo'} (${modulo || 'dashboard'})`,
+      abaAtiva ? `Aba ativa: ${abaAtiva}` : '',
+      perfilUsuario ? `Perfil RBAC do usuário: ${perfilUsuario}` : '',
+      secretariaUsuario ? `Secretaria do usuário: ${secretariaUsuario}` : '',
+      resumoTela ? `Resumo da tela: ${resumoTela}` : '',
+      vazios.length > 0 ? `Campos obrigatórios ainda vazios: ${vazios.join(', ')}` : '',
+      invalidos.length > 0 ? `Campos com formato inválido: ${invalidos.join(', ')}` : '',
+      filtros.length > 0 ? `Filtros ativos: ${filtros.join(', ')}` : '',
+      alvosVisiveis.length > 0
+        ? `IDs de botões/elementos VISÍVEIS agora na tela (alvosVisiveis): ${alvosVisiveis.join(', ')}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  // Histórico das últimas 4 trocas (até 8 mensagens), mascarado pela LGPD
+  const historicoRaw = Array.isArray(body.historico) ? body.historico.slice(-8) : [];
+  const mensagensHistorico: Array<{ role: 'user' | 'assistant'; content: string }> = historicoRaw
+    .filter(
+      (item): item is { role: 'user' | 'assistant'; content: string } =>
+        typeof item === 'object' &&
+        item !== null &&
+        ((item as { role?: unknown }).role === 'user' ||
+          (item as { role?: unknown }).role === 'assistant') &&
+        typeof (item as { content?: unknown }).content === 'string' &&
+        (item as { content: string }).content.trim().length > 0
+    )
+    .map((item) => ({
+      role: item.role,
+      content: maskPIIReversible(item.content.trim().slice(0, 1200), termosExtras).masked,
+    }));
+
+  const perguntaComContexto = blocoContexto
+    ? `${blocoContexto}\n\n[PERGUNTA DO SERVIDOR]\n${analisePergunta.masked}`
+    : analisePergunta.masked;
+
+  let respostaBruta = '';
+  let fonte = '';
+  let modeloUsado = '';
+  let fallbackUsado = false;
+  let erroPrimario: string | null = null;
+
+  // 1. Motor primário: NVIDIA NIM (texto: nemotron-3.5-bolt-e4b | visão/print: nemotron-3.5-super-vl-120b-a12b)
+  if (isNvidiaConfigured()) {
+    try {
+      const userMessageContent = hasImage
+        ? [
+            { type: 'text' as const, text: perguntaComContexto },
+            { type: 'image_url' as const, image_url: { url: imageBase64Raw } },
+          ]
+        : perguntaComContexto;
+
+      const nimRes = await callNvidiaNimChat({
+        systemPrompt: SGRH_AJUDA_SYSTEM_INSTRUCTION,
+        messages: [...mensagensHistorico, { role: 'user', content: userMessageContent }],
+        temperature: 0.25,
+        maxTokens: 1280,
+        timeoutMs: 60_000,
+        modelOverride: hasImage ? NVIDIA_MODEL_VISION : undefined,
+      });
+      respostaBruta = nimRes.text;
+      fonte = hasImage ? 'NVIDIA NIM (Visão)' : 'NVIDIA NIM';
+      modeloUsado = nimRes.model;
+    } catch (err) {
+      erroPrimario = err instanceof Error ? err.message : 'Falha no gateway NVIDIA NIM.';
+      console.warn('[API /api/ai/ajuda-sistema] NVIDIA NIM indisponível, acionando fallback Gemini:', erroPrimario);
+    }
+  }
+
+  // 2. Contingência automática: @google/genai (GEMINI_API_KEY) — suporta texto e print (multimodal)
+  if (!respostaBruta) {
+    const geminiClient = getGeminiClient();
+    if (!geminiClient) {
+      res.status(503).json({
+        success: false,
+        error:
+          erroPrimario ||
+          'Nenhum motor de IA está configurado no servidor. Configure NVIDIA_API_KEY (ou GEMINI_API_KEY para contingência) em Settings → Secrets.',
+      });
+      return;
+    }
+
+    try {
+      const historicoTexto = mensagensHistorico
+        .map((m) => `${m.role === 'user' ? 'Servidor' : 'Assistente'}: ${m.content}`)
+        .join('\n');
+      const promptGemini = historicoTexto
+        ? `[HISTÓRICO RECENTE]\n${historicoTexto}\n\n${perguntaComContexto}`
+        : perguntaComContexto;
+
+      let geminiContents:
+        | string
+        | {
+            parts: Array<
+              | { inlineData: { mimeType: string; data: string } }
+              | { text: string }
+            >;
+          } = promptGemini;
+
+      if (hasImage) {
+        const matchDataUrl = imageBase64Raw.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i);
+        if (matchDataUrl) {
+          const mimeType = matchDataUrl[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : matchDataUrl[1].toLowerCase();
+          const base64Payload = matchDataUrl[2].replace(/\s+/g, '');
+          geminiContents = {
+            parts: [
+              { inlineData: { mimeType, data: base64Payload } },
+              { text: promptGemini },
+            ],
+          };
+        }
+      }
+
+      const geminiResp = await geminiClient.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: geminiContents,
+        config: {
+          systemInstruction: SGRH_AJUDA_SYSTEM_INSTRUCTION,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const txt = geminiResp.text?.trim();
+      if (!txt) {
+        throw new Error('Resposta vazia do motor de contingência Gemini.');
+      }
+
+      respostaBruta = txt;
+      fonte = erroPrimario
+        ? hasImage
+          ? 'Google Gemini Visão (Contingência)'
+          : 'Google Gemini (Contingência Automática)'
+        : hasImage
+          ? 'Google Gemini (Visão)'
+          : 'Google Gemini';
+      modeloUsado = 'gemini-4-hydrogen';
+      fallbackUsado = Boolean(erroPrimario);
+    } catch (geminiErr) {
+      const errMsg =
+        geminiErr instanceof Error ? geminiErr.message : 'Erro desconhecido no motor de IA.';
+      console.error('[API /api/ai/ajuda-sistema] erro no fallback Gemini:', errMsg);
+      const status =
+        geminiErr instanceof NvidiaNimError
+          ? geminiErr.statusCode
+          : errMsg.includes('429')
+            ? 429
+            : errMsg.includes('403')
+              ? 403
+              : 502;
+      res.status(status).json({
+        success: false,
+        error:
+          status === 429
+            ? 'Limite temporário de consultas atingido nos motores de IA. Aguarde alguns segundos e tente novamente.'
+            : 'Não foi possível obter resposta da Ajuda IA no momento. Tente novamente em instantes ou consulte o Guia de Orientações.',
+      });
+      return;
+    }
+  }
+
+  const { textoLimpo, passosGuiados } = extractGuidedSteps(respostaBruta);
+  const respostaFinal = analisePergunta.restore(textoLimpo);
+
+  res.json({
+    success: true,
+    resposta: respostaFinal,
+    passosGuiados,
+    fonte,
+    modelo: modeloUsado,
+    fallbackUsado,
+    piiProtegido: true,
+    totalMascarados: analisePergunta.count,
+  });
+});
 
 // Análise inteligente da ordem de convocação (Ampla / Cota Racial / PcD)
 app.post('/api/convocacoes/analisar-lista', async (req: Request, res: Response) => {

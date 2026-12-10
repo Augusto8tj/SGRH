@@ -33,6 +33,7 @@ import {
   type TipoDocumentoSugeridoPmrc,
 } from '../services/docsPmrcBridge.ts';
 import { copiarTextoPlano } from '../services/documentEngine.ts';
+import { HelpTooltip } from './HelpTooltip.tsx';
 
 interface DocsPmrcBridgeModalProps {
   aberto: boolean;
@@ -413,10 +414,16 @@ export function DocsPmrcBridgeModal({
           {/* Metadados PMRC-BRIDGE v1 (revisáveis antes do envio) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Categoria de Origem (PMRC-BRIDGE v1) *
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1">
+                <span>Categoria de Origem (PMRC-BRIDGE v1) *</span>
+                <HelpTooltip
+                  align="left"
+                  title="Categoria PMRC-BRIDGE v1"
+                  text="Classifica o ato no Docs PMRC entre as 5 categorias oficiais de RH (Portaria de Pessoal, Certidão de Tempo de Serviço, Declaração Funcional, Concessão de Benefício ou Termo de Posse/Exercício)."
+                />
               </label>
               <select
+                data-tip="modal-pmrc-categoria"
                 value={payload.categoriaOrigem}
                 onChange={(e) => atualizarCategoria(e.target.value as CategoriaOrigemPmrc)}
                 className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
@@ -430,8 +437,13 @@ export function DocsPmrcBridgeModal({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Tipo de Documento Sugerido *
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1">
+                <span>Tipo de Documento Sugerido *</span>
+                <HelpTooltip
+                  align="left"
+                  title="Tipo Documental no Docs PMRC"
+                  text="Define o modelo de papel timbrado e a fila de classificação adotada pelo sistema central Docs PMRC ao receber o protocolo."
+                />
               </label>
               <select
                 value={payload.tipoDocumentoSugerido}
@@ -495,8 +507,13 @@ export function DocsPmrcBridgeModal({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Processo SEI (NUP)
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1">
+                <span>Processo SEI (NUP)</span>
+                <HelpTooltip
+                  align="left"
+                  title="Processo SEI (NUP)"
+                  text="Número Único de Protocolo do processo administrativo no SEI. Permite vincular o documento no Docs PMRC ao mesmo dossiê eletrônico."
+                />
               </label>
               <input
                 type="text"
@@ -573,9 +590,16 @@ export function DocsPmrcBridgeModal({
 
             {/* Dados Estruturados */}
             <div className="sm:col-span-2 border-t border-slate-200 pt-3">
-              <p className="text-xs font-semibold text-slate-700 mb-2">
-                Dados Estruturados (PMRC-BRIDGE v1)
-              </p>
+              <div className="flex items-center gap-1.5 mb-2">
+                <p className="text-xs font-semibold text-slate-700">
+                  Dados Estruturados (PMRC-BRIDGE v1)
+                </p>
+                <HelpTooltip
+                  align="left"
+                  title="Vínculo, Vigência e Base Legal"
+                  text="Informe o vínculo funcional (ex.: Estatutário Efetivo, Comissionado, Estagiário), a vigência (data de início e término dos efeitos do ato) e a base legal (ex.: Estatuto dos Servidores Municipais, Lei 11.788/2008) para indexação oficial no Docs PMRC."
+                />
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <input
                   type="text"
@@ -713,6 +737,7 @@ export function DocsPmrcBridgeModal({
             </button>
             <button
               type="button"
+              data-tip="modal-pmrc-enviar"
               disabled={
                 enviando ||
                 pdfAcimaLimiteOnline ||

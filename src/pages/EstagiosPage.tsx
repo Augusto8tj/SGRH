@@ -70,11 +70,9 @@ import {
   DADOS_INSTITUCIONAIS_PADRAO,
 } from '../services/templatesCatalog.ts';
 import { DocsPmrcBridgeModal } from '../components/DocsPmrcBridgeModal.tsx';
-import {
-  exportarPacoteOfflinePmrcJson,
-  montarPayloadInicialPmrc,
-  type PmrcBridgeDraftInput,
-} from '../services/docsPmrcBridge.ts';
+import { EstagioFrequenciaFolhaWorkspace } from '../components/EstagioFrequenciaFolhaWorkspace.tsx';
+import { EstagioMemorandoModal } from '../components/EstagioMemorandoModal.tsx';
+import { type PmrcBridgeDraftInput } from '../services/docsPmrcBridge.ts';
 
 interface EstagiosPageProps {
   perfil: UsuarioPerfil;
@@ -137,7 +135,7 @@ const EMPTY_TUTOR = {
 };
 
 export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPageProps) {
-  const [subtab, setSubtab] = useState<'estagiarios' | 'folha' | 'tutores'>('estagiarios');
+  const [subtab, setSubtab] = useState<'folha' | 'estagiarios' | 'tutores'>('folha');
   const [loading, setLoading] = useState(true);
 
   const [estagiarios, setEstagiarios] = useState<Estagiario[]>([]);
@@ -187,8 +185,7 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
     formulaRegra: 'reformulada_recesso' as FormulaFolhaEstagio,
     seiNup: '',
   });
-  const [confirmandoFinalizar, setConfirmandoFinalizar] = useState(false);
-  const [finalizandoFolha, setFinalizandoFolha] = useState(false);
+  const [modalMemorandoAberto, setModalMemorandoAberto] = useState(false);
   const [exportandoZip, setExportandoZip] = useState(false);
   const [preparandoPmrcKey, setPreparandoPmrcKey] = useState<string | null>(null);
   const [pmrcDraft, setPmrcDraft] = useState<PmrcBridgeDraftInput | null>(null);
@@ -597,7 +594,7 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
     }
   }
 
-  function abrirModalNovoLancamento(lanc?: LancamentoFolhaEstagio) {
+  function abrirModalNovoLancamento(lanc?: LancamentoFolhaEstagio, estagiarioAlvo?: Estagiario) {
     if (!folhaAtual) return;
     if (lanc) {
       setFormLanc({
@@ -614,9 +611,9 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
         justificativa: lanc.justificativa || '',
       });
     } else {
-      const primeiroAtivo = estagiarios.find(
-        (e) => e.status === 'ativo' && e.tipoRemuneracao === 'remunerado'
-      );
+      const primeiroAtivo =
+        estagiarioAlvo ||
+        estagiarios.find((e) => e.status === 'ativo' && e.tipoRemuneracao === 'remunerado');
       setFormLanc({
         lancamentoId: undefined,
         estagiarioId: primeiroAtivo?.id || '',
@@ -690,18 +687,30 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
     }
   }
 
-  async function handleFinalizarFolha() {
-    if (!folhaAtual?.id) return;
-    setFinalizandoFolha(true);
-    try {
-      await finalizarFolhaEstagio(folhaAtual.id, folhaAtual.seiNup);
-      setConfirmandoFinalizar(false);
+  async function recarregarFolhaAtual() {
+    if (!folhaSelecionadaId) {
       await carregarTudo();
+      return;
+    }
+    const [novosLancs, novasFolhas] = await Promise.all([
+      listarLancamentosFolha(folhaSelecionadaId, true),
+      listarFolhasEstagio(48, true),
+    ]);
+    setLancamentos(novosLancs);
+    setFolhas(novasFolhas);
+  }
+
+  async function handleFinalizarFolha(seiNupInformado?: string) {
+    if (!folhaAtual?.id) return;
+    try {
+      await finalizarFolhaEstagio(
+        folhaAtual.id,
+        seiNupInformado !== undefined ? seiNupInformado : folhaAtual.seiNup
+      );
+      await recarregarFolhaAtual();
       onNotify('sucesso', `Folha ${folhaAtual.competencia} finalizada e travada para edição.`);
     } catch (err) {
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao finalizar folha.');
-    } finally {
-      setFinalizandoFolha(false);
     }
   }
 
@@ -740,88 +749,7 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
     }
   }
 
-  async function handleFolhaEstagioDocsPmrc(somenteExportarJson = false) {
-    if (!folhaAtual) return;
-    setPreparandoPmrcKey('folha');
-    try {
-      const compExtenso = `${nomeMesPTBR(folhaAtual.mes)} de ${folhaAtual.ano}`;
-      const custoGlobal = totaisFolhaAtual.totalLiquido + totaisFolhaAtual.totalTaxaCiee;
-      const corpo = [
-        `MEMORANDO — FOLHA DE PAGAMENTO DE ESTAGIÁRIOS (${folhaAtual.competencia})`,
-        '',
-        `Encaminhamos a Folha de Pagamento de Estagiários referente à competência ${compExtenso}, contemplando ${totaisFolhaAtual.totalEstagiarios} estagiário(s) incluído(s) em folha (${totaisFolhaAtual.totalForaDaFolha} marcado(s) fora da folha).`,
-        '',
-        `Total Líquido (Bolsa + Transporte + Recesso): ${formatarMoedaBRL(totaisFolhaAtual.totalLiquido)}`,
-        `Taxa Administrativa CIEE: ${formatarMoedaBRL(totaisFolhaAtual.totalTaxaCiee)}`,
-        `Valor Global do Empenho: ${formatarMoedaBRL(custoGlobal)}`,
-        `Regra aplicada: ${FORMULA_LABELS[folhaAtual.formulaRegra]}`,
-        folhaAtual.seiNup ? `Processo SEI: ${folhaAtual.seiNup}` : '',
-        '',
-        formatarDataExtensoPTBR(),
-      ]
-        .filter(Boolean)
-        .join('\n');
 
-      const blob = await gerarPdfTextoOficial({
-        titulo: `MEMORANDO — FOLHA DE ESTAGIÁRIOS (${folhaAtual.competencia})`,
-        subtitulo: `Competência: ${compExtenso} • SEI: ${folhaAtual.seiNup || 'A informar'}`,
-        corpo,
-        config: {
-          orgaoNome: configs.institucional_prefeitura?.orgaoNome,
-          cnpj: configs.institucional_prefeitura?.cnpj,
-          enderecoInstitucional: configs.institucional_prefeitura?.enderecoInstitucional,
-        },
-      });
-
-      const draft: PmrcBridgeDraftInput = {
-        idExterno: `SGRH-FOPAG-EST-${folhaAtual.id || folhaAtual.competencia}`,
-        numeroExterno: folhaAtual.competencia,
-        titulo: `Memorando Folha de Pagamento de Estagiários — ${folhaAtual.competencia}`,
-        assunto: `Folha de Pagamento de Estagiários CIEE (${compExtenso})`,
-        processoSei: folhaAtual.seiNup || '',
-        secretaria: 'Secretaria Municipal de Administração',
-        categoriaOrigem: 'CONCESSAO_BENEFICIO_RH',
-        tipoDocumentoSugerido: 'MEMORANDO',
-        servidorAlvo: {
-          nome: `${totaisFolhaAtual.totalEstagiarios} Estagiário(s) na competência ${folhaAtual.competencia}`,
-          matricula: '',
-          cargo: 'Estagiários (CIEE)',
-        },
-        dataDocumento: hojeISO(),
-        conteudoTexto: corpo,
-        dadosEstruturados: {
-          tipoMovimentacao: 'Fechamento de Folha de Pagamento de Estagiários',
-          vigenciaInicio: `01/${String(folhaAtual.mes).padStart(2, '0')}/${folhaAtual.ano}`,
-          vigenciaFim: '',
-          lotacao: 'Prefeitura Municipal de Rio Claro (Multissecretarias)',
-          vinculo: 'Estagiário CIEE (Lei 11.788/2008)',
-          baseLegal: 'Lei Federal nº 11.788/2008 e Contrato Administrativo CIEE',
-          totalEstagiarios: totaisFolhaAtual.totalEstagiarios,
-          totalLiquido: totaisFolhaAtual.totalLiquido,
-          totalTaxaCiee: totaisFolhaAtual.totalTaxaCiee,
-        },
-        pdfNomeArquivo: `Memorando_FoPag_Estagiarios_${folhaAtual.competencia}.pdf`,
-        pdfBlob: blob,
-      };
-
-      if (somenteExportarJson) {
-        const res = await exportarPacoteOfflinePmrcJson(
-          montarPayloadInicialPmrc(draft),
-          draft.pdfBlob
-        );
-        onNotify('sucesso', `Pacote offline ${res.nomeArquivo} baixado (PMRC_BRIDGE_V1).`);
-      } else {
-        setPmrcDraft(draft);
-      }
-    } catch (err) {
-      onNotify(
-        'erro',
-        err instanceof Error ? err.message : 'Erro ao preparar Memorando da Folha para o Docs PMRC.'
-      );
-    } finally {
-      setPreparandoPmrcKey(null);
-    }
-  }
 
   async function handleSalvarTutor(e: React.FormEvent) {
     e.preventDefault();
@@ -871,24 +799,27 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
       {/* Cabeçalho e Sub-abas */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">Estágios (CIEE) e Folha de Pagamento</h2>
+          <h2 className="text-xl font-bold text-slate-900">
+            Estágios (CIEE) · Frequência & Folha de Pagamento
+          </h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            Controle legal do teto de {tetoMesesCnpj} meses por CNPJ (Lei 11.788/2008), recesso
-            remunerado e pacote de 4 PDFs do Portal da Transparência.
+            Controle de frequência mensal, lançamento em lote para a folha, Memorando de Pagamento
+            oficial e teto legal de {tetoMesesCnpj} meses (Lei 11.788/2008).
           </p>
         </div>
 
         <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 self-start">
           {(
             [
+              { id: 'folha', label: `Frequência & Folha (${folhas.length})` },
               { id: 'estagiarios', label: `Estagiários (${estagiarios.length})` },
-              { id: 'folha', label: `Folha Mensal (${folhas.length})` },
               { id: 'tutores', label: `Tutores (${tutores.length})` },
             ] as const
           ).map((t) => (
             <button
               key={t.id}
               type="button"
+              data-tip={`tab-estagios-${t.id}`}
               onClick={() => setSubtab(t.id)}
               className={`px-3.5 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
                 subtab === t.id
@@ -1088,282 +1019,34 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
         </div>
       )}
 
-      {/* ABA 2: FOLHA DE PAGAMENTO & PORTAL DA TRANSPARÊNCIA */}
+      {/* ABA 2: FREQUÊNCIA & FOLHA DE PAGAMENTO + MEMORANDO */}
       {subtab === 'folha' && (
-        <div className="space-y-6">
-          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="text-sm font-medium text-slate-700" htmlFor="select-folha">
-                Competência:
-              </label>
-              <select
-                id="select-folha"
-                value={folhaSelecionadaId}
-                onChange={(e) => {
-                  setFolhaSelecionadaId(e.target.value);
-                  setConfirmandoFinalizar(false);
-                }}
-                className="min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900 font-medium"
-              >
-                {folhas.length === 0 && <option value="">Nenhuma folha aberta</option>}
-                {folhas.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.competencia} ({nomeMesPTBR(f.mes)}/{f.ano}) —{' '}
-                    {f.status === 'finalizada' ? 'Finalizada' : 'Aberta'}
-                  </option>
-                ))}
-              </select>
-
-              <button
-                type="button"
-                onClick={() => setModalNovaFolhaAberto(true)}
-                className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg whitespace-nowrap"
-              >
-                <FolderPlus className="w-4 h-4" />
-                Abrir Competência
-              </button>
-            </div>
-
-            {folhaAtual && (
-              <div className="flex flex-wrap items-center gap-2.5">
-                {!folhaTravada && (
-                  <button
-                    type="button"
-                    onClick={() => abrirModalNovoLancamento()}
-                    className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap"
-                  >
-                    <Plus className="w-4 h-4" />
-                    Lançar Estagiário
-                  </button>
-                )}
-
-                {folhaAtual.status !== 'finalizada' && !confirmandoFinalizar && (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmandoFinalizar(true)}
-                    className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg whitespace-nowrap"
-                  >
-                    <Lock className="w-4 h-4" />
-                    Finalizar Folha
-                  </button>
-                )}
-
-                {confirmandoFinalizar && (
-                  <div className="inline-flex items-center gap-2 bg-amber-50 border border-amber-300 rounded-lg px-3 py-1.5">
-                    <span className="text-xs font-medium text-amber-900">Travar folha?</span>
-                    <button
-                      type="button"
-                      disabled={finalizandoFolha}
-                      onClick={() => void handleFinalizarFolha()}
-                      className="px-2.5 py-1 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded"
-                    >
-                      {finalizandoFolha ? 'Gravando...' : 'Confirmar'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmandoFinalizar(false)}
-                      className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900"
-                    >
-                      Cancelar
-                    </button>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  disabled={exportandoZip}
-                  onClick={() => void handleExportarTransparenciaZip()}
-                  className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg whitespace-nowrap"
-                >
-                  {exportandoZip ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Download className="w-4 h-4" />
-                  )}
-                  Exportar 4 PDFs Transparência (.zip)
-                </button>
-
-                <button
-                  type="button"
-                  disabled={preparandoPmrcKey === 'folha'}
-                  onClick={() => void handleFolhaEstagioDocsPmrc(false)}
-                  className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-lg whitespace-nowrap"
-                >
-                  {preparandoPmrcKey === 'folha' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Send className="w-4 h-4" />
-                  )}
-                  Enviar ao Docs PMRC
-                </button>
-
-                <button
-                  type="button"
-                  disabled={preparandoPmrcKey === 'folha'}
-                  onClick={() => void handleFolhaEstagioDocsPmrc(true)}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-50 rounded-lg whitespace-nowrap"
-                >
-                  <FileJson className="w-4 h-4 text-slate-600" />
-                  Exportar (.pmrc.json)
-                </button>
-              </div>
-            )}
+        loadingLancamentos && lancamentos.length === 0 && Boolean(folhaAtual) ? (
+          <div className="bg-white border border-slate-200 rounded-xl py-14 flex items-center justify-center gap-2 text-slate-500 text-sm">
+            <Loader2 className="w-4 h-4 animate-spin text-blue-900" />
+            Carregando frequências e lançamentos da competência...
           </div>
-
-          {folhaAtual ? (
-            <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-medium text-slate-500">Estagiários na Folha</p>
-                  <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-                    {totaisFolhaAtual.totalEstagiarios}
-                  </p>
-                  <p className="text-xs text-slate-500 mt-1">
-                    {totaisFolhaAtual.totalForaDaFolha} marcado(s) fora da folha
-                  </p>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-medium text-slate-500">Total Líquido (Bolsa + Transp. + Recesso)</p>
-                  <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-                    {formatarMoedaBRL(totaisFolhaAtual.totalLiquido)}
-                  </p>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Regra: {folhaAtual.formulaRegra === 'reformulada_recesso' ? 'Reformulada c/ Recesso' : 'Legada'}
-                  </p>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-medium text-slate-500">Taxa Administrativa CIEE</p>
-                  <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-                    {formatarMoedaBRL(totaisFolhaAtual.totalTaxaCiee)}
-                  </p>
-                  <p className="text-xs text-slate-500 mt-1 tabular-nums">
-                    Unitário: {formatarMoedaBRL(folhaAtual.valorTaxaCieePadrao)}
-                  </p>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs font-medium text-slate-500">Custo Total do Empenho</p>
-                  <p className="text-2xl font-bold text-blue-900 mt-1 tabular-nums">
-                    {formatarMoedaBRL(totaisFolhaAtual.custoTotalMunicipio)}
-                  </p>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Status:{' '}
-                    <span
-                      className={
-                        folhaAtual.status === 'finalizada'
-                          ? 'text-emerald-700 font-semibold'
-                          : 'text-amber-700 font-semibold'
-                      }
-                    >
-                      {folhaAtual.status === 'finalizada' ? 'Finalizada (Travada)' : 'Aberta'}
-                    </span>
-                  </p>
-                </div>
-              </div>
-
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-                  <p className="text-sm font-semibold text-slate-900">
-                    Lançamentos da Competência {folhaAtual.competencia}
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    {FORMULA_LABELS[folhaAtual.formulaRegra]}
-                  </p>
-                </div>
-                <div className="overflow-x-auto">
-                  {loadingLancamentos ? (
-                    <div className="py-12 flex items-center justify-center gap-2 text-slate-500 text-sm">
-                      <Loader2 className="w-4 h-4 animate-spin text-blue-900" />
-                      Carregando lançamentos...
-                    </div>
-                  ) : (
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                          <th className="py-3 px-4">Estagiário / Secretaria</th>
-                          <th className="py-3 px-4">CPF (LGPD)</th>
-                          <th className="py-3 px-4 text-right">Dias / Faltas / Recesso</th>
-                          <th className="py-3 px-4 text-right">Líquido</th>
-                          <th className="py-3 px-4 text-right">Taxa CIEE</th>
-                          <th className="py-3 px-4">Situação</th>
-                          <th className="py-3 px-4 text-right">Ação</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200 text-sm">
-                        {lancamentos.length === 0 ? (
-                          <tr>
-                            <td colSpan={7} className="py-10 text-center text-slate-500">
-                              Nenhum lançamento nesta competência. Clique em &ldquo;Lançar
-                              Estagiário&rdquo; para iniciar o fechamento mensal.
-                            </td>
-                          </tr>
-                        ) : (
-                          lancamentos.map((l) => (
-                            <tr key={l.id} className="hover:bg-slate-50/70">
-                              <td className="py-3 px-4">
-                                <p className="font-semibold text-slate-900">{l.estagiarioNome}</p>
-                                <p className="text-xs text-slate-500">
-                                  {l.secretaria}
-                                  {l.numeroContrato ? ` · Contrato ${l.numeroContrato}` : ''}
-                                </p>
-                              </td>
-                              <td className="py-3 px-4 font-mono text-xs text-slate-600 tabular-nums">
-                                {l.estagiarioCpfMascarado}
-                              </td>
-                              <td className="py-3 px-4 text-right tabular-nums text-xs text-slate-700">
-                                {l.diasTrabalhados}d · {l.faltas}f · {l.diasRecessoRemunerado}r
-                              </td>
-                              <td className="py-3 px-4 text-right font-semibold text-slate-900 tabular-nums">
-                                {formatarMoedaBRL(l.valorLiquido)}
-                              </td>
-                              <td className="py-3 px-4 text-right text-slate-700 tabular-nums">
-                                {formatarMoedaBRL(l.taxaCiee)}
-                              </td>
-                              <td className="py-3 px-4 text-xs">
-                                {l.foraDaFolha ? (
-                                  <span className="text-amber-700 font-medium">Fora da Folha</span>
-                                ) : l.conferido ? (
-                                  <span className="text-emerald-700 font-medium inline-flex items-center gap-1">
-                                    <CheckCircle2 className="w-3.5 h-3.5" /> Conferido
-                                  </span>
-                                ) : (
-                                  <span className="text-slate-500">Pendente conferência</span>
-                                )}
-                              </td>
-                              <td className="py-3 px-4 text-right">
-                                <button
-                                  type="button"
-                                  disabled={folhaTravada}
-                                  onClick={() => abrirModalNovoLancamento(l)}
-                                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 border border-slate-200 rounded-md"
-                                >
-                                  Editar
-                                </button>
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-              </div>
-            </>
-          ) : (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">
-              <p className="text-sm text-slate-600 mb-4">
-                Nenhuma competência de folha de estágio cadastrada ainda.
-              </p>
-              <button
-                type="button"
-                onClick={() => setModalNovaFolhaAberto(true)}
-                className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg"
-              >
-                <FolderPlus className="w-4 h-4" />
-                Abrir Primeira Competência
-              </button>
-            </div>
-          )}
-        </div>
+        ) : (
+          <EstagioFrequenciaFolhaWorkspace
+            folhas={folhas}
+            folhaAtual={folhaAtual}
+            folhaSelecionadaId={folhaSelecionadaId}
+            onSelectFolhaId={setFolhaSelecionadaId}
+            lancamentos={lancamentos}
+            estagiarios={estagiarios}
+            tutores={tutores}
+            configs={configs}
+            isAdmin={perfil.perfil === 'admin_rh'}
+            onAbrirNovaFolha={() => setModalNovaFolhaAberto(true)}
+            onAbrirModalDetalhes={(lanc, est) => abrirModalNovoLancamento(lanc, est)}
+            onAbrirMemorando={() => setModalMemorandoAberto(true)}
+            onFinalizarFolha={handleFinalizarFolha}
+            onExportarZipTransparencia={handleExportarTransparenciaZip}
+            exportandoZip={exportandoZip}
+            onRecarregarFolha={recarregarFolhaAtual}
+            onNotify={onNotify}
+          />
+        )
       )}
 
       {/* ABA 3: TUTORES */}
@@ -2257,6 +1940,21 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
           </div>
         </div>
       )}
+
+      <EstagioMemorandoModal
+        aberto={modalMemorandoAberto}
+        folha={folhaAtual}
+        lancamentos={lancamentos}
+        estagiarios={estagiarios}
+        tutores={tutores}
+        configs={configs}
+        onClose={() => setModalMemorandoAberto(false)}
+        onNotify={onNotify}
+        onFolhaAtualizada={recarregarFolhaAtual}
+        onEnviarDocsPmrc={(draft) => setPmrcDraft(draft)}
+        onExportarZipTransparencia={handleExportarTransparenciaZip}
+        exportandoZip={exportandoZip}
+      />
 
       <DocsPmrcBridgeModal
         aberto={Boolean(pmrcDraft)}

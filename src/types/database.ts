@@ -289,6 +289,7 @@ export interface FolhaEstagio {
   totalLiquido: number;
   totalTaxaCiee: number;
   seiNup?: string;
+  numeroMemorando?: string;
   observacoes?: string;
   createdBy: string;
   createdAt: FirestoreDate;
@@ -316,6 +317,9 @@ export interface LancamentoFolhaEstagio {
   taxaCiee: number;
   foraDaFolha: boolean;
   conferido: boolean;
+  pontoRecebido?: boolean;
+  dataRecebimentoPonto?: string;
+  mapaFrequencia?: string;
   justificativa?: string;
   createdBy: string;
   createdAt: FirestoreDate;
