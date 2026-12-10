@@ -1,15 +1,100 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
+import {transform as lightningTransform} from 'lightningcss';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, type Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+
+const ROOT_DIR = import.meta.dirname ?? path.resolve('.');
+
+// Alvos de compatibilidade para computadores com Windows 7
+// (Chrome 90–109, Edge 90–109, Firefox 91–115 ESR e Safari 14+)
+const LEGACY_LIGHTNING_TARGETS = {
+  chrome: 90 << 16,
+  edge: 90 << 16,
+  firefox: 91 << 16,
+  safari: 14 << 16,
+};
+
+function downgradeCssForLegacyBrowsers(css: string, filename: string, minify: boolean): string {
+  // Fallback de 100dvh -> 100vh antes de height/min-height: 100dvh para Chrome < 108
+  const withVhFallback = css.replace(
+    /((?:min-|max-)?height\s*:\s*)(\d+(?:\.\d+)?)dvh/gi,
+    '$1$2vh;$1$2dvh',
+  );
+
+  const result = lightningTransform({
+    filename,
+    code: Buffer.from(withVhFallback, 'utf8'),
+    targets: LEGACY_LIGHTNING_TARGETS,
+    minify,
+  });
+
+  return Buffer.from(result.code).toString('utf8');
+}
+
+function sgrhLegacyCssCompat(): Plugin {
+  return {
+    name: 'sgrh-legacy-css-compat',
+    transform(code, id) {
+      const cleanId = id.split('?')[0];
+      if (!cleanId.endsWith('.css')) return null;
+      // Garante que estamos recebendo CSS puro (antes do vite:css-post converter para módulo JS)
+      if (code.includes('__vite__updateStyle') || code.includes('export default')) return null;
+      if (
+        !code.includes('oklch(') &&
+        !code.includes('oklab(') &&
+        !code.includes('color-mix(') &&
+        !code.includes('width>=') &&
+        !code.includes('width >=') &&
+        !code.includes('dvh')
+      ) {
+        return null;
+      }
+      try {
+        return {
+          code: downgradeCssForLegacyBrowsers(code, cleanId, false),
+          map: null,
+        };
+      } catch (err) {
+        console.warn(`[sgrh-legacy-css-compat] falha no dev transform de ${cleanId}:`, err);
+        return null;
+      }
+    },
+    generateBundle(_options, bundle) {
+      for (const [fileName, asset] of Object.entries(bundle)) {
+        if (asset.type === 'asset' && fileName.endsWith('.css')) {
+          const raw =
+            typeof asset.source === 'string'
+              ? asset.source
+              : Buffer.from(asset.source).toString('utf8');
+          try {
+            asset.source = downgradeCssForLegacyBrowsers(raw, fileName, true);
+          } catch (err) {
+            console.warn(`[sgrh-legacy-css-compat] falha ao converter ${fileName}:`, err);
+          }
+        }
+      }
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
+    css: {
+      lightningcss: {
+        targets: LEGACY_LIGHTNING_TARGETS,
+      },
+    },
+    build: {
+      target: ['chrome90', 'edge90', 'firefox91', 'safari14'],
+      cssTarget: ['chrome90', 'edge90', 'firefox91', 'safari14'],
+    },
     plugins: [
       react(),
       tailwindcss(),
+      sgrhLegacyCssCompat(),
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
@@ -97,8 +182,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like
@@ -111,8 +195,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(ROOT_DIR, 'dist');
+          const srcAssets = path.resolve(ROOT_DIR, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -122,7 +206,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': ROOT_DIR,
       },
     },
     server: {

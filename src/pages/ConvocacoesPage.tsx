@@ -282,6 +282,10 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
   const [tipoConvocacaoPadrao, setTipoConvocacaoPadrao] = useState<'efetiva' | 'temporaria'>(
     'efetiva'
   );
+  const [horaBaseManual, setHoraBaseManual] = useState(false);
+  const [pubNumeroManual, setPubNumeroManual] = useState(false);
+  const [secretariaPadraoManual, setSecretariaPadraoManual] = useState(false);
+  const [seiPadraoManual, setSeiPadraoManual] = useState(false);
 
   // Painel de emissão (WhatsApp / E-mail / Telegrama)
   const [itemFocadoId, setItemFocadoId] = useState<string | null>(null);
@@ -299,7 +303,7 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
   } | null>(null);
 
   function rolarParaLote() {
-    loteSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    loteSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
   const carregarDados = useCallback(
@@ -425,6 +429,101 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
     () => opcoesProcessosPendentes.find((p) => p.key === processoSelecionadoKey) ?? null,
     [opcoesProcessosPendentes, processoSelecionadoKey]
   );
+
+  // Opções de preenchimento em 1 clique para os combo boxes do card "4. Lote & Emissão"
+  const opcoesHorariosPadrao = useMemo(() => {
+    const base = [
+      '08:00',
+      '08:30',
+      '09:00',
+      '09:20',
+      '09:30',
+      '10:00',
+      '10:30',
+      '11:00',
+      '13:00',
+      '13:30',
+      '14:00',
+      '14:30',
+      '15:00',
+      '15:30',
+      '16:00',
+    ];
+    if (horaInicial && !base.includes(horaInicial)) {
+      return [...base, horaInicial].sort();
+    }
+    return base;
+  }, [horaInicial]);
+
+  const opcoesSecretariasLote = useMemo(() => {
+    const set = new Set<string>([
+      'Secretaria Municipal de Administração',
+      'Secretaria Municipal de Educação',
+      'Secretaria Municipal de Saúde',
+      'Secretaria Municipal de Assistência Social',
+      'Secretaria Municipal de Fazenda',
+      'Secretaria Municipal de Obras e Serviços Públicos',
+      'Secretaria Municipal de Meio Ambiente',
+      'Secretaria Municipal de Agricultura',
+      'Secretaria Municipal de Esporte e Lazer',
+      'Secretaria Municipal de Cultura e Turismo',
+      'Secretaria Municipal de Governo',
+      'Procuradoria Geral do Município',
+      'Controladoria Geral do Município',
+    ]);
+    for (const sol of solicitacoes) {
+      if (sol.secretaria?.trim()) set.add(sol.secretaria.trim());
+    }
+    for (const c of candidatos) {
+      if (c.secretariaDestino?.trim()) set.add(c.secretariaDestino.trim());
+    }
+    if (secretariaPadrao.trim()) set.add(secretariaPadrao.trim());
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [solicitacoes, candidatos, secretariaPadrao]);
+
+  const opcoesSeiLote = useMemo(() => {
+    const mapa = new Map<string, { sei: string; secretaria: string; label: string }>();
+    for (const sol of solicitacoes) {
+      if (sol.status === 'arquivada') continue;
+      const sei = (sol.seiNup || sol.protocolo || '').trim();
+      if (!sei || mapa.has(sei)) continue;
+      const sec = (sol.secretaria || '').trim();
+      mapa.set(sei, {
+        sei,
+        secretaria: sec,
+        label: sec ? `${sei} — ${sec}` : sei,
+      });
+    }
+    for (const c of candidatos) {
+      const sei = (c.seiNup || '').trim();
+      if (!sei || mapa.has(sei)) continue;
+      const sec = (c.secretariaDestino || '').trim();
+      mapa.set(sei, {
+        sei,
+        secretaria: sec,
+        label: sec ? `${sei} — ${sec}` : sei,
+      });
+    }
+    if (seiPadrao.trim() && !mapa.has(seiPadrao.trim())) {
+      mapa.set(seiPadrao.trim(), {
+        sei: seiPadrao.trim(),
+        secretaria: secretariaPadrao.trim(),
+        label: seiPadrao.trim(),
+      });
+    }
+    return Array.from(mapa.values()).slice(0, 60);
+  }, [solicitacoes, candidatos, seiPadrao, secretariaPadrao]);
+
+  const opcoesNumeroPublicacaoLote = useMemo(() => {
+    const numeros = new Set<string>();
+    for (let i = 1; i <= 30; i += 1) {
+      numeros.add(String(i).padStart(3, '0'));
+    }
+    if (numeroPublicacao.trim()) {
+      numeros.add(numeroPublicacao.trim());
+    }
+    return Array.from(numeros).sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true }));
+  }, [numeroPublicacao]);
 
   // 1. Lista escalável de Editais (usa índice de 1 documento + filtro rigoroso de ano)
   const { editaisDisponiveis, qtdEditaisOcultosAntigos } = useMemo(() => {
@@ -3215,11 +3314,11 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                 {/* ========================================================= */}
                 <aside
                   ref={loteSectionRef}
-                  className="xl:col-span-4 xl:sticky xl:top-4 space-y-4 min-w-0 scroll-mt-4"
+                  className="xl:col-span-4 xl:sticky xl:top-20 xl:self-start space-y-4 min-w-0 scroll-mt-24"
                 >
-                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                    {/* Cabeçalho do Lote */}
-                    <div className="p-4 border-b border-slate-200 space-y-2.5">
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col xl:max-h-[calc(100vh-6rem)]">
+                    {/* Cabeçalho do Lote (sempre visível abaixo da barra superior) */}
+                    <div className="p-4 border-b border-slate-200 bg-white space-y-2.5 shrink-0">
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <h3 className="text-sm sm:text-base font-bold text-slate-900">
@@ -3324,10 +3423,67 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                       )}
                     </div>
 
-                    {/* Barra recolhível de Datas, Horários e Padrões do Lote */}
+                    {/* Corpo rolável interno no centro vertical (nunca esconde o cabeçalho do card) */}
+                    <div className="flex-1 min-h-0 overflow-y-auto">
+                    {/* Barra recolhível de Datas, Horários e Padrões do Lote com Combo Boxes */}
                     {(gradeLoteAberta || lote.length === 0) && (
                       <div className="p-4 bg-slate-50/70 border-b border-slate-200 space-y-3">
                         <div className="grid grid-cols-2 gap-2.5">
+                          {/* Atalho rápido em 1 clique para Prazo ou Agenda Salva */}
+                          <div className="col-span-2">
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Atalho de Prazo / Agenda (1 clique)
+                            </label>
+                            <select
+                              value=""
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (!val) return;
+                                if (val.startsWith('dias:')) {
+                                  const dias = Number(val.slice(5)) || 6;
+                                  setDataComparecimentoIso(somarDiasISO(dataPublicacaoIso, dias));
+                                  return;
+                                }
+                                if (val.startsWith('agenda:')) {
+                                  handleSelecionarAgendaSalva(val.slice(7));
+                                  return;
+                                }
+                                if (val.startsWith('banco:')) {
+                                  handleSelecionarAgendaSalva(`banco::${val.slice(6)}`);
+                                }
+                              }}
+                              className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-800"
+                            >
+                              <option value="">Selecionar prazo ou agenda pronta...</option>
+                              <optgroup label="Prazos a partir da Data de Publicação">
+                                <option value="dias:3">+3 dias ({formatarDataBR(somarDiasISO(dataPublicacaoIso, 3))})</option>
+                                <option value="dias:5">+5 dias ({formatarDataBR(somarDiasISO(dataPublicacaoIso, 5))})</option>
+                                <option value="dias:6">+6 dias — Padrão ({formatarDataBR(somarDiasISO(dataPublicacaoIso, 6))})</option>
+                                <option value="dias:7">+7 dias ({formatarDataBR(somarDiasISO(dataPublicacaoIso, 7))})</option>
+                                <option value="dias:10">+10 dias ({formatarDataBR(somarDiasISO(dataPublicacaoIso, 10))})</option>
+                                <option value="dias:15">+15 dias ({formatarDataBR(somarDiasISO(dataPublicacaoIso, 15))})</option>
+                              </optgroup>
+                              {agendasSalvas.length > 0 && (
+                                <optgroup label="Agendas Salvas">
+                                  {agendasSalvas.map((ag) => (
+                                    <option key={ag.id} value={`agenda:${ag.id}`}>
+                                      {ag.titulo} — {formatarDataBR(ag.dataComparecimentoIso)} ({ag.horaInicial})
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              {datasExistentesNoBanco.length > 0 && (
+                                <optgroup label="Datas já agendadas no SGRH">
+                                  {datasExistentesNoBanco.map(([dataIso, slots]) => (
+                                    <option key={dataIso} value={`banco:${dataIso}`}>
+                                      {formatarDataBR(dataIso)} ({slots.length} agendado(s))
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </select>
+                          </div>
+
                           <div>
                             <label className="block text-[11px] font-medium text-slate-600 mb-1">
                               Data Publicação
@@ -3350,67 +3506,215 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                               className="w-full min-h-[38px] px-2 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
                             />
                           </div>
+
                           <div>
                             <label className="block text-[11px] font-medium text-slate-600 mb-1">
                               Hora Base
                             </label>
-                            <input
-                              type="time"
-                              value={horaInicial}
-                              onChange={(e) => setHoraInicial(e.target.value)}
-                              className="w-full min-h-[38px] px-2 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
-                            />
+                            {!horaBaseManual ? (
+                              <select
+                                value={horaInicial}
+                                onChange={(e) => {
+                                  if (e.target.value === '__manual__') {
+                                    setHoraBaseManual(true);
+                                  } else {
+                                    setHoraInicial(e.target.value);
+                                  }
+                                }}
+                                className="w-full min-h-[38px] px-2 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
+                              >
+                                {opcoesHorariosPadrao.map((h) => (
+                                  <option key={h} value={h}>
+                                    {h}
+                                  </option>
+                                ))}
+                                <option value="__manual__">Outro horário...</option>
+                              </select>
+                            ) : (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="time"
+                                  value={horaInicial}
+                                  onChange={(e) => setHoraInicial(e.target.value)}
+                                  className="w-full min-h-[38px] px-2 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setHoraBaseManual(false)}
+                                  title="Voltar para lista de horários"
+                                  className="min-h-[38px] px-2 text-[11px] text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 shrink-0"
+                                >
+                                  Lista
+                                </button>
+                              </div>
+                            )}
                           </div>
+
                           <div>
                             <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                              Intervalo (min)
+                              Intervalo
                             </label>
-                            <input
-                              type="number"
-                              min={1}
-                              max={120}
-                              value={intervaloMinutos}
+                            <select
+                              value={
+                                [5, 10, 15, 20, 30, 45, 60].includes(intervaloMinutos)
+                                  ? String(intervaloMinutos)
+                                  : '10'
+                              }
                               onChange={(e) =>
                                 setIntervaloMinutos(Math.max(1, Number(e.target.value) || 10))
                               }
                               className="w-full min-h-[38px] px-2 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
-                            />
+                            >
+                              <option value="5">5 min</option>
+                              <option value="10">10 min (Padrão)</option>
+                              <option value="15">15 min</option>
+                              <option value="20">20 min</option>
+                              <option value="30">30 min</option>
+                              <option value="45">45 min</option>
+                              <option value="60">60 min</option>
+                            </select>
                           </div>
+
                           <div>
                             <label className="block text-[11px] font-medium text-slate-600 mb-1">
                               Nº Publicação
                             </label>
-                            <input
-                              type="text"
-                              placeholder="Ex: 014"
-                              value={numeroPublicacao}
-                              onChange={(e) => setNumeroPublicacao(e.target.value)}
-                              className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
-                            />
+                            {!pubNumeroManual ? (
+                              <select
+                                value={numeroPublicacao}
+                                onChange={(e) => {
+                                  if (e.target.value === '__manual__') {
+                                    setPubNumeroManual(true);
+                                  } else {
+                                    setNumeroPublicacao(e.target.value);
+                                  }
+                                }}
+                                className="w-full min-h-[38px] px-2 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
+                              >
+                                <option value="">Sem número</option>
+                                {opcoesNumeroPublicacaoLote.map((num) => (
+                                  <option key={num} value={num}>
+                                    Nº {num}/{dataPublicacaoIso.slice(0, 4)}
+                                  </option>
+                                ))}
+                                <option value="__manual__">Digitar outro...</option>
+                              </select>
+                            ) : (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="text"
+                                  placeholder="Ex: 014"
+                                  value={numeroPublicacao}
+                                  onChange={(e) => setNumeroPublicacao(e.target.value)}
+                                  className="w-full min-h-[38px] px-2 text-xs border border-slate-300 rounded-lg bg-white"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setPubNumeroManual(false)}
+                                  title="Voltar para lista"
+                                  className="min-h-[38px] px-2 text-[11px] text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 shrink-0"
+                                >
+                                  Lista
+                                </button>
+                              </div>
+                            )}
                           </div>
+
                           <div>
                             <label className="block text-[11px] font-medium text-slate-600 mb-1">
                               Secretaria Padrão
                             </label>
-                            <input
-                              type="text"
-                              placeholder="Ex: Saúde"
-                              value={secretariaPadrao}
-                              onChange={(e) => setSecretariaPadrao(e.target.value)}
-                              className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
-                            />
+                            {!secretariaPadraoManual ? (
+                              <select
+                                value={secretariaPadrao}
+                                onChange={(e) => {
+                                  if (e.target.value === '__manual__') {
+                                    setSecretariaPadraoManual(true);
+                                  } else {
+                                    setSecretariaPadrao(e.target.value);
+                                  }
+                                }}
+                                className="w-full min-h-[38px] px-2 text-xs border border-slate-300 rounded-lg bg-white"
+                              >
+                                <option value="">Selecionar Secretaria...</option>
+                                {opcoesSecretariasLote.map((sec) => (
+                                  <option key={sec} value={sec}>
+                                    {sec}
+                                  </option>
+                                ))}
+                                <option value="__manual__">Outra (digitar)...</option>
+                              </select>
+                            ) : (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="text"
+                                  placeholder="Ex: Saúde"
+                                  value={secretariaPadrao}
+                                  onChange={(e) => setSecretariaPadrao(e.target.value)}
+                                  className="w-full min-h-[38px] px-2 text-xs border border-slate-300 rounded-lg bg-white"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setSecretariaPadraoManual(false)}
+                                  title="Voltar para lista"
+                                  className="min-h-[38px] px-2 text-[11px] text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 shrink-0"
+                                >
+                                  Lista
+                                </button>
+                              </div>
+                            )}
                           </div>
+
                           <div className="col-span-2">
                             <label className="block text-[11px] font-medium text-slate-600 mb-1">
                               Processo SEI padrão
                             </label>
-                            <input
-                              type="text"
-                              placeholder="NUP / SEI"
-                              value={seiPadrao}
-                              onChange={(e) => setSeiPadrao(e.target.value)}
-                              className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
-                            />
+                            {!seiPadraoManual && opcoesSeiLote.length > 0 ? (
+                              <select
+                                value={seiPadrao}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  if (v === '__manual__') {
+                                    setSeiPadraoManual(true);
+                                    return;
+                                  }
+                                  setSeiPadrao(v);
+                                  const match = opcoesSeiLote.find((o) => o.sei === v);
+                                  if (match?.secretaria) {
+                                    setSecretariaPadrao(match.secretaria);
+                                  }
+                                }}
+                                className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
+                              >
+                                <option value="">Selecionar Processo SEI cadastrado...</option>
+                                {opcoesSeiLote.map((opt) => (
+                                  <option key={opt.sei} value={opt.sei}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                                <option value="__manual__">Digitar outro SEI / NUP...</option>
+                              </select>
+                            ) : (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="text"
+                                  placeholder="NUP / SEI"
+                                  value={seiPadrao}
+                                  onChange={(e) => setSeiPadrao(e.target.value)}
+                                  className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
+                                />
+                                {opcoesSeiLote.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setSeiPadraoManual(false)}
+                                    title="Voltar para lista de processos SEI"
+                                    className="min-h-[38px] px-2.5 text-[11px] text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 shrink-0"
+                                  >
+                                    Lista
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -3672,9 +3976,7 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                                       <label className="block text-[11px] text-slate-500 mb-0.5">
                                         Secretaria
                                       </label>
-                                      <input
-                                        type="text"
-                                        placeholder="Secretaria"
+                                      <select
                                         value={item.secretariaDestino}
                                         onChange={(e) =>
                                           item.candidato.id &&
@@ -3683,24 +3985,51 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                                           })
                                         }
                                         className="w-full min-h-[36px] px-2 text-xs border border-slate-300 rounded-md bg-white"
-                                      />
+                                      >
+                                        <option value="">Sem secretaria</option>
+                                        {Array.from(
+                                          new Set(
+                                            [...opcoesSecretariasLote, item.secretariaDestino].filter(
+                                              Boolean
+                                            )
+                                          )
+                                        ).map((sec) => (
+                                          <option key={sec} value={sec}>
+                                            {sec}
+                                          </option>
+                                        ))}
+                                      </select>
                                     </div>
                                     <div>
                                       <label className="block text-[11px] text-slate-500 mb-0.5">
                                         SEI / NUP
                                       </label>
-                                      <input
-                                        type="text"
-                                        placeholder="SEI"
+                                      <select
                                         value={item.seiNup}
-                                        onChange={(e) =>
-                                          item.candidato.id &&
+                                        onChange={(e) => {
+                                          if (!item.candidato.id) return;
+                                          const sei = e.target.value;
+                                          const match = opcoesSeiLote.find((o) => o.sei === sei);
                                           handleAtualizarItemLote(item.candidato.id, {
-                                            seiNup: e.target.value,
-                                          })
-                                        }
+                                            seiNup: sei,
+                                            ...(match?.secretaria && !item.secretariaDestino
+                                              ? { secretariaDestino: match.secretaria }
+                                              : {}),
+                                          });
+                                        }}
                                         className="w-full min-h-[36px] px-2 text-xs border border-slate-300 rounded-md bg-white"
-                                      />
+                                      >
+                                        <option value="">Sem SEI</option>
+                                        {opcoesSeiLote.map((opt) => (
+                                          <option key={opt.sei} value={opt.sei}>
+                                            {opt.label}
+                                          </option>
+                                        ))}
+                                        {item.seiNup &&
+                                          !opcoesSeiLote.some((o) => o.sei === item.seiNup) && (
+                                            <option value={item.seiNup}>{item.seiNup}</option>
+                                          )}
+                                      </select>
                                     </div>
                                   </div>
                                 )}
@@ -3743,6 +4072,7 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                         )}
                       </>
                     )}
+                    </div>
                   </div>
                 </aside>
               </div>
