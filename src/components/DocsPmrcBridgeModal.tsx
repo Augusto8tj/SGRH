@@ -8,21 +8,29 @@ import {
   Loader2,
   Send,
   ShieldCheck,
+  Wifi,
+  WifiOff,
   X,
 } from 'lucide-react';
 import {
   CATEGORIAS_PMRC_OPCOES,
   LIMITE_PDF_OFFLINE_JSON_BYTES,
   LIMITE_PDF_ONLINE_BYTES,
+  TIPOS_DOCUMENTO_SUGERIDOS_PMRC,
+  consultarStatusDocsPmrc,
   enviarDocumentoAoDocsPmrc,
   exportarPacoteOfflinePmrcJson,
   formatarTamanhoBytes,
   montarPayloadInicialPmrc,
+  obterRegistroEnvioDocsPmrc,
   type CategoriaOrigemPmrc,
   type PmrcBridgeDraftInput,
   type PmrcBridgePayloadV1,
+  type RegistroEnvioDocsPmrc,
   type RespostaEnvioDocsPmrc,
   type ResultadoExportacaoOfflinePmrc,
+  type StatusIntegracaoDocsPmrc,
+  type TipoDocumentoSugeridoPmrc,
 } from '../services/docsPmrcBridge.ts';
 import { copiarTextoPlano } from '../services/documentEngine.ts';
 
@@ -31,6 +39,7 @@ interface DocsPmrcBridgeModalProps {
   draft: PmrcBridgeDraftInput | null;
   onClose: () => void;
   onNotify?: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
+  onEnviadoSucesso?: (resp: RespostaEnvioDocsPmrc, draft: PmrcBridgeDraftInput) => void;
 }
 
 export function DocsPmrcBridgeModal({
@@ -38,6 +47,7 @@ export function DocsPmrcBridgeModal({
   draft,
   onClose,
   onNotify,
+  onEnviadoSucesso,
 }: DocsPmrcBridgeModalProps) {
   const [payload, setPayload] = useState<PmrcBridgePayloadV1 | null>(null);
   const [enviando, setEnviando] = useState(false);
@@ -45,20 +55,43 @@ export function DocsPmrcBridgeModal({
   const [erroEnvio, setErroEnvio] = useState<string | null>(null);
   const [chaveNaoConfigurada, setChaveNaoConfigurada] = useState(false);
   const [resultadoEnvio, setResultadoEnvio] = useState<RespostaEnvioDocsPmrc | null>(null);
+  const [envioAnterior, setEnvioAnterior] = useState<RegistroEnvioDocsPmrc | null>(null);
   const [resultadoOffline, setResultadoOffline] = useState<ResultadoExportacaoOfflinePmrc | null>(
     null
   );
+  const [statusConexao, setStatusConexao] = useState<StatusIntegracaoDocsPmrc | null>(null);
+  const [verificandoStatus, setVerificandoStatus] = useState(false);
   const [copiadoCampo, setCopiadoCampo] = useState<'protocolo' | 'hash' | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     if (aberto && draft) {
-      setPayload(montarPayloadInicialPmrc(draft));
+      const inicial = montarPayloadInicialPmrc(draft);
+      setPayload(inicial);
       setErroEnvio(null);
       setChaveNaoConfigurada(false);
       setResultadoEnvio(null);
       setResultadoOffline(null);
       setCopiadoCampo(null);
+      setEnvioAnterior(obterRegistroEnvioDocsPmrc(inicial.idExterno));
+
+      setVerificandoStatus(true);
+      void consultarStatusDocsPmrc()
+        .then((st) => {
+          if (!cancelled) {
+            setStatusConexao(st);
+            if (!st.configurado) {
+              setChaveNaoConfigurada(true);
+            }
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setVerificandoStatus(false);
+        });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [aberto, draft]);
 
   if (!aberto || !draft || !payload) return null;
@@ -66,7 +99,7 @@ export function DocsPmrcBridgeModal({
   const pdfBlob = draft.pdfBlob ?? null;
   const tamanhoPdf = pdfBlob?.size ?? 0;
   const pdfAcimaLimiteOnline = tamanhoPdf > LIMITE_PDF_ONLINE_BYTES;
-  const pdfAcimaLimiteOffline = tamanhoPdf >= LIMITE_PDF_OFFLINE_JSON_BYTES;
+  const pdfAcimaLimiteOffline = tamanhoPdf > LIMITE_PDF_OFFLINE_JSON_BYTES;
 
   function atualizarCategoria(novaCat: CategoriaOrigemPmrc) {
     const meta = CATEGORIAS_PMRC_OPCOES.find((c) => c.valor === novaCat);
@@ -88,13 +121,23 @@ export function DocsPmrcBridgeModal({
   }
 
   async function handleEnviarOnline() {
-    if (!payload) return;
+    if (!payload || !draft) return;
     setEnviando(true);
     setErroEnvio(null);
     setChaveNaoConfigurada(false);
     try {
       const resp = await enviarDocumentoAoDocsPmrc(payload, pdfBlob);
       setResultadoEnvio(resp);
+      setEnvioAnterior({
+        idExterno: payload.idExterno,
+        protocolo: resp.protocolo,
+        hashSha256: resp.hashSha256,
+        recebidoEm: resp.recebidoEm || resp.enviadoEm,
+        status: resp.status || 'RECEBIDO',
+        titulo: payload.titulo,
+        temPdfOriginal: Boolean(resp.temPdfOriginal ?? resp.pdfAnexado),
+      });
+      onEnviadoSucesso?.(resp, draft);
       onNotify?.(
         'sucesso',
         `Documento enviado ao Docs PMRC! Protocolo: ${resp.protocolo || 'confirmado'}.`
@@ -103,7 +146,10 @@ export function DocsPmrcBridgeModal({
       const e = err as Error & { code?: string };
       const msg = e instanceof Error ? e.message : 'Erro ao enviar ao Docs PMRC.';
       setErroEnvio(msg);
-      if (e.code === 'INTEGRACAO_API_KEY_NAO_CONFIGURADA') {
+      if (
+        e.code === 'INTEGRACAO_API_KEY_NAO_CONFIGURADA' ||
+        e.code === 'INTEGRACAO_API_KEY_DIVERGENTE'
+      ) {
         setChaveNaoConfigurada(true);
       }
       onNotify?.('erro', msg);
@@ -168,6 +214,71 @@ export function DocsPmrcBridgeModal({
 
         {/* Corpo */}
         <div className="overflow-y-auto p-6 space-y-5">
+          {/* Status Handshake ao Vivo com Docs PMRC */}
+          <div className="border border-slate-200 rounded-lg px-3.5 py-2.5 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              {verificandoStatus ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 text-blue-900 animate-spin shrink-0" />
+                  <span className="text-slate-600">Verificando conexão com Docs PMRC...</span>
+                </>
+              ) : statusConexao?.online && statusConexao?.configurado ? (
+                <>
+                  <Wifi className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  <span className="font-medium text-emerald-900">
+                    Docs PMRC online ({statusConexao.protocolo || 'PMRC-BRIDGE v1'}) · Chave
+                    configurada no servidor
+                  </span>
+                </>
+              ) : statusConexao && !statusConexao.configurado ? (
+                <>
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  <span className="text-amber-900">
+                    <strong>INTEGRACAO_API_KEY</strong> pendente em <em>Settings → Secrets</em>.
+                    Você pode usar <strong>Exportar Pacote (.pmrc.json)</strong> agora.
+                  </span>
+                </>
+              ) : (
+                <>
+                  <WifiOff className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <span className="text-slate-700">
+                    Docs PMRC indisponível no handshake atual — exportação offline{' '}
+                    <span className="font-mono">.pmrc.json</span> pronta para contingência.
+                  </span>
+                </>
+              )}
+            </div>
+            <span className="text-[11px] font-mono text-slate-500">
+              ID: {payload.idExterno.slice(0, 36)}
+            </span>
+          </div>
+
+          {/* Aviso de Documento Já Enviado (evita duplicidade acidental) */}
+          {envioAnterior && !resultadoEnvio && (
+            <div className="border border-emerald-200 bg-emerald-50/60 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <div className="min-w-0 text-xs">
+                  <p className="font-semibold text-emerald-950">
+                    Enviado ao Docs PMRC (Prot. {envioAnterior.protocolo})
+                  </p>
+                  <p className="text-emerald-800 mt-0.5">
+                    Recebido em {new Date(envioAnterior.recebidoEm).toLocaleString('pt-BR')} ·
+                    SHA-256: <span className="font-mono">{envioAnterior.hashSha256.slice(0, 16)}…</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopiar(envioAnterior.protocolo, 'protocolo')}
+                className="px-2.5 py-1 text-xs font-medium text-emerald-900 bg-white border border-emerald-200 hover:bg-emerald-100 rounded-md inline-flex items-center gap-1"
+              >
+                <Copy className="w-3 h-3" />
+                {copiadoCampo === 'protocolo' ? 'Copiado' : 'Copiar protocolo'}
+              </button>
+            </div>
+          )}
+
           {/* Comprovante de Envio Online (Protocolo + SHA-256) */}
           {resultadoEnvio && (
             <div className="border border-emerald-200 bg-emerald-50/70 rounded-xl p-4 space-y-3">
@@ -179,6 +290,7 @@ export function DocsPmrcBridgeModal({
                   </p>
                   <p className="text-xs text-emerald-800 mt-0.5">
                     Registrado em {new Date(resultadoEnvio.enviadoEm).toLocaleString('pt-BR')} ·{' '}
+                    Status: <span className="font-mono font-semibold">{resultadoEnvio.status || 'RECEBIDO'}</span> ·{' '}
                     {resultadoEnvio.pdfAnexado ? 'PDF anexado em base64' : 'Somente texto/metadados'}
                   </p>
                 </div>
@@ -231,7 +343,8 @@ export function DocsPmrcBridgeModal({
                 <FileJson className="w-5 h-5 text-blue-900 shrink-0 mt-0.5" />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold text-slate-900">
-                    Pacote offline exportado: <span className="font-mono">{resultadoOffline.nomeArquivo}</span>
+                    Pacote offline exportado:{' '}
+                    <span className="font-mono">{resultadoOffline.nomeArquivo}</span>
                   </p>
                   <p className="text-xs text-slate-700 mt-0.5">
                     Schema <span className="font-mono font-semibold">PMRC_BRIDGE_V1</span> ·{' '}
@@ -292,7 +405,8 @@ export function DocsPmrcBridgeModal({
           {!pdfAcimaLimiteOnline && pdfAcimaLimiteOffline && (
             <p className="text-xs text-amber-800">
               Nota: o PDF tem entre 4 MB e 8 MB — será incluído no envio online, mas omitido no
-              pacote offline <span className="font-mono">.pmrc.json</span> para manter o arquivo leve.
+              pacote offline <span className="font-mono">.pmrc.json</span> para manter o arquivo
+              leve.
             </p>
           )}
 
@@ -317,16 +431,24 @@ export function DocsPmrcBridgeModal({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Tipo de Documento Sugerido
+                Tipo de Documento Sugerido *
               </label>
-              <input
-                type="text"
+              <select
                 value={payload.tipoDocumentoSugerido}
                 onChange={(e) =>
-                  setPayload({ ...payload, tipoDocumentoSugerido: e.target.value.toUpperCase() })
+                  setPayload({
+                    ...payload,
+                    tipoDocumentoSugerido: e.target.value as TipoDocumentoSugeridoPmrc,
+                  })
                 }
-                className="w-full min-h-[38px] px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg"
-              />
+                className="w-full min-h-[38px] px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+              >
+                {TIPOS_DOCUMENTO_SUGERIDOS_PMRC.map((t) => (
+                  <option key={t.valor} value={t.valor}>
+                    {t.rotulo}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>
@@ -517,6 +639,36 @@ export function DocsPmrcBridgeModal({
                 />
                 <input
                   type="text"
+                  value={payload.dadosEstruturados.simboloCargo || ''}
+                  onChange={(e) =>
+                    setPayload({
+                      ...payload,
+                      dadosEstruturados: {
+                        ...payload.dadosEstruturados,
+                        simboloCargo: e.target.value,
+                      },
+                    })
+                  }
+                  placeholder="Símbolo / Nível (ex.: CC-2)"
+                  className="w-full min-h-[38px] px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                />
+                <input
+                  type="text"
+                  value={payload.dadosEstruturados.beneficio || ''}
+                  onChange={(e) =>
+                    setPayload({
+                      ...payload,
+                      dadosEstruturados: {
+                        ...payload.dadosEstruturados,
+                        beneficio: e.target.value,
+                      },
+                    })
+                  }
+                  placeholder="Benefício (se aplicável)"
+                  className="w-full min-h-[38px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                />
+                <input
+                  type="text"
                   value={payload.dadosEstruturados.baseLegal}
                   onChange={(e) =>
                     setPayload({
@@ -528,7 +680,7 @@ export function DocsPmrcBridgeModal({
                     })
                   }
                   placeholder="Base legal"
-                  className="sm:col-span-2 w-full min-h-[38px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  className="sm:col-span-3 w-full min-h-[38px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
                 />
               </div>
             </div>
@@ -561,7 +713,12 @@ export function DocsPmrcBridgeModal({
             </button>
             <button
               type="button"
-              disabled={enviando || pdfAcimaLimiteOnline || !payload.titulo.trim() || !payload.assunto.trim()}
+              disabled={
+                enviando ||
+                pdfAcimaLimiteOnline ||
+                !payload.titulo.trim() ||
+                !payload.assunto.trim()
+              }
               onClick={() => void handleEnviarOnline()}
               className="min-h-[40px] px-5 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg inline-flex items-center gap-2 whitespace-nowrap disabled:opacity-50"
             >
@@ -570,7 +727,11 @@ export function DocsPmrcBridgeModal({
               ) : (
                 <Send className="w-4 h-4" />
               )}
-              {enviando ? 'Enviando ao Docs PMRC...' : 'Enviar ao Docs PMRC'}
+              {enviando
+                ? 'Enviando ao Docs PMRC...'
+                : envioAnterior
+                  ? 'Reenviar ao Docs PMRC'
+                  : 'Enviar ao Docs PMRC'}
             </button>
           </div>
         </div>

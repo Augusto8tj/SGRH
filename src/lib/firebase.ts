@@ -1,5 +1,11 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -31,7 +37,56 @@ function createFirestoreInstance(): Firestore {
 
 export const db = createFirestoreInstance();
 export const auth = getAuth(app);
+
+export const GOOGLE_DRIVE_SCOPES = [
+  'https://www.googleapis.com/auth/drive.readonly',
+] as const;
+
 export const googleProvider = new GoogleAuthProvider();
+for (const scope of GOOGLE_DRIVE_SCOPES) {
+  googleProvider.addScope(scope);
+}
+
+// Cache estritamente em memória para o token OAuth do Google Drive (nunca gravado em storage)
+let cachedDriveAccessToken: string | null = null;
+const driveTokenListeners = new Set<(token: string | null) => void>();
+
+function notifyDriveTokenListeners() {
+  for (const listener of driveTokenListeners) {
+    listener(cachedDriveAccessToken);
+  }
+}
+
+export function setDriveAccessToken(token: string | null): void {
+  cachedDriveAccessToken = token;
+  notifyDriveTokenListeners();
+}
+
+export function getDriveAccessToken(): string | null {
+  return cachedDriveAccessToken;
+}
+
+export function clearDriveAccessToken(): void {
+  if (cachedDriveAccessToken !== null) {
+    cachedDriveAccessToken = null;
+    notifyDriveTokenListeners();
+  }
+}
+
+export function subscribeDriveAccessToken(
+  listener: (token: string | null) => void
+): () => void {
+  driveTokenListeners.add(listener);
+  return () => {
+    driveTokenListeners.delete(listener);
+  };
+}
+
+onAuthStateChanged(auth, (user) => {
+  if (!user) {
+    clearDriveAccessToken();
+  }
+});
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
@@ -136,10 +191,34 @@ export function handleFirestoreError(
 }
 
 export async function loginWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
+  const result = await signInWithPopup(auth, googleProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (credential?.accessToken) {
+    setDriveAccessToken(credential.accessToken);
+  }
+  return result;
+}
+
+export async function authorizeGoogleDrive(): Promise<string> {
+  const driveProvider = new GoogleAuthProvider();
+  for (const scope of GOOGLE_DRIVE_SCOPES) {
+    driveProvider.addScope(scope);
+  }
+  const currentEmail = auth.currentUser?.email;
+  if (currentEmail) {
+    driveProvider.setCustomParameters({ login_hint: currentEmail });
+  }
+  const result = await signInWithPopup(auth, driveProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (!credential?.accessToken) {
+    throw new Error('Não foi possível obter autorização de leitura no Google Drive.');
+  }
+  setDriveAccessToken(credential.accessToken);
+  return credential.accessToken;
 }
 
 export async function logoutFirebase() {
+  clearDriveAccessToken();
   return signOut(auth);
 }
 

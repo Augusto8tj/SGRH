@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   documentId,
   getCountFromServer,
@@ -1075,17 +1076,19 @@ export async function listarCandidatosPorFiltro(params: {
             c.status === 'nao_compareceu' ||
             c.status === 'desistente' ||
             c.status === 'documentacao_pendente' ||
-            c.status === 'apto_posse'
+            c.status === 'apto_posse' ||
+            c.status === 'empossado' ||
+            c.status === 'eliminado'
         );
       }
       if (params.editalCodigo) {
         filtrados = filtrados.filter(
-          (c) => (c.editalCodigo || 'Sem edital informado').trim() === params.editalCodigo
+          (c) => (c.editalCodigo || 'Sem edital informado').trim() === params.editalCodigo?.trim()
         );
       }
       if (params.cargoNome) {
         filtrados = filtrados.filter(
-          (c) => (c.cargoNome || 'Cargo não informado').trim() === params.cargoNome
+          (c) => (c.cargoNome || 'Cargo não informado').trim() === params.cargoNome?.trim()
         );
       }
       return {
@@ -1108,7 +1111,7 @@ export async function listarCandidatosPorFiltro(params: {
         TTL_PADRAO_MS,
         async () => {
           const snap = await getDocsComFallbackCache(
-            query(colRef, where('convocado', '==', true), limit(500))
+            query(colRef, where('convocado', '==', true), limit(1000))
           );
           return snap.docs
             .map((d) => ({ id: d.id, ...(d.data() as Candidato) }))
@@ -1127,7 +1130,7 @@ export async function listarCandidatosPorFiltro(params: {
         TTL_LONGO_MS,
         async () => {
           const snap = await getDocsComFallbackCache(
-            query(colRef, where('cargoNome', '==', params.cargoNome), limit(600))
+            query(colRef, where('cargoNome', '==', params.cargoNome), limit(1500))
           );
           return snap.docs
             .map((d) => ({ id: d.id, ...(d.data() as Candidato) }))
@@ -1137,7 +1140,7 @@ export async function listarCandidatosPorFiltro(params: {
       );
       const filtrados = params.editalCodigo
         ? doCargo.filter(
-            (c) => (c.editalCodigo || 'Sem edital informado').trim() === params.editalCodigo
+            (c) => (c.editalCodigo || 'Sem edital informado').trim() === params.editalCodigo?.trim()
           )
         : doCargo;
       return { itens: filtrados, cursor: null, temMais: false, origem: 'firestore' };
@@ -1342,6 +1345,14 @@ export async function salvarCandidato(
 }
 
 export interface AtualizacaoConvocacaoInput {
+  nome?: string;
+  editalCodigo?: string;
+  cargoNome?: string;
+  inscricao?: string;
+  posicaoAmpla?: number | null;
+  posicaoCotaRacial?: number | null;
+  posicaoPcd?: number | null;
+  notaFinal?: number | null;
   status: Candidato['status'];
   convocado: boolean;
   compareceu: boolean;
@@ -1374,6 +1385,21 @@ export async function atualizarDadosConvocacaoCandidato(params: {
     throw new Error(checkPresenca.erro);
   }
 
+  const nomeEditado = params.dados.nome?.trim();
+  if (params.dados.nome !== undefined && (!nomeEditado || nomeEditado.length < 2)) {
+    throw new Error('O nome do candidato deve conter ao menos 2 caracteres.');
+  }
+
+  const editalEditado = params.dados.editalCodigo?.trim();
+  if (params.dados.editalCodigo !== undefined && !editalEditado) {
+    throw new Error('Informe o código do Edital / Concurso.');
+  }
+
+  const cargoEditado = params.dados.cargoNome?.trim();
+  if (params.dados.cargoNome !== undefined && (!cargoEditado || cargoEditado.length < 2)) {
+    throw new Error('O nome do cargo deve conter ao menos 2 caracteres.');
+  }
+
   const path = `candidatos/${params.candidatoId}`;
   const patch: Partial<Candidato> = {
     status: params.dados.status,
@@ -1393,18 +1419,67 @@ export async function atualizarDadosConvocacaoCandidato(params: {
     observacoes: params.dados.observacoes.trim().slice(0, 2000),
   };
 
+  const firestorePayload: Record<string, unknown> = {
+    ...patch,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (nomeEditado) {
+    patch.nome = nomeEditado.slice(0, 180);
+    firestorePayload.nome = patch.nome;
+  }
+  if (editalEditado) {
+    patch.editalCodigo = editalEditado.slice(0, 160);
+    firestorePayload.editalCodigo = patch.editalCodigo;
+  }
+  if (cargoEditado) {
+    patch.cargoNome = cargoEditado.slice(0, 180);
+    firestorePayload.cargoNome = patch.cargoNome;
+  }
+  if (params.dados.inscricao !== undefined) {
+    patch.inscricao = params.dados.inscricao.trim().slice(0, 40);
+    firestorePayload.inscricao = patch.inscricao;
+  }
+
+  const aplicarIntOpcional = (
+    campo: 'posicaoAmpla' | 'posicaoCotaRacial' | 'posicaoPcd',
+    valor: number | null | undefined
+  ) => {
+    if (valor === undefined) return;
+    if (valor === null || !Number.isFinite(valor) || valor <= 0) {
+      patch[campo] = undefined;
+      firestorePayload[campo] = deleteField();
+    } else {
+      const limpo = Math.max(0, Math.min(1000000, Math.round(valor)));
+      patch[campo] = limpo;
+      firestorePayload[campo] = limpo;
+    }
+  };
+
+  aplicarIntOpcional('posicaoAmpla', params.dados.posicaoAmpla);
+  aplicarIntOpcional('posicaoCotaRacial', params.dados.posicaoCotaRacial);
+  aplicarIntOpcional('posicaoPcd', params.dados.posicaoPcd);
+
+  if (params.dados.notaFinal !== undefined) {
+    if (params.dados.notaFinal === null || !Number.isFinite(params.dados.notaFinal) || params.dados.notaFinal < 0) {
+      patch.notaFinal = undefined;
+      firestorePayload.notaFinal = deleteField();
+    } else {
+      const limpo = Math.max(0, Math.min(10000, arredondar2(params.dados.notaFinal)));
+      patch.notaFinal = limpo;
+      firestorePayload.notaFinal = limpo;
+    }
+  }
+
   try {
-    await updateDoc(doc(db, 'candidatos', params.candidatoId), {
-      ...patch,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'candidatos', params.candidatoId), firestorePayload);
 
     patchCandidatoInCache(params.candidatoId, patch);
     await registrarAuditoriaLGPD({
       acao: 'atualizar',
       entidade: 'candidatos',
       entidadeId: params.candidatoId,
-      resumo: `Editada convocação/situação no mapa de vagas para ${params.candidatoNome} (${patch.status})`,
+      resumo: `Editado cadastro/convocação no mapa de vagas para ${patch.nome || params.candidatoNome} (${patch.status})`,
     });
     return patch;
   } catch (error) {
@@ -1503,6 +1578,22 @@ export async function listarDocumentosRH(max = 200, forceRefresh = false): Promi
     },
     forceRefresh
   );
+}
+
+export async function vincularProtocoloDocsPmrcDocumento(
+  documentoId: string,
+  protocolo: string
+): Promise<void> {
+  const path = `documentos_rh/${documentoId}`;
+  try {
+    await updateDoc(doc(db, 'documentos_rh', documentoId), {
+      externalDocId: protocolo.trim().slice(0, 128),
+      updatedAt: serverTimestamp(),
+    });
+    invalidateRepoCache('documentos_rh');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 /**

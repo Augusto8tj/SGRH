@@ -938,8 +938,9 @@ app.post('/api/convocacoes/analisar-lista', async (req: Request, res: Response) 
 // =============================================================================
 
 const DOCS_PMRC_DEFAULT_URL =
-  'https://ais-pre-75pjyrmuyewkptu4x35jsi-54606900009.us-east1.run.app';
+  'https://banco-mestre-administrativo-cms-documental-rh.ai.studio';
 const PMRC_BRIDGE_MAX_PDF_BYTES = 8 * 1024 * 1024; // 8 MB máximo conforme contrato
+const PMRC_BRIDGE_MAX_TEXTO_CHARS = 45000; // Limite recomendado pelo contrato PMRC-BRIDGE v1
 const PMRC_CATEGORIAS_VALIDAS = new Set([
   'PORTARIA_PESSOAL',
   'CERTIDAO_TEMPO_SERVICO',
@@ -947,6 +948,24 @@ const PMRC_CATEGORIAS_VALIDAS = new Set([
   'CONCESSAO_BENEFICIO_RH',
   'TERMO_POSSE_EXERCICIO',
 ]);
+const PMRC_TIPOS_DOCUMENTO_VALIDOS = new Set([
+  'ATO',
+  'PARECER',
+  'PORTARIA',
+  'CERTIDAO',
+  'DECLARACAO',
+  'DESPACHO',
+  'TERMO',
+  'NOTIFICACAO',
+  'OFICIO',
+]);
+const PMRC_TIPO_PADRAO_POR_CATEGORIA: Record<string, string> = {
+  PORTARIA_PESSOAL: 'PORTARIA',
+  CERTIDAO_TEMPO_SERVICO: 'CERTIDAO',
+  DECLARACAO_FUNCIONAL: 'DECLARACAO',
+  CONCESSAO_BENEFICIO_RH: 'DESPACHO',
+  TERMO_POSSE_EXERCICIO: 'TERMO',
+};
 
 function validarUrlDestinoDocsPmrc(rawUrl: string): URL | null {
   try {
@@ -993,9 +1012,75 @@ function sanitizarDadosEstruturados(input: unknown): Record<string, string | num
   return out;
 }
 
+app.get('/api/integracao/docs-pmrc-status', async (req: Request, res: Response) => {
+  if (!extrairOwnerHashBearer(req)) {
+    res.status(401).json({
+      error: 'Autenticação necessária para verificar status da integração Docs PMRC.',
+    });
+    return;
+  }
+
+  const apiKey = process.env.INTEGRACAO_API_KEY?.trim();
+  const configurado = Boolean(apiKey && apiKey !== 'MY_DOCS_PMRC_INTEGRACAO_API_KEY');
+  const rawBaseUrl = (process.env.DOCS_PMRC_URL?.trim() || DOCS_PMRC_DEFAULT_URL).replace(
+    /\/+$/,
+    ''
+  );
+  const destinoBase = validarUrlDestinoDocsPmrc(rawBaseUrl);
+
+  if (!destinoBase) {
+    res.json({
+      configurado,
+      online: false,
+      erro: 'DOCS_PMRC_URL inválida no servidor.',
+    });
+    return;
+  }
+
+  const statusUrl = new URL('/api/integracao/status', destinoBase).toString();
+  try {
+    const upstream = await fetch(statusUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (!upstream.ok) {
+      res.json({
+        configurado,
+        online: false,
+        statusRemoto: upstream.status,
+      });
+      return;
+    }
+
+    const remote = (await upstream.json().catch(() => ({}))) as {
+      success?: boolean;
+      protocolo?: string;
+      chaveConfigurada?: boolean;
+      limitePdfMb?: number;
+      sistemasSuportados?: string[];
+    };
+
+    res.json({
+      configurado,
+      online: Boolean(remote.success !== false),
+      protocolo: typeof remote.protocolo === 'string' ? remote.protocolo : 'PMRC-BRIDGE v1',
+      chaveConfiguradaRemota:
+        typeof remote.chaveConfigurada === 'boolean' ? remote.chaveConfigurada : undefined,
+      limitePdfMb: typeof remote.limitePdfMb === 'number' ? remote.limitePdfMb : 8,
+    });
+  } catch {
+    res.json({
+      configurado,
+      online: false,
+    });
+  }
+});
+
 app.post(
   '/api/integracao/enviar-docs-pmrc',
-  express.json({ limit: '12mb' }),
+  express.json({ limit: '15mb' }),
   async (req: Request, res: Response) => {
     if (!extrairOwnerHashBearer(req)) {
       res.status(401).json({
@@ -1009,7 +1094,7 @@ app.post(
       res.status(503).json({
         code: 'INTEGRACAO_API_KEY_NAO_CONFIGURADA',
         error:
-          'A variável INTEGRACAO_API_KEY ainda não está configurada no servidor (Settings > Secrets). Configure a chave ou utilize o botão "Exportar Pacote (.pmrc.json)" para importação offline no Docs PMRC.',
+          'A variável INTEGRACAO_API_KEY ainda não está configurada no servidor (Settings → Secrets). Configure a chave compartilhada com o Docs PMRC ou utilize "Exportar Pacote (.pmrc.json)" para importação offline.',
       });
       return;
     }
@@ -1039,7 +1124,11 @@ app.post(
       return;
     }
 
-    const tipoDocumentoSugerido = str(body.tipoDocumentoSugerido, 60) || 'PORTARIA';
+    const tipoSugeridoRaw = str(body.tipoDocumentoSugerido, 60).toUpperCase();
+    const tipoDocumentoSugerido = PMRC_TIPOS_DOCUMENTO_VALIDOS.has(tipoSugeridoRaw)
+      ? tipoSugeridoRaw
+      : PMRC_TIPO_PADRAO_POR_CATEGORIA[categoriaOrigem] || 'PORTARIA';
+
     const idExterno = str(body.idExterno, 120);
     const numeroExterno = str(body.numeroExterno, 80);
     const titulo = str(body.titulo, 240);
@@ -1052,7 +1141,7 @@ app.post(
     const dataDocumento = /^\d{4}-\d{2}-\d{2}$/.test(dataDocumentoRaw)
       ? dataDocumentoRaw
       : new Date().toISOString().slice(0, 10);
-    const conteudoTexto = str(body.conteudoTexto, 120000);
+    const conteudoTexto = str(body.conteudoTexto, PMRC_BRIDGE_MAX_TEXTO_CHARS);
 
     if (!idExterno || !titulo || !assunto || !conteudoTexto) {
       res.status(400).json({
@@ -1095,6 +1184,12 @@ app.post(
       if (pdfBuffer.length > PMRC_BRIDGE_MAX_PDF_BYTES) {
         res.status(413).json({
           error: 'O PDF gerado excede o limite de 8 MB aceito pelo protocolo PMRC-BRIDGE v1.',
+        });
+        return;
+      }
+      if (pdfBuffer.length < 5 || pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        res.status(400).json({
+          error: 'O anexo pdfBase64 não possui cabeçalho PDF válido (%PDF-).',
         });
         return;
       }
@@ -1154,6 +1249,27 @@ app.post(
           (typeof remoteData.message === 'string' && remoteData.message) ||
           (typeof remoteData.mensagem === 'string' && remoteData.mensagem) ||
           `Docs PMRC respondeu HTTP ${upstream.status}.`;
+
+        if (upstream.status === 401) {
+          res.status(401).json({
+            code: 'INTEGRACAO_API_KEY_DIVERGENTE',
+            error:
+              'Chave INTEGRACAO_API_KEY divergente entre o SGRH e o Docs PMRC. Verifique Settings → Secrets em ambos os projetos ou exporte o pacote (.pmrc.json).',
+            statusRemoto: 401,
+          });
+          return;
+        }
+
+        if (upstream.status === 503) {
+          res.status(503).json({
+            code: 'DOCS_PMRC_INDISPONIVEL',
+            error:
+              'O Docs PMRC está temporariamente indisponível ou sem chave configurada no destino. Utilize "Exportar Pacote (.pmrc.json)" para importação manual.',
+            statusRemoto: 503,
+          });
+          return;
+        }
+
         res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
           error: `Falha ao enviar ao Docs PMRC: ${remoteErr}`,
           statusRemoto: upstream.status,
@@ -1180,16 +1296,40 @@ app.post(
         (typeof nestedData.hash === 'string' && nestedData.hash) ||
         hashSha256Local;
 
+      const recebidoEm =
+        (typeof nestedData.recebidoEm === 'string' && nestedData.recebidoEm) ||
+        (typeof remoteData.recebidoEm === 'string' && remoteData.recebidoEm) ||
+        new Date().toISOString();
+
+      const statusRecepcao =
+        (typeof nestedData.status === 'string' && nestedData.status) ||
+        (typeof remoteData.status === 'string' && remoteData.status) ||
+        'RECEBIDO';
+
+      const temPdfOriginal =
+        typeof nestedData.temPdfOriginal === 'boolean'
+          ? nestedData.temPdfOriginal
+          : typeof remoteData.temPdfOriginal === 'boolean'
+            ? remoteData.temPdfOriginal
+            : Boolean(pdfBase64);
+
       res.json({
         ok: true,
+        success: true,
         protocolo,
         hashSha256,
         hashSha256Local,
-        pdfAnexado: Boolean(pdfBase64),
-        enviadoEm: new Date().toISOString(),
+        recebidoEm,
+        status: statusRecepcao,
+        temPdfOriginal,
+        pdfAnexado: temPdfOriginal,
+        enviadoEm: recebidoEm,
         data: {
           protocolo,
           hashSha256,
+          recebidoEm,
+          status: statusRecepcao,
+          temPdfOriginal,
           ...nestedData,
         },
       });

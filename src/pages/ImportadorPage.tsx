@@ -10,10 +10,12 @@ import {
   KeyRound,
   Loader2,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { DatabaseSanitizerPanel } from '../components/DatabaseSanitizerPanel.tsx';
 import type { PerfilUsuario, UsuarioPerfil } from '../types/database.ts';
 import {
   analisarSincronizacaoPlanilha,
@@ -103,7 +105,9 @@ const DESTINOS_ACCDB_LISTA = Object.keys(DESTINO_ACCDB_META) as DestinoAccdb[];
 type FiltroPreviaPlanilha = 'todos' | AcaoLinhaSync;
 
 export function ImportadorPage({ perfil, onNotify, onContextSummary }: ImportadorPageProps) {
-  const [modoImportador, setModoImportador] = useState<'planilha' | 'accdb'>('planilha');
+  const [modoImportador, setModoImportador] = useState<'planilha' | 'accdb' | 'higienizacao'>(
+    'planilha'
+  );
 
   // =========================================================================
   // ESTADO: MIGRADOR DIRETO DE ACCESS (.accdb / .mdb)
@@ -172,6 +176,8 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
   const [previaPlanilha, setPreviaPlanilha] = useState<ResultadoPreviaImportacao | null>(null);
   const [filtroPrevia, setFiltroPrevia] = useState<FiltroPreviaPlanilha>('todos');
   const [removerDuplicatasAntigas, setRemoverDuplicatasAntigas] = useState(true);
+  const [bloquearAnterioresImportacao, setBloquearAnterioresImportacao] = useState(true);
+  const [anoMinimoImportacao, setAnoMinimoImportacao] = useState(2019);
   const [resultadoSyncPlanilha, setResultadoSyncPlanilha] =
     useState<ResultadoExecucaoImportacao | null>(null);
   const planilhaInputRef = useRef<HTMLInputElement | null>(null);
@@ -189,7 +195,11 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
   }, [previaPlanilha, filtroPrevia]);
 
   useEffect(() => {
-    if (modoImportador === 'accdb') {
+    if (modoImportador === 'higienizacao') {
+      onContextSummary(
+        'Higienização do Banco de Candidatos: diagnóstico de editais antigos, backup em Excel e exclusão segura em lote.'
+      );
+    } else if (modoImportador === 'accdb') {
       onContextSummary(
         `Migrador Direto de Access (.accdb/.mdb): ${
           tabelasAccdb.length > 0
@@ -307,7 +317,8 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
     rows: Record<string, unknown>[],
     destino: DestinoImportacao,
     modo: ModoSincronizacaoPlanilha,
-    editalPadrao: string
+    editalPadrao: string,
+    anoMinimoFiltro: number | null = bloquearAnterioresImportacao ? anoMinimoImportacao : null
   ) {
     setLendoPlanilha(true);
     setResultadoSyncPlanilha(null);
@@ -317,12 +328,16 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
         destino,
         modo,
         editalPadrao,
+        anoMinimoEdital: destino === 'candidatos' ? anoMinimoFiltro : null,
       });
       setPreviaPlanilha(resultado);
       setFiltroPrevia('todos');
+      const desc = resultado.descartadosAnoAnterior ?? 0;
       onNotify(
         'info',
-        `Prévia reconciliada com o banco: ${resultado.novos} novo(s), ${resultado.atualizar} a completar/corrigir e ${resultado.identicos} idêntico(s).`
+        `Prévia reconciliada com o banco: ${resultado.novos} novo(s), ${resultado.atualizar} a completar/corrigir e ${resultado.identicos} idêntico(s)${
+          desc > 0 ? ` (${desc} antigo(s) bloqueado(s) pelo filtro de ano)` : ''
+        }.`
       );
     } catch (err) {
       setPreviaPlanilha(null);
@@ -425,31 +440,45 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
           </p>
         </div>
 
-        <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 self-start">
+        <div className="flex items-center gap-1 overflow-x-auto rounded-lg border border-slate-200 bg-white p-1 self-start max-w-full">
           <button
             type="button"
             onClick={() => setModoImportador('planilha')}
-            className={`px-3.5 py-2 text-sm font-medium rounded-md inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+            className={`px-3.5 py-2 text-xs sm:text-sm font-medium rounded-md inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
               modoImportador === 'planilha'
                 ? 'bg-blue-900 text-white'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
             }`}
           >
-            <FileSpreadsheet className="w-4 h-4" />
-            Planilhas Inteligentes (.xlsx / .csv)
+            <FileSpreadsheet className="w-4 h-4 shrink-0" />
+            Planilhas (.xlsx / .csv)
           </button>
           <button
             type="button"
             onClick={() => setModoImportador('accdb')}
-            className={`px-3.5 py-2 text-sm font-medium rounded-md inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+            className={`px-3.5 py-2 text-xs sm:text-sm font-medium rounded-md inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
               modoImportador === 'accdb'
                 ? 'bg-blue-900 text-white'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
             }`}
           >
-            <Database className="w-4 h-4" />
-            Migrador Direto (.accdb)
+            <Database className="w-4 h-4 shrink-0" />
+            Migrador (.accdb)
           </button>
+          {(perfil.perfil === 'admin_rh' || perfil.perfil === 'operador_concursos') && (
+            <button
+              type="button"
+              onClick={() => setModoImportador('higienizacao')}
+              className={`px-3.5 py-2 text-xs sm:text-sm font-medium rounded-md inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+                modoImportador === 'higienizacao'
+                  ? 'bg-red-700 text-white'
+                  : 'text-amber-800 hover:text-red-800 hover:bg-amber-50'
+              }`}
+            >
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              Higienização do Banco
+            </button>
+          )}
         </div>
       </div>
 
@@ -572,6 +601,65 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
               )}
             </div>
 
+            {destinoPlanilha === 'candidatos' && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-50/70 border border-amber-200 rounded-lg px-4 py-3 text-xs">
+                <label className="inline-flex items-center gap-2 font-semibold text-amber-950 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={bloquearAnterioresImportacao}
+                    onChange={(e) => {
+                      const ativo = e.target.checked;
+                      setBloquearAnterioresImportacao(ativo);
+                      if (rowsPlanilhaBrutas.length > 0) {
+                        void rodarAnalisePlanilha(
+                          rowsPlanilhaBrutas,
+                          destinoPlanilha,
+                          modoSyncPlanilha,
+                          editalPadraoPlanilha,
+                          ativo ? anoMinimoImportacao : null
+                        );
+                      }
+                    }}
+                    className="rounded border-amber-400"
+                  />
+                  <span>
+                    Filtro preventivo de higienização: bloquear candidatos anteriores ao ano
+                  </span>
+                </label>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={2000}
+                    max={2035}
+                    disabled={!bloquearAnterioresImportacao}
+                    value={anoMinimoImportacao}
+                    onChange={(e) => {
+                      const novoAno = Math.max(2000, Math.min(2035, Number(e.target.value) || 2019));
+                      setAnoMinimoImportacao(novoAno);
+                      if (rowsPlanilhaBrutas.length > 0 && bloquearAnterioresImportacao) {
+                        void rodarAnalisePlanilha(
+                          rowsPlanilhaBrutas,
+                          destinoPlanilha,
+                          modoSyncPlanilha,
+                          editalPadraoPlanilha,
+                          novoAno
+                        );
+                      }
+                    }}
+                    className="w-20 min-h-[34px] px-2 text-xs font-bold text-slate-900 border border-amber-300 rounded-md bg-white disabled:opacity-50 tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setModoImportador('higienizacao')}
+                    className="text-xs font-semibold text-red-800 hover:underline whitespace-nowrap"
+                  >
+                    Limpar antigos já no banco →
+                  </button>
+                </div>
+              </div>
+            )}
+
             {destinoPlanilhaAtual && (
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 text-xs text-slate-600 space-y-1">
                 <p className="text-slate-700">{destinoPlanilhaAtual.descricao}</p>
@@ -681,10 +769,22 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
                 </div>
               </div>
 
-              {/* Alertas Inteligentes (Mudanças de Status + Duplicatas Antigas no Banco) */}
+              {/* Alertas Inteligentes (Filtro de Ano + Mudanças de Status + Duplicatas Antigas no Banco) */}
               {(previaPlanilha.mudancasStatusConvocacao > 0 ||
-                previaPlanilha.duplicatasNoBanco > 0) && (
+                previaPlanilha.duplicatasNoBanco > 0 ||
+                (previaPlanilha.descartadosAnoAnterior ?? 0) > 0) && (
                 <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-4 space-y-2.5 text-xs text-blue-950">
+                  {(previaPlanilha.descartadosAnoAnterior ?? 0) > 0 && (
+                    <p className="flex items-center gap-2 font-semibold text-amber-900 tabular-nums">
+                      <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>
+                        <strong>{previaPlanilha.descartadosAnoAnterior} linha(s)</strong> de
+                        concursos anteriores a {anoMinimoImportacao} foram bloqueadas
+                        automaticamente pelo filtro preventivo e não serão gravadas no banco.
+                      </span>
+                    </p>
+                  )}
+
                   {previaPlanilha.mudancasStatusConvocacao > 0 && (
                     <p className="flex items-center gap-2 font-medium tabular-nums">
                       <ShieldCheck className="w-4 h-4 text-blue-900 shrink-0" />
@@ -1279,6 +1379,13 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
             </div>
           )}
         </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* ABA 3: HIGIENIZAÇÃO DO BANCO DE CANDIDATOS (EXPURGO PRÉ-2019)       */}
+      {/* =================================================================== */}
+      {modoImportador === 'higienizacao' && (
+        <DatabaseSanitizerPanel perfil={perfil} onNotify={onNotify} />
       )}
     </div>
   );

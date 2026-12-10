@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   BookmarkPlus,
   Bot,
   Building2,
@@ -12,6 +13,7 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  Edit3,
   FileDown,
   FileJson,
   FileText,
@@ -25,6 +27,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
   UserPlus,
@@ -98,6 +101,11 @@ import {
   montarPayloadInicialPmrc,
   type PmrcBridgeDraftInput,
 } from '../services/docsPmrcBridge.ts';
+import {
+  diagnosticarAnoCandidato,
+  extrairAnoDeTexto,
+  validarCandidatoNoPleitoEstrito,
+} from '../services/databaseSanitizer.ts';
 
 interface ConvocacoesPageProps {
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
@@ -184,6 +192,76 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
   );
   const [configAberto, setConfigAberto] = useState(false);
 
+  // Painéis recolhíveis para reduzir carga cognitiva e melhorar uso no celular
+  const [painelContextoAberto, setPainelContextoAberto] = useState<
+    'nenhum' | 'processo' | 'agenda'
+  >('nenhum');
+  const [gradeLoteAberta, setGradeLoteAberta] = useState(false);
+  const [itemLoteEditandoId, setItemLoteEditandoId] = useState<string | null>(null);
+  const loteSectionRef = useRef<HTMLDivElement | null>(null);
+
+  // Filtro Rigoroso de Pleito & Proteção contra registros anteriores a 2019
+  const [bloquearPre2019, setBloquearPre2019] = useState<boolean>(() => {
+    try {
+      const salvo = window.localStorage.getItem('sgrh_convocacoes_bloquear_pre2019_v1');
+      if (salvo !== null) return salvo === 'true';
+    } catch {
+      // ignora
+    }
+    return true;
+  });
+  const [anoCortePleito, setAnoCortePleito] = useState<number>(() => {
+    try {
+      const salvo = window.localStorage.getItem('sgrh_convocacoes_ano_corte_v1');
+      if (salvo !== null) {
+        const n = Number(salvo);
+        if (Number.isFinite(n) && n >= 2000 && n <= 2035) return n;
+      }
+    } catch {
+      // ignora
+    }
+    return 2019;
+  });
+  const [modoRigorPleito, setModoRigorPleito] = useState<boolean>(() => {
+    try {
+      const salvo = window.localStorage.getItem('sgrh_convocacoes_rigor_pleito_v1');
+      if (salvo !== null) return salvo === 'true';
+    } catch {
+      // ignora
+    }
+    return true;
+  });
+  const [escopoAbasApenasEdital, setEscopoAbasApenasEdital] = useState<boolean>(true);
+  const [mostrarIsoladosCargo, setMostrarIsoladosCargo] = useState<boolean>(false);
+
+  function handleAlterarBloquearPre2019(ativo: boolean) {
+    setBloquearPre2019(ativo);
+    try {
+      window.localStorage.setItem('sgrh_convocacoes_bloquear_pre2019_v1', String(ativo));
+    } catch {
+      // ignora
+    }
+  }
+
+  function handleAlterarAnoCortePleito(ano: number) {
+    const limpo = Math.max(2000, Math.min(2035, ano || 2019));
+    setAnoCortePleito(limpo);
+    try {
+      window.localStorage.setItem('sgrh_convocacoes_ano_corte_v1', String(limpo));
+    } catch {
+      // ignora
+    }
+  }
+
+  function handleAlterarModoRigorPleito(ativo: boolean) {
+    setModoRigorPleito(ativo);
+    try {
+      window.localStorage.setItem('sgrh_convocacoes_rigor_pleito_v1', String(ativo));
+    } catch {
+      // ignora
+    }
+  }
+
   // Parecer da IA (Gemini) sobre a lista da vez
   const [consultandoIa, setConsultandoIa] = useState(false);
   const [parecerIa, setParecerIa] = useState<ParecerIAConvocacao | null>(null);
@@ -219,6 +297,10 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
     total: number;
     processos: number;
   } | null>(null);
+
+  function rolarParaLote() {
+    loteSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
   const carregarDados = useCallback(
     async (forcarAtualizacao = false) => {
@@ -270,10 +352,28 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
     void carregarDados(false);
   }, [carregarDados]);
 
+  // Candidatos válidos segundo o corte de ano (impede contaminação por concursos antigos)
+  const candidatosNoEscopoAno = useMemo(() => {
+    if (!bloquearPre2019) return candidatos;
+    return candidatos.filter((c) => {
+      const diag = diagnosticarAnoCandidato(c, anoCortePleito);
+      if (diag.ehAnteriorAoCorte) return false;
+      if (modoRigorPleito && diag.ehInfiltradoNoEdital) return false;
+      return true;
+    });
+  }, [candidatos, bloquearPre2019, anoCortePleito, modoRigorPleito]);
+
+  // Candidatos exibidos nas abas Pauta / Radar / Histórico (respeitando escopo estrito do edital se ativado)
+  const candidatosParaAbasOperacionais = useMemo(() => {
+    if (!escopoAbasApenasEdital || !editalSelecionado) return candidatosNoEscopoAno;
+    const edAlvo = editalSelecionado.trim();
+    return candidatosNoEscopoAno.filter((c) => (c.editalCodigo || 'Sem Edital').trim() === edAlvo);
+  }, [candidatosNoEscopoAno, escopoAbasApenasEdital, editalSelecionado]);
+
   // Mapa vivo de todos os horários já ocupados por data (banco + lote atual)
   const ocupacaoPorData = useMemo(
-    () => mapearHorariosOcupadosPorData(candidatos, lote),
-    [candidatos, lote]
+    () => mapearHorariosOcupadosPorData(candidatosNoEscopoAno, lote),
+    [candidatosNoEscopoAno, lote]
   );
 
   const ocupadosNaDataAtual = useMemo(
@@ -326,8 +426,8 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
     [opcoesProcessosPendentes, processoSelecionadoKey]
   );
 
-  // 1. Lista escalável de Editais (usa índice de 1 documento quando disponível)
-  const editaisDisponiveis = useMemo(() => {
+  // 1. Lista escalável de Editais (usa índice de 1 documento + filtro rigoroso de ano)
+  const { editaisDisponiveis, qtdEditaisOcultosAntigos } = useMemo(() => {
     const mapa = new Map<string, { codigo: string; total: number; aguardando: number }>();
     if (indiceConcursos && indiceConcursos.editais.length > 0) {
       for (const ed of indiceConcursos.editais) {
@@ -345,11 +445,33 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
       }
       mapa.set(cod, atual);
     }
-    return Array.from(mapa.values()).sort((a, b) => a.codigo.localeCompare(b.codigo));
-  }, [indiceConcursos, candidatos]);
+
+    const todosOrdenados = Array.from(mapa.values()).sort((a, b) =>
+      a.codigo.localeCompare(b.codigo)
+    );
+    if (!bloquearPre2019) {
+      return { editaisDisponiveis: todosOrdenados, qtdEditaisOcultosAntigos: 0 };
+    }
+
+    let ocultos = 0;
+    const filtrados = todosOrdenados.filter((ed) => {
+      const ano = extrairAnoDeTexto(ed.codigo);
+      if (ano !== null && ano < anoCortePleito) {
+        ocultos++;
+        return false;
+      }
+      return true;
+    });
+
+    return {
+      editaisDisponiveis: filtrados.length > 0 ? filtrados : todosOrdenados,
+      qtdEditaisOcultosAntigos: filtrados.length > 0 ? ocultos : 0,
+    };
+  }, [indiceConcursos, candidatos, bloquearPre2019, anoCortePleito]);
 
   useEffect(() => {
-    if (!editalSelecionado && editaisDisponiveis.length > 0) {
+    if (editaisDisponiveis.length === 0) return;
+    if (!editalSelecionado || !editaisDisponiveis.some((e) => e.codigo === editalSelecionado)) {
       setEditalSelecionado(editaisDisponiveis[0].codigo);
     }
   }, [editalSelecionado, editaisDisponiveis]);
@@ -468,22 +590,59 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
     [cargosDoEdital, cargoSelecionado]
   );
 
-  const candidatosDoCargo = useMemo(() => {
-    if (!editalSelecionado || !cargoSelecionado) return [];
-    return candidatos.filter(
-      (c) => c.editalCodigo === editalSelecionado && c.cargoNome === cargoSelecionado
-    );
-  }, [candidatos, editalSelecionado, cargoSelecionado]);
+  const { candidatosDoCargo, candidatosIsoladosNoCargo } = useMemo(() => {
+    if (!editalSelecionado || !cargoSelecionado) {
+      return {
+        candidatosDoCargo: [] as Candidato[],
+        candidatosIsoladosNoCargo: [] as Array<{ candidato: Candidato; motivo: string }>,
+      };
+    }
+    const edAlvo = editalSelecionado.trim();
+    const cgAlvo = cargoSelecionado.trim();
+    const aceitos: Candidato[] = [];
+    const isolados: Array<{ candidato: Candidato; motivo: string }> = [];
 
-  const itensLoteMesmoCargo = useMemo(
-    () =>
-      lote.filter(
-        (i) =>
-          i.candidato.editalCodigo === editalSelecionado &&
-          i.candidato.cargoNome === cargoSelecionado
-      ),
-    [lote, editalSelecionado, cargoSelecionado]
-  );
+    for (const c of candidatos) {
+      if ((c.cargoNome || 'Cargo não informado').trim() !== cgAlvo) continue;
+      if ((c.editalCodigo || 'Sem Edital').trim() !== edAlvo) continue;
+
+      const check = validarCandidatoNoPleitoEstrito({
+        candidato: c,
+        editalSelecionado: edAlvo,
+        anoCorte: anoCortePleito,
+        exigirAnoCorte: bloquearPre2019,
+        modoEstrito: modoRigorPleito,
+      });
+
+      if (check.aceito) {
+        aceitos.push(c);
+      } else {
+        isolados.push({
+          candidato: c,
+          motivo: check.motivo || 'Fora do pleito selecionado',
+        });
+      }
+    }
+
+    return { candidatosDoCargo: aceitos, candidatosIsoladosNoCargo: isolados };
+  }, [
+    candidatos,
+    editalSelecionado,
+    cargoSelecionado,
+    anoCortePleito,
+    bloquearPre2019,
+    modoRigorPleito,
+  ]);
+
+  const itensLoteMesmoCargo = useMemo(() => {
+    const edAlvo = editalSelecionado.trim();
+    const cgAlvo = cargoSelecionado.trim();
+    return lote.filter(
+      (i) =>
+        (i.candidato.editalCodigo || '').trim() === edAlvo &&
+        (i.candidato.cargoNome || '').trim() === cgAlvo
+    );
+  }, [lote, editalSelecionado, cargoSelecionado]);
 
   // Motor determinístico (Alternância + Reposição de vaga reservada)
   const analiseCargo = useMemo(() => {
@@ -596,31 +755,32 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
 
   const qtdConvocadosAguardandoRetorno = useMemo(
     () =>
-      candidatos.filter((c) => c.status === 'convocado' || c.status === 'documentacao_pendente')
-        .length,
-    [candidatos]
+      candidatosParaAbasOperacionais.filter(
+        (c) => c.status === 'convocado' || c.status === 'documentacao_pendente'
+      ).length,
+    [candidatosParaAbasOperacionais]
   );
 
   const qtdAgendadosHoje = useMemo(() => {
     const hoje = hojeISO();
     let count = 0;
-    for (const c of candidatos) {
+    for (const c of candidatosParaAbasOperacionais) {
       if (!c.eventoComparecimento) continue;
       const parsed = extrairDataHoraDeEventoTexto(c.eventoComparecimento);
       if (parsed && parsed.dataIso === hoje) count++;
     }
     return count;
-  }, [candidatos]);
+  }, [candidatosParaAbasOperacionais]);
 
   const qtdPrazosVencidos = useMemo(() => {
     let vencidos = 0;
-    for (const c of candidatos) {
+    for (const c of candidatosParaAbasOperacionais) {
       if (c.status !== 'convocado' && c.status !== 'documentacao_pendente') continue;
       const info = calcularPrazo10DiasCandidato(c, paramsEdital.prazoComparecimentoDias || 10);
       if (info && info.situacao === 'vencido') vencidos++;
     }
     return vencidos;
-  }, [candidatos, paramsEdital.prazoComparecimentoDias]);
+  }, [candidatosParaAbasOperacionais, paramsEdital.prazoComparecimentoDias]);
 
   const validadeEditalAtual = useMemo(() => calcularValidadeEdital(paramsEdital), [paramsEdital]);
 
@@ -663,14 +823,17 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
       encontrado.item.tipoProvimento === 'efetivo' ? 'efetiva' : 'temporaria'
     );
 
-    // Tenta selecionar o cargo correspondente no edital atual (ou procura em qual edital existe)
+    // Tenta selecionar o cargo correspondente no edital atual (ou procura apenas entre editais válidos!)
     const alvoLower = encontrado.item.cargoNome.trim().toLowerCase();
+    const editaisValidosSet = new Set(editaisDisponiveis.map((e) => e.codigo));
     const matchNoEdital = cargosDoEdital.find((c) => c.nome.trim().toLowerCase() === alvoLower);
     if (matchNoEdital) {
       setCargoSelecionado(matchNoEdital.nome);
     } else {
-      const edIndiceMatch = indiceConcursos?.editais.find((ed) =>
-        ed.cargos.some((cg) => cg.nome.trim().toLowerCase() === alvoLower)
+      const edIndiceMatch = indiceConcursos?.editais.find(
+        (ed) =>
+          editaisValidosSet.has(ed.codigo) &&
+          ed.cargos.some((cg) => cg.nome.trim().toLowerCase() === alvoLower)
       );
       if (edIndiceMatch) {
         const cgMatch = edIndiceMatch.cargos.find(
@@ -681,8 +844,10 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
           setCargoSelecionado(cgMatch.nome);
         }
       } else {
-        const candOutroEdital = candidatos.find(
-          (c) => c.cargoNome.trim().toLowerCase() === alvoLower
+        const candOutroEdital = candidatosNoEscopoAno.find(
+          (c) =>
+            editaisValidosSet.has(c.editalCodigo) &&
+            c.cargoNome.trim().toLowerCase() === alvoLower
         );
         if (candOutroEdital) {
           setEditalSelecionado(candOutroEdital.editalCodigo);
@@ -815,6 +980,33 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
     if (idsNoLote.has(cand.id)) {
       onNotify('info', `${cand.nome} já está na fila do lote atual.`);
       return;
+    }
+
+    if (modoRigorPleito && editalSelecionado) {
+      const check = validarCandidatoNoPleitoEstrito({
+        candidato: cand,
+        editalSelecionado,
+        anoCorte: anoCortePleito,
+        exigirAnoCorte: bloquearPre2019,
+        modoEstrito: true,
+      });
+      if (!check.aceito) {
+        onNotify(
+          'erro',
+          `Bloqueado pelo modo rigoroso de pleito: ${cand.nome} — ${check.motivo || 'candidato fora do edital selecionado'}.`
+        );
+        return;
+      }
+      if (
+        lote.length > 0 &&
+        (lote[0].candidato.editalCodigo || '').trim() !== (cand.editalCodigo || '').trim()
+      ) {
+        onNotify(
+          'erro',
+          `Modo rigoroso ativo: o lote já contém candidatos do edital "${lote[0].candidato.editalCodigo}". Finalize ou limpe o lote antes de misturar editais diferentes.`
+        );
+        return;
+      }
     }
 
     // Usa sempre o próximo horário livre na data selecionada (respeitando banco + lote atual!)
@@ -1319,48 +1511,90 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
   }
 
   return (
-    <div className="space-y-6">
-      {/* Cabeçalho + Abas Operacionais Integradas */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900">Rotina Prática de Convocações</h2>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Agendas reutilizáveis sem conflito de horário, controle de já convocados com reposição
-            inteligente e vínculo direto com processos e remanescentes das secretarias.
-          </p>
+    <div className={`space-y-5 ${abaAtiva === 'nova' && lote.length > 0 ? 'pb-20 xl:pb-0' : ''}`}>
+      {/* Cabeçalho Compacto + Abas em Linha Única Deslizável no Celular */}
+      <div className="space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-lg sm:text-xl font-bold text-slate-900 leading-tight">
+              Rotina Prática de Convocações
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+              Ordem legal de alternância, mapa interativo das vagas, agendamento sem conflito e emissão oficial.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+            {abaAtiva === 'nova' && (
+              <button
+                type="button"
+                onClick={() => setConfigAberto((v) => !v)}
+                className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  configAberto
+                    ? 'text-blue-900 bg-blue-50 border-blue-200'
+                    : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+                <span>Regras do Edital</span>
+                {configAberto ? (
+                  <ChevronUp className="w-4 h-4" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" />
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={carregandoCargo}
+              onClick={() => void carregarDados(true)}
+              aria-label="Atualizar dados"
+              title="Atualizar dados do servidor"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-4 h-4 ${carregandoCargo ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-1 gap-0.5">
+        {/* Barra de Abas Operacionais: rolagem horizontal suave no celular, linha limpa no desktop */}
+        <div className="overflow-x-auto -mx-1 px-1 pb-0.5">
+          <div className="inline-flex min-w-full sm:min-w-0 rounded-xl border border-slate-200 bg-white p-1 gap-1">
             {(
               [
                 {
                   id: 'nova',
                   label: `Nova Convocação${lote.length > 0 ? ` (${lote.length})` : ''}`,
+                  shortLabel: `Convocar${lote.length > 0 ? ` (${lote.length})` : ''}`,
                   icon: UserPlus,
                   alerta: false,
                 },
                 {
                   id: 'pauta',
                   label: `Pauta do Dia${qtdAgendadosHoje > 0 ? ` (${qtdAgendadosHoje})` : ''}`,
+                  shortLabel: `Pauta${qtdAgendadosHoje > 0 ? ` (${qtdAgendadosHoje})` : ''}`,
                   icon: CalendarCheck2,
                   alerta: false,
                 },
                 {
                   id: 'radar',
                   label: `Radar 10d & Validade${qtdPrazosVencidos > 0 ? ` (${qtdPrazosVencidos})` : ''}`,
+                  shortLabel: `Radar${qtdPrazosVencidos > 0 ? ` (${qtdPrazosVencidos})` : ''}`,
                   icon: Hourglass,
                   alerta: qtdPrazosVencidos > 0,
                 },
                 {
                   id: 'historico',
                   label: `Histórico e AR (${qtdConvocadosAguardandoRetorno})`,
+                  shortLabel: `Histórico (${qtdConvocadosAguardandoRetorno})`,
                   icon: History,
                   alerta: false,
                 },
                 {
                   id: 'processos',
                   label: `Processos (${opcoesProcessosPendentes.length})`,
+                  shortLabel: `Processos (${opcoesProcessosPendentes.length})`,
                   icon: Building2,
                   alerta: false,
                 },
@@ -1373,52 +1607,75 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                   key={tab.id}
                   type="button"
                   onClick={() => setAbaAtiva(tab.id)}
-                  className={`px-2.5 py-1.5 text-xs sm:text-sm font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  className={`min-h-[40px] sm:min-h-[36px] px-3 py-1.5 text-xs sm:text-sm font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                     active
-                      ? 'bg-blue-900 text-white'
+                      ? 'bg-blue-900 text-white shadow-xs'
                       : tab.alerta
                         ? 'text-red-700 hover:bg-red-50'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span>{tab.label}</span>
+                  <span className="sm:hidden">{tab.shortLabel}</span>
+                  <span className="hidden sm:inline">{tab.label}</span>
                 </button>
               );
             })}
           </div>
-
-          {abaAtiva === 'nova' && (
-            <button
-              type="button"
-              onClick={() => setConfigAberto((v) => !v)}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0"
-            >
-              <SlidersHorizontal className="w-4 h-4" />
-              <span>Regras</span>
-              {configAberto ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-            </button>
-          )}
-
-          <button
-            type="button"
-            disabled={carregandoCargo}
-            onClick={() => void carregarDados(true)}
-            aria-label="Atualizar dados"
-            title="Atualizar dados do servidor"
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`w-4 h-4 ${carregandoCargo ? 'animate-spin' : ''}`} />
-          </button>
         </div>
       </div>
+
+      {/* Faixa compacta de escopo estrito nas abas operacionais (Pauta / Radar / Histórico / Processos) */}
+      {abaAtiva !== 'nova' && (
+        <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-slate-700 min-w-0">
+            <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span className="truncate">
+              Escopo ativo:{' '}
+              <strong className="text-slate-900">
+                {escopoAbasApenasEdital && editalSelecionado
+                  ? `Somente ${editalSelecionado}`
+                  : bloquearPre2019
+                    ? `Todos os editais ≥ ${anoCortePleito}`
+                    : 'Todos os editais do banco'}
+              </strong>
+              {bloquearPre2019 ? ` · pré-${anoCortePleito} bloqueados` : ''}
+            </span>
+          </div>
+
+          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 self-start sm:self-center shrink-0">
+            <button
+              type="button"
+              onClick={() => setEscopoAbasApenasEdital(true)}
+              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
+                escopoAbasApenasEdital
+                  ? 'bg-white text-blue-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Só edital selecionado
+            </button>
+            <button
+              type="button"
+              onClick={() => setEscopoAbasApenasEdital(false)}
+              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
+                !escopoAbasApenasEdital
+                  ? 'bg-white text-blue-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Todos válidos (≥ {anoCortePleito})
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* =================================================================== */}
       {/* ABA 2: PAUTA DO DIA (BALCÃO DE ATENDIMENTO + ADMISSÃO / POSSE)      */}
       {/* =================================================================== */}
       {abaAtiva === 'pauta' && (
         <PautaDoDiaPanel
-          candidatos={candidatos}
+          candidatos={candidatosParaAbasOperacionais}
           solicitacoes={solicitacoes}
           onReload={carregarDados}
           onOpenDocsPmrc={setPmrcDraft}
@@ -1439,7 +1696,7 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
       {/* =================================================================== */}
       {abaAtiva === 'radar' && (
         <RadarPrazosValidadePanel
-          candidatos={candidatos}
+          candidatos={candidatosParaAbasOperacionais}
           cargos={cargos}
           solicitacoes={solicitacoes}
           editalSelecionado={editalSelecionado}
@@ -1466,7 +1723,7 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
       {/* =================================================================== */}
       {abaAtiva === 'historico' && (
         <HistoricoRetornoPanel
-          candidatos={candidatos}
+          candidatos={candidatosParaAbasOperacionais}
           solicitacoes={solicitacoes}
           onReload={carregarDados}
           onConvocarSubstituto={({ editalCodigo, cargoNome, solicitacaoId, itemSolicitacaoId }) => {
@@ -1488,7 +1745,7 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
         <ProcessosSecretariaPanel
           solicitacoes={solicitacoes}
           cargos={cargos}
-          candidatos={candidatos}
+          candidatos={candidatosParaAbasOperacionais}
           editalSelecionado={editalSelecionado}
           onReload={carregarDados}
           onAbrirProcessoParaConvocacao={({ solicitacaoId, itemSolicitacaoId }) => {
@@ -1899,632 +2156,826 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                 </div>
               )}
 
-              {/* BLOCO A: VÍNCULO COM PROCESSO DA SECRETARIA + AGENDA REUTILIZÁVEL (DIA E HORA) */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  {/* Esquerda: Processo / Pleito da Secretaria */}
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor="conv-processo-sec"
-                        className="text-xs font-bold text-slate-800 inline-flex items-center gap-1.5"
-                      >
-                        <Building2 className="w-4 h-4 text-blue-900" />
-                        Processo / Pleito da Secretaria (baixa automática)
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setAbaAtiva('processos')}
-                        className="text-xs font-medium text-blue-900 hover:underline whitespace-nowrap"
-                      >
-                        + Gerenciar processos
-                      </button>
-                    </div>
-
-                    <select
-                      id="conv-processo-sec"
-                      value={processoSelecionadoKey}
-                      onChange={(e) => handleVincularProcesso(e.target.value)}
-                      className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
-                    >
-                      <option value="">
-                        Convocação avulsa (sem vínculo a processo de secretaria)
-                      </option>
-                      {opcoesProcessosPendentes.map((p) => (
-                        <option key={p.key} value={p.key}>
-                          {p.solicitacao.secretaria} · {p.solicitacao.seiNup || p.solicitacao.protocolo}{' '}
-                          — {p.item.cargoNome} (faltam {p.remanescente} de {p.item.quantidadeSolicitada})
-                        </option>
-                      ))}
-                    </select>
-
-                    {/* 3 Remanescentes em linha limpa (sem card aninhado, sem pills) */}
-                    <div className="grid grid-cols-3 gap-3 pt-2 border-t border-slate-200 tabular-nums">
-                      <div>
-                        <p className="text-[11px] font-medium text-slate-500">
-                          Reman. do Processo
-                        </p>
-                        <p className="text-base font-bold text-blue-900 mt-0.5">
-                          {painelRemanescentes.remProcesso !== null
-                            ? `${painelRemanescentes.remProcesso} vaga(s)`
-                            : 'Avulso'}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[11px] font-medium text-slate-500">
-                          Vagas Livres (Quadro)
-                        </p>
-                        <p
-                          className={`text-base font-bold mt-0.5 ${
-                            painelRemanescentes.vagasLivresQuadro === 0
-                              ? 'text-amber-700'
-                              : 'text-slate-900'
-                          }`}
-                        >
-                          {painelRemanescentes.vagasLivresQuadro !== null
-                            ? `${painelRemanescentes.vagasLivresQuadro} livre(s)`
-                            : 'Não cadastr.'}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[11px] font-medium text-slate-500">
-                          Cand. Remanescentes
-                        </p>
-                        <p
-                          className={`text-base font-bold mt-0.5 ${
-                            painelRemanescentes.candidatosRestantesTotal === 0
-                              ? 'text-red-700'
-                              : painelRemanescentes.remProcesso !== null &&
-                                  painelRemanescentes.candidatosRestantesTotal <
-                                    painelRemanescentes.remProcesso
-                                ? 'text-amber-700'
-                                : 'text-emerald-700'
-                          }`}
-                        >
-                          {painelRemanescentes.candidatosRestantesTotal} dispon.
-                        </p>
-                      </div>
-                    </div>
-
-                    {processoVinculadoAtual &&
-                      painelRemanescentes.remProcesso !== null &&
-                      painelRemanescentes.remProcesso > 0 &&
-                      painelRemanescentes.candidatosRestantesTotal > 0 && (
-                        <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
-                          <span className="text-xs text-slate-600">
-                            Preenchimento automático (Ampla/Cota/PcD + horários):
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleMontarLoteAutomatico(painelRemanescentes.remProcesso!)
-                            }
-                            className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0"
-                          >
-                            <ListPlus className="w-3.5 h-3.5" />
+              {/* WORKSPACE RESPONSIVO EM 2 COLUNAS NO DESKTOP (8 cols fluxo + 4 cols lote fixo) */}
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+                {/* ========================================================= */}
+                {/* COLUNA PRINCIPAL (ETAPAS 1, 2 E 3)                        */}
+                {/* ========================================================= */}
+                <div className="xl:col-span-8 min-w-0 space-y-5">
+                  {/* ETAPA 1: EDITAL, CARGO E CONTEXTO OPCIONAL (PROCESSO + AGENDA) */}
+                  <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-slate-900">
+                        1. Escolha o Edital e o Cargo
+                      </h3>
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600 tabular-nums">
+                        {cargoAtualInfo?.cargoMeta ? (
+                          <>
                             <span>
-                              Montar lote do processo ({painelRemanescentes.remProcesso} vaga
-                              {painelRemanescentes.remProcesso > 1 ? 's' : ''})
+                              Quadro:{' '}
+                              <strong className="text-slate-900">
+                                {cargoAtualInfo.cargoMeta.totalVagas}
+                              </strong>
                             </span>
-                          </button>
-                        </div>
-                      )}
-                  </div>
-
-                  {/* Direita: Agenda / Evento Reutilizável (Dia e Hora) */}
-                  <div className="space-y-3 lg:border-l lg:border-slate-200 lg:pl-6">
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor="conv-agenda-select"
-                        className="text-xs font-bold text-slate-800 inline-flex items-center gap-1.5"
-                      >
-                        <CalendarClock className="w-4 h-4 text-blue-900" />
-                        Agenda / Evento Reutilizável (Dia e Hora)
-                      </label>
-                      <span className="text-xs text-slate-500 tabular-nums">
-                        Próximo livre:{' '}
-                        <strong className="text-blue-900 font-mono">
-                          {proximoHorarioLivreAtual}
-                        </strong>
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <select
-                        id="conv-agenda-select"
-                        value={agendaSelecionadaId}
-                        onChange={(e) => handleSelecionarAgendaSalva(e.target.value)}
-                        className="flex-1 min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
-                      >
-                        <option value="">Definir nova data ou escolher evento salvo...</option>
-                        {agendasSalvas.length > 0 && (
-                          <optgroup label="Eventos salvos para reaproveitamento">
-                            {agendasSalvas.map((ag) => {
-                              const qtdOc = (ocupacaoPorData.get(ag.dataComparecimentoIso) ?? [])
-                                .length;
-                              return (
-                                <option key={ag.id} value={ag.id}>
-                                  {ag.titulo} · {formatarDataBR(ag.dataComparecimentoIso)} ({qtdOc}{' '}
-                                  agendado(s))
-                                </option>
-                              );
-                            })}
-                          </optgroup>
-                        )}
-                        {datasExistentesNoBanco.length > 0 && (
-                          <optgroup label="Datas já utilizadas em convocações anteriores">
-                            {datasExistentesNoBanco.map(([dataIso, slots]) => (
-                              <option key={dataIso} value={`banco::${dataIso}`}>
-                                {formatarDataBR(dataIso)} — {slots.length} já agendado(s) (último{' '}
-                                {slots[slots.length - 1]?.horaHHMM})
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                      </select>
-
-                      {agendaSelecionadaId && !agendaSelecionadaId.startsWith('banco::') && (
-                        <button
-                          type="button"
-                          onClick={handleRemoverAgendaAtual}
-                          aria-label="Remover evento salvo"
-                          className="min-h-[40px] px-2.5 text-slate-400 hover:text-red-700 border border-slate-300 rounded-lg"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
-                      <input
-                        type="text"
-                        value={tituloNovaAgenda}
-                        onChange={(e) => setTituloNovaAgenda(e.target.value)}
-                        placeholder={`Salvar ${formatarDataBR(dataComparecimentoIso)} como evento reutilizável...`}
-                        className="flex-1 min-w-[180px] min-h-[34px] px-2.5 text-xs border border-slate-300 rounded-lg"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleSalvarAgendaAtual}
-                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg whitespace-nowrap"
-                      >
-                        <BookmarkPlus className="w-3.5 h-3.5" />
-                        <span>Salvar evento</span>
-                      </button>
-                    </div>
-
-                    {ocupadosNaDataAtual.length > 0 && (
-                      <p className="text-xs text-slate-600 tabular-nums flex items-start gap-1.5">
-                        <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              Livres:{' '}
+                              <strong
+                                className={
+                                  painelRemanescentes.vagasLivresQuadro === 0
+                                    ? 'text-amber-700'
+                                    : 'text-slate-900'
+                                }
+                              >
+                                {painelRemanescentes.vagasLivresQuadro ?? '—'}
+                              </strong>
+                            </span>
+                            <span aria-hidden="true">·</span>
+                          </>
+                        ) : null}
                         <span>
-                          Já ocupados em <strong>{formatarDataBR(dataComparecimentoIso)}</strong>:{' '}
-                          <span className="font-mono text-slate-800">
-                            {ocupadosNaDataAtual
-                              .slice(0, 8)
-                              .map((s) => `${s.horaHHMM} (${s.candidatoNome.split(' ')[0]})`)
-                              .join(', ')}
-                            {ocupadosNaDataAtual.length > 8
-                              ? ` +${ocupadosNaDataAtual.length - 8}`
-                              : ''}
-                          </span>
-                        </span>
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* BLOCO B: FILTROS ESCALÁVEIS EM CASCATA (EDITAL -> CARGO -> CANDIDATO) */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                  <div>
-                    <label
-                      htmlFor="conv-edital"
-                      className="block text-xs font-semibold text-slate-700 mb-1.5"
-                    >
-                      1. Edital / Concurso
-                    </label>
-                    <select
-                      id="conv-edital"
-                      value={editalSelecionado}
-                      onChange={(e) => setEditalSelecionado(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
-                    >
-                      {editaisDisponiveis.map((ed) => (
-                        <option key={ed.codigo} value={ed.codigo}>
-                          {ed.codigo} ({ed.aguardando} aguardando / {ed.total} total)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="conv-cargo"
-                      className="block text-xs font-semibold text-slate-700 mb-1.5"
-                    >
-                      2. Cargo do Edital
-                    </label>
-                    <select
-                      id="conv-cargo"
-                      value={cargoSelecionado}
-                      onChange={(e) => setCargoSelecionado(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
-                    >
-                      {cargosDoEdital.map((cg) => {
-                        const saldo = cg.cargoMeta
-                          ? Math.max(0, cg.cargoMeta.totalVagas - cg.cargoMeta.vagasOcupadas)
-                          : null;
-                        return (
-                          <option key={cg.nome} value={cg.nome}>
-                            {cg.nome} — {cg.aguardando} aguardando
-                            {saldo !== null ? ` · Quadro ${saldo} livre(s)` : ''}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="conv-busca"
-                      className="block text-xs font-semibold text-slate-700 mb-1.5"
-                    >
-                      3. Filtrar Candidato (nome, CPF, inscrição ou posição)
-                    </label>
-                    <div className="relative">
-                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        id="conv-busca"
-                        type="text"
-                        value={buscaCandidato}
-                        onChange={(e) => setBuscaCandidato(e.target.value)}
-                        placeholder="Buscar candidato no cargo..."
-                        className="w-full min-h-[42px] pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-3 border-t border-slate-200">
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600 tabular-nums">
-                    {cargoAtualInfo?.cargoMeta ? (
-                      <>
-                        <span>
-                          Quadro:{' '}
+                          Convocados:{' '}
                           <strong className="text-slate-900">
-                            {cargoAtualInfo.cargoMeta.totalVagas}
-                          </strong>{' '}
-                          vagas
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          Ocupadas:{' '}
-                          <strong className="text-slate-900">
-                            {cargoAtualInfo.cargoMeta.vagasOcupadas}
+                            {cargoAtualInfo?.convocados ?? 0}
                           </strong>
                         </span>
                         <span aria-hidden="true">·</span>
-                      </>
-                    ) : null}
-                    <span>
-                      Já convocados:{' '}
-                      <strong className="text-slate-900">{cargoAtualInfo?.convocados ?? 0}</strong>
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      Disponíveis:{' '}
-                      <strong className="text-blue-900">{cargoAtualInfo?.aguardando ?? 0}</strong>
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
-                      {(
-                        [
-                          { id: 'aguardando', label: 'Aguardando' },
-                          { id: 'todos', label: 'Todos (incl. convocados)' },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setFiltroSituacao(opt.id)}
-                          className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                            filtroSituacao === opt.id
-                              ? 'bg-white text-slate-900 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
-                      {(
-                        [
-                          { id: 'todas', label: 'Todas listas' },
-                          { id: 'ampla', label: 'Ampla (A.C.)' },
-                          { id: 'cota_racial', label: 'Cota' },
-                          { id: 'pcd', label: 'PcD' },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setFiltroLista(opt.id)}
-                          className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                            filtroLista === opt.id
-                              ? 'bg-white text-slate-900 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* BLOCO C: DECISÃO DE LISTA (REGRA LEGAL + REPOSIÇÃO + IA) */}
-              {analiseCargo && (
-                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
-                  <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                    <div className="space-y-1.5 max-w-3xl">
-                      <p className="text-xs font-medium text-slate-500 tabular-nums">
-                        Ordem legal do cargo · Próxima vaga:{' '}
-                        <strong className="text-slate-900">
-                          {analiseCargo.proximaVagaNumero}ª vaga
-                        </strong>
-                        {analiseCargo.ehReposicaoReservada
-                          ? ' · Reposição de vaga reservada'
-                          : ''}
-                        {analiseCargo.noLoteAtualMesmoCargo > 0
-                          ? ` · ${analiseCargo.noLoteAtualMesmoCargo} na fila deste lote`
-                          : ''}
-                      </p>
-                      <h3 className="text-lg font-bold text-slate-900">
-                        Lista da vez:{' '}
-                        <span className="text-blue-900">
-                          {LABEL_LISTA_CONVOCACAO[analiseCargo.listaEfetiva]}
+                        <span>
+                          Disponíveis:{' '}
+                          <strong className="text-blue-900">
+                            {painelRemanescentes.candidatosRestantesTotal}
+                          </strong>
                         </span>
-                      </h3>
-                      <p className="text-sm text-slate-600 leading-relaxed">
-                        {analiseCargo.motivoDeterministico}
-                      </p>
+                      </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                      <div>
+                        <label
+                          htmlFor="conv-edital"
+                          className="block text-xs font-semibold text-slate-700 mb-1"
+                        >
+                          Edital / Concurso
+                        </label>
+                        <select
+                          id="conv-edital"
+                          value={editalSelecionado}
+                          onChange={(e) => setEditalSelecionado(e.target.value)}
+                          className="w-full min-h-[44px] sm:min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+                        >
+                          {editaisDisponiveis.map((ed) => (
+                            <option key={ed.codigo} value={ed.codigo}>
+                              {ed.codigo} ({ed.aguardando} aguardando / {ed.total} total)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="conv-cargo"
+                          className="block text-xs font-semibold text-slate-700 mb-1"
+                        >
+                          Cargo do Edital
+                        </label>
+                        <select
+                          id="conv-cargo"
+                          value={cargoSelecionado}
+                          onChange={(e) => setCargoSelecionado(e.target.value)}
+                          className="w-full min-h-[44px] sm:min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+                        >
+                          {cargosDoEdital.map((cg) => {
+                            const saldo = cg.cargoMeta
+                              ? Math.max(0, cg.cargoMeta.totalVagas - cg.cargoMeta.vagasOcupadas)
+                              : null;
+                            return (
+                              <option key={cg.nome} value={cg.nome}>
+                                {cg.nome} — {cg.aguardando} aguardando
+                                {saldo !== null ? ` · Quadro ${saldo} livre(s)` : ''}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Barra de Rigor do Pleito & Blindagem contra Concursos Antigos */}
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/75 px-3.5 py-2.5 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                          <label className="inline-flex items-center gap-1.5 font-semibold text-slate-800 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={modoRigorPleito}
+                              onChange={(e) => handleAlterarModoRigorPleito(e.target.checked)}
+                              className="rounded border-slate-300"
+                            />
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                            <span>Filtro rigoroso do pleito (só edital escolhido)</span>
+                          </label>
+
+                          <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={bloquearPre2019}
+                              onChange={(e) => handleAlterarBloquearPre2019(e.target.checked)}
+                              className="rounded border-slate-300"
+                            />
+                            <span>Bloquear anteriores a</span>
+                            <input
+                              type="number"
+                              min={2000}
+                              max={2035}
+                              disabled={!bloquearPre2019}
+                              value={anoCortePleito}
+                              onChange={(e) => handleAlterarAnoCortePleito(Number(e.target.value))}
+                              onClick={(e) => e.stopPropagation()}
+                              className="w-16 px-1.5 py-0.5 text-xs font-bold text-slate-900 border border-slate-300 rounded bg-white disabled:opacity-50 tabular-nums"
+                            />
+                          </label>
+                        </div>
+
+                        {qtdEditaisOcultosAntigos > 0 && (
+                          <span className="text-[11px] font-medium text-amber-800 tabular-nums">
+                            {qtdEditaisOcultosAntigos} edital(is) &lt; {anoCortePleito} oculto(s)
+                          </span>
+                        )}
+                      </div>
+
+                      {candidatosIsoladosNoCargo.length > 0 && (
+                        <div className="pt-2 border-t border-slate-200/80 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-amber-900">
+                            <span className="inline-flex items-center gap-1.5 font-semibold">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                              {candidatosIsoladosNoCargo.length} registro(s) fora do pleito /
+                              anteriores a {anoCortePleito} bloqueado(s) dos cálculos deste cargo.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setMostrarIsoladosCargo((v) => !v)}
+                              className="text-[11px] font-semibold text-blue-900 hover:underline whitespace-nowrap"
+                            >
+                              {mostrarIsoladosCargo ? 'Ocultar detalhes' : 'Ver bloqueados'}
+                            </button>
+                          </div>
+
+                          {mostrarIsoladosCargo && (
+                            <div className="bg-white border border-amber-200 rounded-md divide-y divide-slate-100 max-h-40 overflow-y-auto">
+                              {candidatosIsoladosNoCargo.map(({ candidato, motivo }) => (
+                                <div
+                                  key={candidato.id || candidato.cpf}
+                                  className="px-3 py-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px]"
+                                >
+                                  <span className="font-semibold text-slate-900 truncate">
+                                    {candidato.nome} ({candidato.cpfMascarado})
+                                  </span>
+                                  <span className="text-amber-800">{motivo}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Atalhos recolhíveis para Processo de Secretaria e Agenda Reutilizável */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-3 border-t border-slate-200">
                       <button
                         type="button"
-                        disabled={consultandoIa}
-                        onClick={() => void handleConsultarIA()}
-                        className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                        onClick={() =>
+                          setPainelContextoAberto((prev) =>
+                            prev === 'processo' ? 'nenhum' : 'processo'
+                          )
+                        }
+                        className={`min-h-[44px] px-3.5 py-2 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors ${
+                          painelContextoAberto === 'processo' || processoVinculadoAtual
+                            ? 'bg-blue-50/60 border-blue-200 text-blue-950'
+                            : 'bg-slate-50/70 border-slate-200 text-slate-700 hover:bg-slate-100/70'
+                        }`}
                       >
-                        {consultandoIa ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
+                        <div className="min-w-0 flex items-center gap-2.5">
+                          <Building2 className="w-4 h-4 text-blue-900 shrink-0" />
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-medium text-slate-500">
+                              Processo da Secretaria
+                            </p>
+                            <p className="text-xs font-semibold truncate tabular-nums">
+                              {processoVinculadoAtual
+                                ? `${processoVinculadoAtual.solicitacao.secretaria} · faltam ${painelRemanescentes.remProcesso ?? 0}`
+                                : opcoesProcessosPendentes.length > 0
+                                  ? `Avulso · ${opcoesProcessosPendentes.length} pendente(s)`
+                                  : 'Convocação avulsa'}
+                            </p>
+                          </div>
+                        </div>
+                        {painelContextoAberto === 'processo' ? (
+                          <ChevronUp className="w-4 h-4 shrink-0 text-slate-500" />
                         ) : (
-                          <Bot className="w-4 h-4" />
+                          <ChevronDown className="w-4 h-4 shrink-0 text-slate-500" />
                         )}
-                        <span>{consultandoIa ? 'Analisando com IA...' : 'Validar ordem com IA'}</span>
                       </button>
 
-                      {analiseCargo.proximoRecomendado && (
-                        <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPainelContextoAberto((prev) =>
+                            prev === 'agenda' ? 'nenhum' : 'agenda'
+                          )
+                        }
+                        className={`min-h-[44px] px-3.5 py-2 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors ${
+                          painelContextoAberto === 'agenda'
+                            ? 'bg-blue-50/60 border-blue-200 text-blue-950'
+                            : 'bg-slate-50/70 border-slate-200 text-slate-700 hover:bg-slate-100/70'
+                        }`}
+                      >
+                        <div className="min-w-0 flex items-center gap-2.5">
+                          <CalendarClock className="w-4 h-4 text-blue-900 shrink-0" />
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-medium text-slate-500">
+                              Agenda / Comparecimento
+                            </p>
+                            <p className="text-xs font-semibold truncate tabular-nums">
+                              {formatarDataBR(dataComparecimentoIso)} · Próx.{' '}
+                              <span className="font-mono text-blue-900">
+                                {proximoHorarioLivreAtual}
+                              </span>
+                              {ocupadosNaDataAtual.length > 0
+                                ? ` (${ocupadosNaDataAtual.length} ocupado(s))`
+                                : ''}
+                            </p>
+                          </div>
+                        </div>
+                        {painelContextoAberto === 'agenda' ? (
+                          <ChevronUp className="w-4 h-4 shrink-0 text-slate-500" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 shrink-0 text-slate-500" />
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Gaveta expandida: Processo / Pleito da Secretaria */}
+                    {painelContextoAberto === 'processo' && (
+                      <div className="pt-3 border-t border-slate-200 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="conv-processo-sec"
+                            className="text-xs font-bold text-slate-800"
+                          >
+                            Vincular processo para baixa automática de vagas
+                          </label>
                           <button
                             type="button"
-                            onClick={() =>
-                              handleAdicionarAoLote(
-                                analiseCargo.proximoRecomendado!,
-                                analiseCargo.listaEfetiva
-                              )
-                            }
-                            className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                            onClick={() => setAbaAtiva('processos')}
+                            className="text-xs font-medium text-blue-900 hover:underline whitespace-nowrap"
                           >
-                            <UserPlus className="w-4 h-4" />
-                            <span>
-                              Adicionar próximo ({proximoHorarioLivreAtual})
-                            </span>
+                            + Gerenciar processos
                           </button>
+                        </div>
 
-                          <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden">
+                        <select
+                          id="conv-processo-sec"
+                          value={processoSelecionadoKey}
+                          onChange={(e) => handleVincularProcesso(e.target.value)}
+                          className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+                        >
+                          <option value="">
+                            Convocação avulsa (sem vínculo a processo de secretaria)
+                          </option>
+                          {opcoesProcessosPendentes.map((p) => (
+                            <option key={p.key} value={p.key}>
+                              {p.solicitacao.secretaria} ·{' '}
+                              {p.solicitacao.seiNup || p.solicitacao.protocolo} —{' '}
+                              {p.item.cargoNome} (faltam {p.remanescente} de{' '}
+                              {p.item.quantidadeSolicitada})
+                            </option>
+                          ))}
+                        </select>
+
+                        <div className="grid grid-cols-3 gap-3 pt-2 border-t border-slate-100 tabular-nums">
+                          <div>
+                            <p className="text-[11px] text-slate-500">Reman. Processo</p>
+                            <p className="text-sm font-bold text-blue-900 mt-0.5">
+                              {painelRemanescentes.remProcesso !== null
+                                ? `${painelRemanescentes.remProcesso} vaga(s)`
+                                : 'Avulso'}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] text-slate-500">Vagas Livres (Quadro)</p>
+                            <p
+                              className={`text-sm font-bold mt-0.5 ${
+                                painelRemanescentes.vagasLivresQuadro === 0
+                                  ? 'text-amber-700'
+                                  : 'text-slate-900'
+                              }`}
+                            >
+                              {painelRemanescentes.vagasLivresQuadro !== null
+                                ? `${painelRemanescentes.vagasLivresQuadro} livre(s)`
+                                : 'Não cadastr.'}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] text-slate-500">Cand. Disponíveis</p>
+                            <p
+                              className={`text-sm font-bold mt-0.5 ${
+                                painelRemanescentes.candidatosRestantesTotal === 0
+                                  ? 'text-red-700'
+                                  : 'text-emerald-700'
+                              }`}
+                            >
+                              {painelRemanescentes.candidatosRestantesTotal} dispon.
+                            </p>
+                          </div>
+                        </div>
+
+                        {processoVinculadoAtual &&
+                          painelRemanescentes.remProcesso !== null &&
+                          painelRemanescentes.remProcesso > 0 &&
+                          painelRemanescentes.candidatosRestantesTotal > 0 && (
+                            <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <span className="text-xs text-slate-600">
+                                Preenchimento automático (Ampla/Cota/PcD + horários livres):
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleMontarLoteAutomatico(painelRemanescentes.remProcesso!)
+                                }
+                                className="min-h-[40px] sm:min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0"
+                              >
+                                <ListPlus className="w-3.5 h-3.5" />
+                                <span>
+                                  Montar lote do processo ({painelRemanescentes.remProcesso} vaga
+                                  {painelRemanescentes.remProcesso > 1 ? 's' : ''})
+                                </span>
+                              </button>
+                            </div>
+                          )}
+                      </div>
+                    )}
+
+                    {/* Gaveta expandida: Agenda / Evento Reutilizável */}
+                    {painelContextoAberto === 'agenda' && (
+                      <div className="pt-3 border-t border-slate-200 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label
+                            htmlFor="conv-agenda-select"
+                            className="text-xs font-bold text-slate-800"
+                          >
+                            Reaproveitar evento salvo ou escolher data já utilizada
+                          </label>
+                          <span className="text-xs text-slate-500 tabular-nums">
+                            Próximo horário livre:{' '}
+                            <strong className="text-blue-900 font-mono">
+                              {proximoHorarioLivreAtual}
+                            </strong>
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <select
+                            id="conv-agenda-select"
+                            value={agendaSelecionadaId}
+                            onChange={(e) => handleSelecionarAgendaSalva(e.target.value)}
+                            className="flex-1 min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+                          >
+                            <option value="">Definir nova data ou escolher evento salvo...</option>
+                            {agendasSalvas.length > 0 && (
+                              <optgroup label="Eventos salvos para reaproveitamento">
+                                {agendasSalvas.map((ag) => {
+                                  const qtdOc = (
+                                    ocupacaoPorData.get(ag.dataComparecimentoIso) ?? []
+                                  ).length;
+                                  return (
+                                    <option key={ag.id} value={ag.id}>
+                                      {ag.titulo} · {formatarDataBR(ag.dataComparecimentoIso)} (
+                                      {qtdOc} agendado(s))
+                                    </option>
+                                  );
+                                })}
+                              </optgroup>
+                            )}
+                            {datasExistentesNoBanco.length > 0 && (
+                              <optgroup label="Datas já utilizadas em convocações anteriores">
+                                {datasExistentesNoBanco.map(([dataIso, slots]) => (
+                                  <option key={dataIso} value={`banco::${dataIso}`}>
+                                    {formatarDataBR(dataIso)} — {slots.length} já agendado(s)
+                                    (último {slots[slots.length - 1]?.horaHHMM})
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                          </select>
+
+                          {agendaSelecionadaId && !agendaSelecionadaId.startsWith('banco::') && (
+                            <button
+                              type="button"
+                              onClick={handleRemoverAgendaAtual}
+                              aria-label="Remover evento salvo"
+                              className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center text-slate-400 hover:text-red-700 border border-slate-300 rounded-lg"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Dia de Comparecimento
+                            </label>
+                            <input
+                              type="date"
+                              value={dataComparecimentoIso}
+                              onChange={(e) => setDataComparecimentoIso(e.target.value)}
+                              className="w-full min-h-[40px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Hora Base
+                            </label>
+                            <input
+                              type="time"
+                              value={horaInicial}
+                              onChange={(e) => setHoraInicial(e.target.value)}
+                              className="w-full min-h-[40px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Intervalo (min)
+                            </label>
                             <input
                               type="number"
                               min={1}
-                              max={50}
-                              aria-label="Quantidade para lote automático"
-                              value={qtdLoteAuto}
+                              max={120}
+                              value={intervaloMinutos}
                               onChange={(e) =>
-                                setQtdLoteAuto(
-                                  Math.max(1, Math.min(50, Number(e.target.value) || 1))
-                                )
+                                setIntervaloMinutos(Math.max(1, Number(e.target.value) || 10))
                               }
-                              className="w-14 min-h-[40px] px-2 text-sm text-center font-semibold text-slate-900 border-r border-slate-200 tabular-nums focus:outline-none"
+                              className="w-full min-h-[40px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
                             />
-                            <button
-                              type="button"
-                              onClick={() => handleMontarLoteAutomatico(qtdLoteAuto)}
-                              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-semibold text-blue-900 hover:bg-blue-50 transition-colors whitespace-nowrap"
-                            >
-                              <ListPlus className="w-4 h-4" />
-                              <span>Montar lote (1 clique)</span>
-                            </button>
                           </div>
-                        </>
-                      )}
-                    </div>
-                  </div>
+                        </div>
 
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-4 border-t border-slate-200">
-                    <div className="lg:col-span-5 space-y-1">
-                      <p className="text-xs font-medium text-slate-500">
-                        Próximo candidato disponível (já exclui convocados anteriores)
-                      </p>
-                      {analiseCargo.proximoRecomendado ? (
-                        <>
-                          <p className="text-sm font-bold text-slate-900">
-                            {analiseCargo.proximoRecomendado.nome}
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                          <input
+                            type="text"
+                            value={tituloNovaAgenda}
+                            onChange={(e) => setTituloNovaAgenda(e.target.value)}
+                            placeholder={`Salvar ${formatarDataBR(dataComparecimentoIso)} como evento reutilizável...`}
+                            className="flex-1 min-h-[40px] px-3 text-xs border border-slate-300 rounded-lg"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleSalvarAgendaAtual}
+                            className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg whitespace-nowrap"
+                          >
+                            <BookmarkPlus className="w-3.5 h-3.5" />
+                            <span>Salvar evento</span>
+                          </button>
+                        </div>
+
+                        {ocupadosNaDataAtual.length > 0 && (
+                          <p className="text-xs text-slate-600 tabular-nums flex items-start gap-1.5">
+                            <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                            <span>
+                              Já ocupados em{' '}
+                              <strong>{formatarDataBR(dataComparecimentoIso)}</strong>:{' '}
+                              <span className="font-mono text-slate-800">
+                                {ocupadosNaDataAtual
+                                  .slice(0, 8)
+                                  .map((s) => `${s.horaHHMM} (${s.candidatoNome.split(' ')[0]})`)
+                                  .join(', ')}
+                                {ocupadosNaDataAtual.length > 8
+                                  ? ` +${ocupadosNaDataAtual.length - 8}`
+                                  : ''}
+                              </span>
+                            </span>
                           </p>
-                          <p className="text-xs text-slate-600 tabular-nums">
-                            CPF {analiseCargo.proximoRecomendado.cpfMascarado} ·{' '}
-                            {analiseCargo.listaEfetiva === 'cota_racial'
-                              ? `${analiseCargo.proximoRecomendado.posicaoCotaRacial}º Cota Racial`
-                              : analiseCargo.listaEfetiva === 'pcd'
-                                ? `${analiseCargo.proximoRecomendado.posicaoPcd}º PcD`
-                                : `${analiseCargo.proximoRecomendado.posicaoAmpla ?? '-'}º Ampla Concorrência`}
-                            {analiseCargo.proximoRecomendado.telefone
-                              ? ` · Tel: ${analiseCargo.proximoRecomendado.telefone}`
+                        )}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* ETAPA 2: ORDEM LEGAL & MAPA DE OCUPAÇÃO DAS VAGAS */}
+                  {analiseCargo && (
+                    <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
+                      {/* Cabeçalho da decisão legal + Ação principal única destacada */}
+                      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                        <div className="space-y-1 min-w-0">
+                          <p className="text-xs font-medium text-slate-500 tabular-nums">
+                            2. Ordem legal do cargo · Próxima vaga:{' '}
+                            <strong className="text-slate-900">
+                              {analiseCargo.proximaVagaNumero}ª vaga
+                            </strong>
+                            {analiseCargo.ehReposicaoReservada
+                              ? ' · Reposição de vaga reservada'
+                              : ''}
+                            {analiseCargo.noLoteAtualMesmoCargo > 0
+                              ? ` · ${analiseCargo.noLoteAtualMesmoCargo} na fila deste lote`
                               : ''}
                           </p>
-                        </>
-                      ) : (
-                        <p className="text-sm text-amber-800">
-                          Não há candidatos remanescentes aguardando convocação neste cargo.
-                        </p>
+                          <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                            Lista da vez:{' '}
+                            <span className="text-blue-900">
+                              {LABEL_LISTA_CONVOCACAO[analiseCargo.listaEfetiva]}
+                            </span>
+                          </h3>
+                          <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                            {analiseCargo.motivoDeterministico}
+                          </p>
+                        </div>
+
+                        {/* Hierarquia clara: 1 ação primária forte + ações secundárias compactas */}
+                        <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-2 shrink-0">
+                          {analiseCargo.proximoRecomendado && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleAdicionarAoLote(
+                                  analiseCargo.proximoRecomendado!,
+                                  analiseCargo.listaEfetiva
+                                )
+                              }
+                              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap"
+                            >
+                              <UserPlus className="w-4 h-4" />
+                              <span>Adicionar próximo ({proximoHorarioLivreAtual})</span>
+                            </button>
+                          )}
+
+                          <div className="flex items-center gap-2">
+                            {analiseCargo.proximoRecomendado && (
+                              <div className="flex-1 sm:flex-none inline-flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={50}
+                                  aria-label="Quantidade para lote automático"
+                                  value={qtdLoteAuto}
+                                  onChange={(e) =>
+                                    setQtdLoteAuto(
+                                      Math.max(1, Math.min(50, Number(e.target.value) || 1))
+                                    )
+                                  }
+                                  className="w-12 min-h-[40px] sm:min-h-[36px] px-1.5 text-xs sm:text-sm text-center font-semibold text-slate-900 border-r border-slate-200 tabular-nums focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleMontarLoteAutomatico(qtdLoteAuto)}
+                                  className="flex-1 sm:flex-none min-h-[40px] sm:min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap"
+                                >
+                                  <ListPlus className="w-3.5 h-3.5 text-blue-900" />
+                                  <span>Montar lote</span>
+                                </button>
+                              </div>
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={consultandoIa}
+                              onClick={() => void handleConsultarIA()}
+                              className="min-h-[40px] sm:min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                            >
+                              {consultandoIa ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Bot className="w-3.5 h-3.5 text-blue-900" />
+                              )}
+                              <span>{consultandoIa ? 'Analisando...' : 'Validar IA'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Próximo recomendado + Saldo das 3 listas */}
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 pt-3.5 border-t border-slate-200">
+                        <div className="md:col-span-5 flex items-center gap-3 min-w-0">
+                          {analiseCargo.proximoRecomendado ? (
+                            <>
+                              <CandidatePhotoAvatar
+                                candidato={analiseCargo.proximoRecomendado}
+                                size="md"
+                                onOpenViewer={() =>
+                                  setCandFotoViewer(analiseCargo.proximoRecomendado)
+                                }
+                              />
+                              <div className="min-w-0 space-y-0.5">
+                                <p className="text-[11px] font-medium text-slate-500">
+                                  Próximo da fila ({analiseCargo.proximaVagaNumero}ª vaga)
+                                </p>
+                                <p className="text-sm font-bold text-slate-900 truncate">
+                                  {analiseCargo.proximoRecomendado.nome}
+                                </p>
+                                <p className="text-xs text-slate-600 tabular-nums truncate">
+                                  {analiseCargo.listaEfetiva === 'cota_racial'
+                                    ? `${analiseCargo.proximoRecomendado.posicaoCotaRacial}º Cota`
+                                    : analiseCargo.listaEfetiva === 'pcd'
+                                      ? `${analiseCargo.proximoRecomendado.posicaoPcd}º PcD`
+                                      : `${analiseCargo.proximoRecomendado.posicaoAmpla ?? '-'}º A.C.`}
+                                  {' · '}CPF {analiseCargo.proximoRecomendado.cpfMascarado}
+                                </p>
+                              </div>
+                            </>
+                          ) : (
+                            <p className="text-xs sm:text-sm text-amber-800">
+                              Não há candidatos remanescentes aguardando convocação neste cargo.
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="md:col-span-7 grid grid-cols-3 gap-3 tabular-nums pt-2 md:pt-0 border-t md:border-t-0 md:border-l border-slate-200 md:pl-4">
+                          <div>
+                            <p className="text-[11px] text-slate-500">Ampla (A.C.)</p>
+                            <p className="text-sm font-bold text-slate-900 mt-0.5">
+                              {analiseCargo.disponiveisAmpla.length} disp.
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              {analiseCargo.chamadosAmpla} ocup. ·{' '}
+                              {analiseCargo.desistentesOuAusentesAmpla} aus.
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] text-slate-500">Cota (20%)</p>
+                            <p className="text-sm font-bold text-slate-900 mt-0.5">
+                              {analiseCargo.disponiveisCota.length} disp.
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              {analiseCargo.chamadosCota} ocup. ·{' '}
+                              {analiseCargo.desistentesOuAusentesCota} aus.
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] text-slate-500">PcD (5%)</p>
+                            <p className="text-sm font-bold text-slate-900 mt-0.5">
+                              {analiseCargo.disponiveisPcd.length} disp.
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              {analiseCargo.chamadosPcd} ocup. ·{' '}
+                              {analiseCargo.desistentesOuAusentesPcd} aus.
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Carrossel interativo do Mapa de Ocupação das Vagas */}
+                      <VacancySequenceCarousel
+                        slots={analiseCargo.mapaProximasVagas}
+                        regraTexto={analiseCargo.regraTexto}
+                        proximaVagaNumero={analiseCargo.proximaVagaNumero}
+                        idsNoLote={idsNoLote}
+                        onAdicionarAoLote={handleAdicionarAoLote}
+                        onAbrirFoto={setCandFotoViewer}
+                        onSalvarEdicaoCandidato={handleSalvarEdicaoCardVaga}
+                      />
+
+                      {erroIa && (
+                        <div className="bg-red-50 border border-red-200 rounded-lg p-3.5 text-xs text-red-900 flex items-start gap-2.5">
+                          <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                          <span>{erroIa}</span>
+                        </div>
                       )}
-                    </div>
 
-                    <div className="lg:col-span-7 grid grid-cols-3 gap-4 tabular-nums">
-                      <div>
-                        <p className="text-xs text-slate-500">Ampla (A.C.)</p>
-                        <p className="text-sm font-bold text-slate-900 mt-0.5">
-                          {analiseCargo.disponiveisAmpla.length} remanescentes
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          {analiseCargo.chamadosAmpla} ativos ·{' '}
-                          {analiseCargo.desistentesOuAusentesAmpla} aus./des.
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-slate-500">Cota Racial (20%)</p>
-                        <p className="text-sm font-bold text-slate-900 mt-0.5">
-                          {analiseCargo.disponiveisCota.length} remanescentes
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          {analiseCargo.chamadosCota} ativos ·{' '}
-                          {analiseCargo.desistentesOuAusentesCota} aus./des.
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-slate-500">PcD (5%)</p>
-                        <p className="text-sm font-bold text-slate-900 mt-0.5">
-                          {analiseCargo.disponiveisPcd.length} remanescentes
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          {analiseCargo.chamadosPcd} ativos ·{' '}
-                          {analiseCargo.desistentesOuAusentesPcd} aus./des.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <VacancySequenceCarousel
-                    slots={analiseCargo.mapaProximasVagas}
-                    regraTexto={analiseCargo.regraTexto}
-                    proximaVagaNumero={analiseCargo.proximaVagaNumero}
-                    idsNoLote={idsNoLote}
-                    onAdicionarAoLote={handleAdicionarAoLote}
-                    onAbrirFoto={setCandFotoViewer}
-                    onSalvarEdicaoCandidato={handleSalvarEdicaoCardVaga}
-                  />
-
-                  {erroIa && (
-                    <div className="bg-red-50 border border-red-200 rounded-lg p-3.5 text-xs text-red-900 flex items-start gap-2.5">
-                      <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
-                      <span>{erroIa}</span>
-                    </div>
+                      {parecerIa && (
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs font-bold text-blue-900 inline-flex items-center gap-1.5">
+                              <Bot className="w-4 h-4" />
+                              Parecer da IA: {parecerIa.tituloDecisao}
+                            </p>
+                            <span className="text-xs font-semibold text-slate-700">
+                              Lista sugerida: {LABEL_LISTA_CONVOCACAO[parecerIa.listaRecomendada]}
+                            </span>
+                          </div>
+                          <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                            {parecerIa.parecerTecnico}
+                          </p>
+                          {parecerIa.alertaRisco && (
+                            <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-3 py-2 flex items-start gap-2">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                              <span>{parecerIa.alertaRisco}</span>
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </section>
                   )}
 
-                  {parecerIa && (
-                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-bold text-blue-900 inline-flex items-center gap-1.5">
-                          <Bot className="w-4 h-4" />
-                          Parecer da IA: {parecerIa.tituloDecisao}
-                        </p>
-                        <span className="text-xs font-semibold text-slate-700">
-                          Lista sugerida: {LABEL_LISTA_CONVOCACAO[parecerIa.listaRecomendada]}
-                        </span>
+                  {/* ETAPA 3: FILA DE CANDIDATOS DO CARGO (CARDS NO CELULAR / TABELA NO DESKTOP) */}
+                  <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="p-4 sm:p-5 border-b border-slate-200 space-y-3.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-bold text-slate-900 truncate">
+                            3. Candidatos — {cargoSelecionado || 'Selecione um cargo'}
+                          </h3>
+                          <p className="text-xs text-slate-500 tabular-nums">
+                            Exibindo{' '}
+                            {limiteExibicaoLista === 0
+                              ? candidatosFiltrados.length
+                              : Math.min(candidatosFiltrados.length, limiteExibicaoLista)}{' '}
+                            de {candidatosFiltrados.length} candidato(s) filtrado(s)
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <label
+                            htmlFor="convocacoes-limite-exibicao"
+                            className="text-xs font-medium text-slate-600 whitespace-nowrap"
+                          >
+                            Exibir na lista:
+                          </label>
+                          <select
+                            id="convocacoes-limite-exibicao"
+                            value={limiteExibicaoLista}
+                            onChange={(e) => handleAlterarLimiteExibicao(Number(e.target.value))}
+                            className="min-h-[38px] sm:min-h-[34px] px-2.5 py-1 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg sm:rounded-md focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900 tabular-nums"
+                          >
+                            <option value={10}>10</option>
+                            <option value={25}>25</option>
+                            <option value={50}>50</option>
+                            <option value={80}>80</option>
+                            <option value={100}>100</option>
+                            <option value={200}>200</option>
+                            <option value={0}>Todos ({candidatosFiltrados.length})</option>
+                          </select>
+                        </div>
                       </div>
-                      <p className="text-sm text-slate-700 leading-relaxed">
-                        {parecerIa.parecerTecnico}
-                      </p>
-                      {parecerIa.alertaRisco && (
-                        <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-3 py-2 flex items-start gap-2">
-                          <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
-                          <span>{parecerIa.alertaRisco}</span>
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
 
-              {/* BLOCO D: TABELA ESCALÁVEL DE CANDIDATOS DO CARGO */}
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-5 py-4 border-b border-slate-200 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900">
-                        Candidatos — {cargoSelecionado || 'Selecione um cargo'}
-                      </h3>
-                      <p className="text-xs text-slate-500 tabular-nums">
-                        Exibindo{' '}
-                        {limiteExibicaoLista === 0
-                          ? candidatosFiltrados.length
-                          : Math.min(candidatosFiltrados.length, limiteExibicaoLista)}{' '}
-                        de {candidatosFiltrados.length} candidato(s) filtrado(s)
-                      </p>
+                      {/* Busca + Filtros segmentados responsivos */}
+                      <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
+                        <div className="relative flex-1">
+                          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            id="conv-busca"
+                            type="text"
+                            value={buscaCandidato}
+                            onChange={(e) => setBuscaCandidato(e.target.value)}
+                            placeholder="Buscar por nome, CPF, inscrição ou posição..."
+                            className="w-full min-h-[42px] sm:min-h-[38px] pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+                            {(
+                              [
+                                { id: 'aguardando', label: 'Aguardando' },
+                                { id: 'todos', label: 'Todos' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setFiltroSituacao(opt.id)}
+                                className={`min-h-[36px] sm:min-h-[32px] px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                                  filtroSituacao === opt.id
+                                    ? 'bg-white text-slate-900 shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 overflow-x-auto max-w-full">
+                            {(
+                              [
+                                { id: 'todas', label: 'Todas' },
+                                { id: 'ampla', label: 'A.C.' },
+                                { id: 'cota_racial', label: 'Cota' },
+                                { id: 'pcd', label: 'PcD' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setFiltroLista(opt.id)}
+                                className={`min-h-[36px] sm:min-h-[32px] px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                                  filtroLista === opt.id
+                                    ? 'bg-white text-slate-900 shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <PastaFotosBar compact />
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <label
-                        htmlFor="convocacoes-limite-exibicao"
-                        className="text-xs font-medium text-slate-600 whitespace-nowrap"
-                      >
-                        Exibir na lista:
-                      </label>
-                      <select
-                        id="convocacoes-limite-exibicao"
-                        value={limiteExibicaoLista}
-                        onChange={(e) => handleAlterarLimiteExibicao(Number(e.target.value))}
-                        className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900 tabular-nums"
-                      >
-                        <option value={10}>10</option>
-                        <option value={25}>25</option>
-                        <option value={50}>50</option>
-                        <option value={80}>80</option>
-                        <option value={100}>100</option>
-                        <option value={200}>200</option>
-                        <option value={0}>Todos ({candidatosFiltrados.length})</option>
-                      </select>
-                    </div>
-                  </div>
-                  <PastaFotosBar compact />
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-sm">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                        <th className="py-2.5 px-4 text-right">A.C.</th>
-                        <th className="py-2.5 px-3 text-right">Cota</th>
-                        <th className="py-2.5 px-3 text-right">PcD</th>
-                        <th className="py-2.5 px-4">Candidato</th>
-                        <th className="py-2.5 px-4">Contato</th>
-                        <th className="py-2.5 px-4">Situação / Último Evento</th>
-                        <th className="py-2.5 px-4 text-right">Ação</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
+                    {/* Visualização em CARDS no celular (< md) — zero rolagem lateral */}
+                    <div className="md:hidden divide-y divide-slate-200">
                       {candidatosFiltrados.length === 0 ? (
-                        <tr>
-                          <td colSpan={7} className="py-8 px-4 text-center text-sm text-slate-500">
-                            Nenhum candidato encontrado com os filtros aplicados.
-                          </td>
-                        </tr>
+                        <div className="py-8 px-4 text-center text-sm text-slate-500">
+                          Nenhum candidato encontrado com os filtros aplicados.
+                        </div>
                       ) : (
                         (limiteExibicaoLista === 0
                           ? candidatosFiltrados
@@ -2533,72 +2984,68 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                           const jaNoLote = Boolean(cand.id && idsNoLote.has(cand.id));
                           const ehRecomendado = analiseCargo?.proximoRecomendado?.id === cand.id;
                           return (
-                            <tr
+                            <div
                               key={cand.id || cand.cpf}
-                              className={`hover:bg-slate-50/80 ${
-                                ehRecomendado ? 'bg-blue-50/40' : ''
-                              }`}
+                              className={`p-4 space-y-3 ${ehRecomendado ? 'bg-blue-50/40' : ''}`}
                             >
-                              <td className="py-2.5 px-4 text-right font-mono text-xs tabular-nums text-slate-800">
-                                {cand.posicaoAmpla ?? '-'}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums text-slate-800">
-                                {cand.posicaoCotaRacial ?? '-'}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums text-slate-800">
-                                {cand.posicaoPcd ?? '-'}
-                              </td>
-                              <td className="py-2.5 px-4">
-                                <div className="flex items-center gap-2.5">
-                                  <CandidatePhotoAvatar
-                                    candidato={cand}
-                                    size="sm"
-                                    onOpenViewer={() => setCandFotoViewer(cand)}
-                                  />
-                                  <div className="min-w-0">
-                                    <p className="font-semibold text-slate-900 text-xs sm:text-sm">
-                                      {cand.nome}
-                                    </p>
-                                    <p className="text-xs text-slate-500 font-mono tabular-nums">
-                                      {cand.cpfMascarado}
-                                      {ehRecomendado ? ' · Próximo recomendado' : ''}
-                                    </p>
-                                  </div>
-                                </div>
-                              </td>
-                              <td className="py-2.5 px-4 text-xs text-slate-600">
-                                <p className="tabular-nums">{cand.telefone || 'Sem telefone'}</p>
-                                <p className="text-slate-400 truncate max-w-[180px]">
-                                  {cand.email || 'Sem e-mail'}
-                                </p>
-                              </td>
-                              <td className="py-2.5 px-4 text-xs">
-                                <p
-                                  className={`font-medium ${
-                                    cand.status === 'nao_compareceu' || cand.status === 'desistente'
-                                      ? 'text-red-700'
-                                      : cand.convocado
-                                        ? 'text-blue-900'
-                                        : 'text-slate-700'
-                                  }`}
-                                >
-                                  {STATUS_LABELS[cand.status] || cand.status}
-                                </p>
-                                {cand.eventoComparecimento && (
-                                  <p className="text-[11px] text-slate-500">
-                                    {cand.eventoComparecimento}
+                              <div className="flex items-start gap-3">
+                                <CandidatePhotoAvatar
+                                  candidato={cand}
+                                  size="md"
+                                  onOpenViewer={() => setCandFotoViewer(cand)}
+                                />
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <p className="text-sm font-semibold text-slate-900 leading-snug">
+                                    {cand.nome}
                                   </p>
-                                )}
-                              </td>
-                              <td className="py-2.5 px-4 text-right">
+                                  <p className="text-xs text-slate-500 font-mono tabular-nums">
+                                    {cand.posicaoAmpla ? `A.C. ${cand.posicaoAmpla}º` : 'A.C. —'}
+                                    {cand.posicaoCotaRacial
+                                      ? ` · Cota ${cand.posicaoCotaRacial}º`
+                                      : ''}
+                                    {cand.posicaoPcd ? ` · PcD ${cand.posicaoPcd}º` : ''}
+                                  </p>
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                                    <span
+                                      className={`font-semibold ${
+                                        cand.status === 'nao_compareceu' ||
+                                        cand.status === 'desistente'
+                                          ? 'text-red-700'
+                                          : cand.convocado
+                                            ? 'text-blue-900'
+                                            : 'text-slate-700'
+                                      }`}
+                                    >
+                                      {STATUS_LABELS[cand.status] || cand.status}
+                                    </span>
+                                    {ehRecomendado && (
+                                      <span className="text-blue-900 font-semibold">
+                                        · Próximo da vez
+                                      </span>
+                                    )}
+                                    {cand.telefone && (
+                                      <span className="text-slate-500 tabular-nums">
+                                        · {cand.telefone}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {cand.eventoComparecimento && (
+                                    <p className="text-[11px] text-slate-500">
+                                      {cand.eventoComparecimento}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center justify-end">
                                 {jaNoLote ? (
                                   <button
                                     type="button"
                                     onClick={() => cand.id && handleRemoverDoLote(cand.id)}
-                                    className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md whitespace-nowrap"
+                                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg"
                                   >
-                                    <Check className="w-3.5 h-3.5" />
-                                    No lote
+                                    <Check className="w-4 h-4" />
+                                    No lote (toque para remover)
                                   </button>
                                 ) : (
                                   <button
@@ -2613,481 +3060,717 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                                             : undefined
                                       )
                                     }
-                                    className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-blue-900 bg-white border border-slate-300 hover:bg-blue-50 hover:border-blue-300 rounded-md whitespace-nowrap"
+                                    className={`w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                                      ehRecomendado
+                                        ? 'text-white bg-blue-900 hover:bg-blue-800'
+                                        : 'text-blue-900 bg-white border border-slate-300 hover:bg-blue-50'
+                                    }`}
                                   >
-                                    <Plus className="w-3.5 h-3.5" />
-                                    {cand.convocado ? 'Reconvocar' : 'Adicionar'}
+                                    <Plus className="w-4 h-4" />
+                                    {cand.convocado ? 'Reconvocar candidato' : 'Adicionar ao lote'}
                                   </button>
                                 )}
-                              </td>
-                            </tr>
+                              </div>
+                            </div>
                           );
                         })
                       )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+                    </div>
 
-              {/* BLOCO E: LOTE DE CONVOCAÇÃO & EMISSÃO COMPLETA */}
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900">
-                      Lote de Convocação &amp; Emissão Completa ({lote.length} selecionado
-                      {lote.length === 1 ? '' : 's'})
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Horários calculados automaticamente sem sobrepor candidatos já agendados no
-                      mesmo dia. Ao efetivar, o processo da secretaria vinculado recebe baixa
-                      automática.
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={lote.length === 0 || gerandoPdfPublicidade}
-                      onClick={() => void handleBaixarPdfPublicidade()}
-                      className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0"
-                    >
-                      {gerandoPdfPublicidade ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <FileText className="w-4 h-4 text-blue-900" />
-                      )}
-                      <span>PDF Publicidade</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={lote.length === 0 || gerandoPdfTelegrama}
-                      onClick={() => void handleBaixarTelegramas(lote)}
-                      className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0"
-                    >
-                      {gerandoPdfTelegrama ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <FileDown className="w-4 h-4 text-amber-800" />
-                      )}
-                      <span>Telegramas Correios (PDF)</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={lote.length === 0 || preparandoPmrc}
-                      onClick={() => void handleIntegrarPublicidadeDocsPmrc(false)}
-                      className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0"
-                    >
-                      {preparandoPmrc ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Send className="w-4 h-4" />
-                      )}
-                      <span>Enviar ao Docs PMRC</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={lote.length === 0 || preparandoPmrc}
-                      onClick={() => void handleIntegrarPublicidadeDocsPmrc(true)}
-                      className="min-h-[40px] inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0"
-                    >
-                      <FileJson className="w-4 h-4 text-slate-600" />
-                      <span>Exportar (.pmrc.json)</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={lote.length === 0 || efetivandoLote}
-                      onClick={() => void handleEfetivarLote()}
-                      className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0"
-                    >
-                      {efetivandoLote ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <CheckCircle2 className="w-4 h-4" />
-                      )}
-                      <span>{efetivandoLote ? 'Efetivando...' : 'Efetivar Lote no SGRH'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Barra de Dia e Hora do Lote */}
-                <div className="px-5 py-4 bg-slate-50/70 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 items-end">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Data Publicação
-                    </label>
-                    <input
-                      type="date"
-                      value={dataPublicacaoIso}
-                      onChange={(e) => setDataPublicacaoIso(e.target.value)}
-                      className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Dia Comparecimento
-                    </label>
-                    <input
-                      type="date"
-                      value={dataComparecimentoIso}
-                      onChange={(e) => setDataComparecimentoIso(e.target.value)}
-                      className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Hora Base
-                    </label>
-                    <input
-                      type="time"
-                      value={horaInicial}
-                      onChange={(e) => setHoraInicial(e.target.value)}
-                      className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Intervalo (min)
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={120}
-                      value={intervaloMinutos}
-                      onChange={(e) => setIntervaloMinutos(Math.max(1, Number(e.target.value) || 10))}
-                      className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Nº Publicação
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Ex: 014"
-                      value={numeroPublicacao}
-                      onChange={(e) => setNumeroPublicacao(e.target.value)}
-                      className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Secretaria Padrão
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Ex: Saúde"
-                      value={secretariaPadrao}
-                      onChange={(e) => setSecretariaPadrao(e.target.value)}
-                      className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Processo SEI
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="NUP / SEI"
-                      value={seiPadrao}
-                      onChange={(e) => setSeiPadrao(e.target.value)}
-                      className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
-                    />
-                  </div>
-                  <div>
-                    <button
-                      type="button"
-                      disabled={lote.length === 0}
-                      onClick={handleRecalcularHorariosLote}
-                      className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 text-xs font-semibold text-blue-900 bg-white border border-blue-300 hover:bg-blue-50 disabled:opacity-50 rounded-lg whitespace-nowrap"
-                    >
-                      <CalendarClock className="w-3.5 h-3.5 shrink-0" />
-                      <span>Aplicar grade</span>
-                    </button>
-                  </div>
-                </div>
-
-                {loteEfetivadoInfo && (
-                  <div className="px-5 py-3 bg-emerald-50 border-b border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                    <span>
-                      Lote salvo no SGRH ({loteEfetivadoInfo.total} candidato(s) convocados
-                      {loteEfetivadoInfo.processos > 0
-                        ? ` · ${loteEfetivadoInfo.processos} processo(s) de secretaria atualizado(s)`
-                        : ''}
-                      {' '}· Publicidade arquivada na Central de Documentos). Baixe os PDFs e envie
-                      WhatsApp/E-mail abaixo.
-                    </span>
-                  </div>
-                )}
-
-                {lote.length === 0 ? (
-                  <div className="p-8 text-center text-sm text-slate-500">
-                    Clique em <strong>Adicionar próximo</strong> no card da ordem legal ou selecione
-                    candidatos na tabela acima para montar a convocação do dia.
-                  </div>
-                ) : (
-                  <>
-                    <div className="overflow-x-auto">
+                    {/* Visualização em TABELA no desktop (md+) */}
+                    <div className="hidden md:block overflow-x-auto">
                       <table className="w-full text-left border-collapse text-sm">
                         <thead>
-                          <tr className="border-b border-slate-200 bg-slate-50/40 text-xs font-semibold text-slate-500">
-                            <th className="py-2.5 px-4">Candidato / Cargo</th>
-                            <th className="py-2.5 px-3">Lista &amp; Pos.</th>
-                            <th className="py-2.5 px-3">Data</th>
-                            <th className="py-2.5 px-3">Hora</th>
-                            <th className="py-2.5 px-3">Texto Situação (no PDF)</th>
-                            <th className="py-2.5 px-3">Secretaria / SEI</th>
-                            <th className="py-2.5 px-3">Envios</th>
-                            <th className="py-2.5 px-3 text-right">Remover</th>
+                          <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                            <th className="py-2.5 px-3 text-right">A.C.</th>
+                            <th className="py-2.5 px-2.5 text-right">Cota</th>
+                            <th className="py-2.5 px-2.5 text-right">PcD</th>
+                            <th className="py-2.5 px-3">Candidato</th>
+                            <th className="py-2.5 px-3">Contato</th>
+                            <th className="py-2.5 px-3">Situação / Evento</th>
+                            <th className="py-2.5 px-3 text-right">Ação</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200">
+                          {candidatosFiltrados.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={7}
+                                className="py-8 px-4 text-center text-sm text-slate-500"
+                              >
+                                Nenhum candidato encontrado com os filtros aplicados.
+                              </td>
+                            </tr>
+                          ) : (
+                            (limiteExibicaoLista === 0
+                              ? candidatosFiltrados
+                              : candidatosFiltrados.slice(0, limiteExibicaoLista)
+                            ).map((cand) => {
+                              const jaNoLote = Boolean(cand.id && idsNoLote.has(cand.id));
+                              const ehRecomendado =
+                                analiseCargo?.proximoRecomendado?.id === cand.id;
+                              return (
+                                <tr
+                                  key={cand.id || cand.cpf}
+                                  className={`hover:bg-slate-50/80 ${
+                                    ehRecomendado ? 'bg-blue-50/40' : ''
+                                  }`}
+                                >
+                                  <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums text-slate-800">
+                                    {cand.posicaoAmpla ?? '-'}
+                                  </td>
+                                  <td className="py-2.5 px-2.5 text-right font-mono text-xs tabular-nums text-slate-800">
+                                    {cand.posicaoCotaRacial ?? '-'}
+                                  </td>
+                                  <td className="py-2.5 px-2.5 text-right font-mono text-xs tabular-nums text-slate-800">
+                                    {cand.posicaoPcd ?? '-'}
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    <div className="flex items-center gap-2.5">
+                                      <CandidatePhotoAvatar
+                                        candidato={cand}
+                                        size="sm"
+                                        onOpenViewer={() => setCandFotoViewer(cand)}
+                                      />
+                                      <div className="min-w-0">
+                                        <p className="font-semibold text-slate-900 text-xs sm:text-sm leading-snug">
+                                          {cand.nome}
+                                        </p>
+                                        <p className="text-xs text-slate-500 font-mono tabular-nums">
+                                          {cand.cpfMascarado}
+                                          {ehRecomendado ? ' · Próximo recomendado' : ''}
+                                        </p>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-xs text-slate-600">
+                                    <p className="tabular-nums">
+                                      {cand.telefone || 'Sem telefone'}
+                                    </p>
+                                    <p className="text-slate-400 truncate max-w-[160px]">
+                                      {cand.email || 'Sem e-mail'}
+                                    </p>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-xs">
+                                    <p
+                                      className={`font-medium ${
+                                        cand.status === 'nao_compareceu' ||
+                                        cand.status === 'desistente'
+                                          ? 'text-red-700'
+                                          : cand.convocado
+                                            ? 'text-blue-900'
+                                            : 'text-slate-700'
+                                      }`}
+                                    >
+                                      {STATUS_LABELS[cand.status] || cand.status}
+                                    </p>
+                                    {cand.eventoComparecimento && (
+                                      <p className="text-[11px] text-slate-500 truncate max-w-[160px]">
+                                        {cand.eventoComparecimento}
+                                      </p>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right">
+                                    {jaNoLote ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => cand.id && handleRemoverDoLote(cand.id)}
+                                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md whitespace-nowrap"
+                                      >
+                                        <Check className="w-3.5 h-3.5" />
+                                        No lote
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleAdicionarAoLote(
+                                            cand,
+                                            filtroLista !== 'todas'
+                                              ? filtroLista
+                                              : ehRecomendado
+                                                ? analiseCargo?.listaEfetiva
+                                                : undefined
+                                          )
+                                        }
+                                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-blue-900 bg-white border border-slate-300 hover:bg-blue-50 hover:border-blue-300 rounded-md whitespace-nowrap"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                        {cand.convocado ? 'Reconvocar' : 'Adicionar'}
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                </div>
+
+                {/* ========================================================= */}
+                {/* COLUNA LATERAL FIXA NO DESKTOP: LOTE & EMISSÃO COMPLETA   */}
+                {/* ========================================================= */}
+                <aside
+                  ref={loteSectionRef}
+                  className="xl:col-span-4 xl:sticky xl:top-4 space-y-4 min-w-0 scroll-mt-4"
+                >
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    {/* Cabeçalho do Lote */}
+                    <div className="p-4 border-b border-slate-200 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                            4. Lote &amp; Emissão ({lote.length})
+                          </h3>
+                          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                            Comparec. {formatarDataBR(dataComparecimentoIso)} · Próx.{' '}
+                            <strong className="font-mono text-slate-800">
+                              {proximoHorarioLivreAtual}
+                            </strong>
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setGradeLoteAberta((v) => !v)}
+                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg whitespace-nowrap"
+                        >
+                          <CalendarClock className="w-3.5 h-3.5 text-blue-900" />
+                          <span>Datas / Padrões</span>
+                          {gradeLoteAberta ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+
+                      {/* Ação principal única + ações secundárias organizadas */}
+                      {lote.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={efetivandoLote}
+                            onClick={() => void handleEfetivarLote()}
+                            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                          >
+                            {efetivandoLote ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="w-4 h-4" />
+                            )}
+                            <span>
+                              {efetivandoLote ? 'Efetivando...' : 'Efetivar Lote no SGRH'}
+                            </span>
+                          </button>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={gerandoPdfPublicidade}
+                              onClick={() => void handleBaixarPdfPublicidade()}
+                              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg whitespace-nowrap"
+                            >
+                              {gerandoPdfPublicidade ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <FileText className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+                              )}
+                              <span className="truncate">PDF Publicidade</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={gerandoPdfTelegrama}
+                              onClick={() => void handleBaixarTelegramas(lote)}
+                              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg whitespace-nowrap"
+                            >
+                              {gerandoPdfTelegrama ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <FileDown className="w-3.5 h-3.5 text-amber-800 shrink-0" />
+                              )}
+                              <span className="truncate">Telegramas PDF</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={preparandoPmrc}
+                              onClick={() => void handleIntegrarPublicidadeDocsPmrc(false)}
+                              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-200 hover:bg-blue-100 disabled:opacity-50 rounded-lg whitespace-nowrap"
+                            >
+                              {preparandoPmrc ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Send className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span className="truncate">Docs PMRC</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={preparandoPmrc}
+                              onClick={() => void handleIntegrarPublicidadeDocsPmrc(true)}
+                              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg whitespace-nowrap"
+                            >
+                              <FileJson className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                              <span className="truncate">.pmrc.json</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Barra recolhível de Datas, Horários e Padrões do Lote */}
+                    {(gradeLoteAberta || lote.length === 0) && (
+                      <div className="p-4 bg-slate-50/70 border-b border-slate-200 space-y-3">
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Data Publicação
+                            </label>
+                            <input
+                              type="date"
+                              value={dataPublicacaoIso}
+                              onChange={(e) => setDataPublicacaoIso(e.target.value)}
+                              className="w-full min-h-[38px] px-2 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Dia Comparecimento
+                            </label>
+                            <input
+                              type="date"
+                              value={dataComparecimentoIso}
+                              onChange={(e) => setDataComparecimentoIso(e.target.value)}
+                              className="w-full min-h-[38px] px-2 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Hora Base
+                            </label>
+                            <input
+                              type="time"
+                              value={horaInicial}
+                              onChange={(e) => setHoraInicial(e.target.value)}
+                              className="w-full min-h-[38px] px-2 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Intervalo (min)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={120}
+                              value={intervaloMinutos}
+                              onChange={(e) =>
+                                setIntervaloMinutos(Math.max(1, Number(e.target.value) || 10))
+                              }
+                              className="w-full min-h-[38px] px-2 text-xs border border-slate-300 rounded-lg bg-white tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Nº Publicação
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="Ex: 014"
+                              value={numeroPublicacao}
+                              onChange={(e) => setNumeroPublicacao(e.target.value)}
+                              className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Secretaria Padrão
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="Ex: Saúde"
+                              value={secretariaPadrao}
+                              onChange={(e) => setSecretariaPadrao(e.target.value)}
+                              className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
+                            />
+                          </div>
+                          <div className="col-span-2">
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Processo SEI padrão
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="NUP / SEI"
+                              value={seiPadrao}
+                              onChange={(e) => setSeiPadrao(e.target.value)}
+                              className="w-full min-h-[38px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <div className="inline-flex rounded-md bg-slate-200/70 p-0.5">
+                            {(
+                              [
+                                { id: 'efetiva', label: 'Efetiva' },
+                                { id: 'temporaria', label: 'Temporária' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => {
+                                  setTipoConvocacaoPadrao(opt.id);
+                                  setLote((prev) =>
+                                    prev.map((it) => ({ ...it, tipoConvocacao: opt.id }))
+                                  );
+                                }}
+                                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                                  tipoConvocacaoPadrao === opt.id
+                                    ? 'bg-white text-slate-900 shadow-xs'
+                                    : 'text-slate-600'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          {lote.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleRecalcularHorariosLote}
+                              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-blue-900 bg-white border border-blue-300 hover:bg-blue-50 rounded-lg whitespace-nowrap"
+                            >
+                              <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                              <span>Aplicar grade</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {loteEfetivadoInfo && (
+                      <div className="px-4 py-3 bg-emerald-50 border-b border-emerald-200 text-xs text-emerald-900 flex items-start gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                        <span>
+                          Lote salvo no SGRH ({loteEfetivadoInfo.total} convocado(s)
+                          {loteEfetivadoInfo.processos > 0
+                            ? ` · ${loteEfetivadoInfo.processos} processo(s) atualizado(s)`
+                            : ''}
+                          ). Baixe os PDFs e envie as mensagens abaixo.
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Fila de itens do lote em CARDS editáveis (funciona no rail desktop e no celular!) */}
+                    {lote.length === 0 ? (
+                      <div className="p-6 text-center space-y-1.5">
+                        <p className="text-sm font-semibold text-slate-800">
+                          Nenhum candidato no lote ainda
+                        </p>
+                        <p className="text-xs text-slate-500 leading-relaxed">
+                          Clique em <strong>Adicionar próximo</strong>, em qualquer card do carrossel
+                          ou na lista de candidatos ao lado para montar a convocação.
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="divide-y divide-slate-200 max-h-[380px] overflow-y-auto">
                           {lote.map((item) => {
                             const cid = item.candidato.id || item.candidato.cpf;
                             const selecionado = itemFocado?.candidato.id === item.candidato.id;
+                            const editando = itemLoteEditandoId === cid;
                             const env = controleEnvios[cid] ?? {
                               whatsapp: false,
                               email: false,
                               telegrama: false,
                             };
+                            const posLista =
+                              item.listaUsada === 'cota_racial'
+                                ? item.candidato.posicaoCotaRacial
+                                : item.listaUsada === 'pcd'
+                                  ? item.candidato.posicaoPcd
+                                  : item.candidato.posicaoAmpla;
+
                             return (
-                              <tr
+                              <div
                                 key={cid}
                                 onClick={() =>
                                   item.candidato.id && setItemFocadoId(item.candidato.id)
                                 }
-                                className={`cursor-pointer ${
-                                  selecionado ? 'bg-blue-50/50' : 'hover:bg-slate-50/70'
+                                className={`p-3.5 space-y-2.5 cursor-pointer transition-colors ${
+                                  selecionado ? 'bg-blue-50/55' : 'hover:bg-slate-50/80'
                                 }`}
                               >
-                                <td className="py-2.5 px-4">
-                                  <p className="font-semibold text-slate-900 text-xs">
-                                    {item.candidato.nome}
-                                  </p>
-                                  <p className="text-xs text-slate-500">
-                                    {item.candidato.cargoNome}
-                                  </p>
-                                </td>
-                                <td
-                                  className="py-2.5 px-3"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <select
-                                    aria-label={`Lista de convocação de ${item.candidato.nome}`}
-                                    value={item.listaUsada}
-                                    onChange={(e) =>
-                                      item.candidato.id &&
-                                      handleAtualizarItemLote(item.candidato.id, {
-                                        listaUsada: e.target.value as ListaConvocacao,
-                                      })
-                                    }
-                                    className="min-h-[34px] px-2 text-xs border border-slate-300 rounded-md bg-white tabular-nums"
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-bold text-slate-900 leading-snug truncate">
+                                      {item.candidato.nome}
+                                    </p>
+                                    <p className="text-[11px] text-slate-500 truncate">
+                                      {item.candidato.cargoNome} ·{' '}
+                                      <span className="font-mono text-slate-700 tabular-nums">
+                                        {SIGLA_LISTA_CONVOCACAO[item.listaUsada]} {posLista ?? '-'}º
+                                      </span>
+                                    </p>
+                                    <p className="text-[11px] font-mono text-blue-900 font-semibold mt-0.5 tabular-nums">
+                                      {formatarDataBR(item.dataComparecimentoIso)} às{' '}
+                                      {item.horaComparecimento}
+                                    </p>
+                                  </div>
+
+                                  <div
+                                    className="flex items-center gap-1 shrink-0"
+                                    onClick={(e) => e.stopPropagation()}
                                   >
-                                    <option value="ampla">
-                                      A.C. ({item.candidato.posicaoAmpla ?? '-'}º)
-                                    </option>
-                                    <option value="cota_racial">
-                                      Cota ({item.candidato.posicaoCotaRacial ?? '-'}º)
-                                    </option>
-                                    <option value="pcd">
-                                      PcD ({item.candidato.posicaoPcd ?? '-'}º)
-                                    </option>
-                                  </select>
-                                </td>
-                                <td
-                                  className="py-2.5 px-3"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <input
-                                    type="date"
-                                    value={item.dataComparecimentoIso}
-                                    onChange={(e) =>
-                                      item.candidato.id &&
-                                      handleAtualizarItemLote(item.candidato.id, {
-                                        dataComparecimentoIso: e.target.value,
-                                      })
-                                    }
-                                    className="min-h-[34px] px-2 text-xs border border-slate-300 rounded-md bg-white tabular-nums"
-                                  />
-                                </td>
-                                <td
-                                  className="py-2.5 px-3"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <input
-                                    type="time"
-                                    value={item.horaComparecimento}
-                                    onChange={(e) =>
-                                      item.candidato.id &&
-                                      handleAtualizarItemLote(item.candidato.id, {
-                                        horaComparecimento: e.target.value,
-                                      })
-                                    }
-                                    className="min-h-[34px] px-2 text-xs border border-slate-300 rounded-md bg-white tabular-nums"
-                                  />
-                                </td>
-                                <td
-                                  className="py-2.5 px-3"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <input
-                                    type="text"
-                                    value={item.situacaoTexto}
-                                    onChange={(e) =>
-                                      item.candidato.id &&
-                                      handleAtualizarItemLote(item.candidato.id, {
-                                        situacaoTexto: e.target.value,
-                                      })
-                                    }
-                                    className="w-52 min-h-[34px] px-2.5 text-xs border border-slate-300 rounded-md bg-white"
-                                  />
-                                </td>
-                                <td
-                                  className="py-2.5 px-3 space-y-1"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <input
-                                    type="text"
-                                    placeholder="Secretaria"
-                                    value={item.secretariaDestino}
-                                    onChange={(e) =>
-                                      item.candidato.id &&
-                                      handleAtualizarItemLote(item.candidato.id, {
-                                        secretariaDestino: e.target.value,
-                                      })
-                                    }
-                                    className="w-36 min-h-[30px] px-2 text-xs border border-slate-300 rounded bg-white block"
-                                  />
-                                  <input
-                                    type="text"
-                                    placeholder="SEI"
-                                    value={item.seiNup}
-                                    onChange={(e) =>
-                                      item.candidato.id &&
-                                      handleAtualizarItemLote(item.candidato.id, {
-                                        seiNup: e.target.value,
-                                      })
-                                    }
-                                    className="w-36 min-h-[30px] px-2 text-xs border border-slate-300 rounded bg-white block"
-                                  />
-                                </td>
-                                <td className="py-2.5 px-3 text-xs text-slate-600 whitespace-nowrap">
-                                  <span
-                                    className={
-                                      env.whatsapp ? 'text-emerald-700 font-semibold' : ''
-                                    }
-                                  >
-                                    WA {env.whatsapp ? '✓' : '·'}
-                                  </span>{' '}
-                                  <span
-                                    className={env.email ? 'text-emerald-700 font-semibold' : ''}
-                                  >
-                                    E-mail {env.email ? '✓' : '·'}
-                                  </span>{' '}
-                                  <span
-                                    className={
-                                      env.telegrama ? 'text-emerald-700 font-semibold' : ''
-                                    }
-                                  >
-                                    Tel {env.telegrama ? '✓' : '·'}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setItemLoteEditandoId((prev) =>
+                                          prev === cid ? null : cid
+                                        )
+                                      }
+                                      aria-label={`Ajustar dados de ${item.candidato.nome}`}
+                                      className={`min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-md border text-xs transition-colors ${
+                                        editando
+                                          ? 'text-blue-900 bg-blue-50 border-blue-300'
+                                          : 'text-slate-500 bg-white border-slate-200 hover:text-slate-900'
+                                      }`}
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Remover ${item.candidato.nome} do lote`}
+                                      onClick={() =>
+                                        item.candidato.id && handleRemoverDoLote(item.candidato.id)
+                                      }
+                                      className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center text-slate-400 hover:text-red-700 rounded-md"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                                  <span className="truncate">
+                                    {item.secretariaDestino || 'Sem secretaria'}
+                                    {item.seiNup ? ` · ${item.seiNup}` : ''}
                                   </span>
-                                </td>
-                                <td
-                                  className="py-2.5 px-3 text-right"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <button
-                                    type="button"
-                                    aria-label={`Remover ${item.candidato.nome} do lote`}
-                                    onClick={() =>
-                                      item.candidato.id && handleRemoverDoLote(item.candidato.id)
-                                    }
-                                    className="p-2 text-slate-400 hover:text-red-700 rounded-md"
+                                  <span className="whitespace-nowrap shrink-0 tabular-nums">
+                                    <span
+                                      className={
+                                        env.whatsapp ? 'text-emerald-700 font-semibold' : ''
+                                      }
+                                    >
+                                      WA{env.whatsapp ? '✓' : ''}
+                                    </span>{' '}
+                                    ·{' '}
+                                    <span
+                                      className={env.email ? 'text-emerald-700 font-semibold' : ''}
+                                    >
+                                      Mail{env.email ? '✓' : ''}
+                                    </span>{' '}
+                                    ·{' '}
+                                    <span
+                                      className={
+                                        env.telegrama ? 'text-emerald-700 font-semibold' : ''
+                                      }
+                                    >
+                                      Tel{env.telegrama ? '✓' : ''}
+                                    </span>
+                                  </span>
+                                </div>
+
+                                {/* Edição rápida inline do item do lote */}
+                                {editando && (
+                                  <div
+                                    className="pt-2.5 border-t border-slate-200 grid grid-cols-2 gap-2 text-xs"
+                                    onClick={(e) => e.stopPropagation()}
                                   >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                </td>
-                              </tr>
+                                    <div className="col-span-2">
+                                      <label className="block text-[11px] text-slate-500 mb-0.5">
+                                        Lista &amp; Posição
+                                      </label>
+                                      <select
+                                        value={item.listaUsada}
+                                        onChange={(e) =>
+                                          item.candidato.id &&
+                                          handleAtualizarItemLote(item.candidato.id, {
+                                            listaUsada: e.target.value as ListaConvocacao,
+                                          })
+                                        }
+                                        className="w-full min-h-[36px] px-2 text-xs border border-slate-300 rounded-md bg-white tabular-nums"
+                                      >
+                                        <option value="ampla">
+                                          A.C. ({item.candidato.posicaoAmpla ?? '-'}º)
+                                        </option>
+                                        <option value="cota_racial">
+                                          Cota ({item.candidato.posicaoCotaRacial ?? '-'}º)
+                                        </option>
+                                        <option value="pcd">
+                                          PcD ({item.candidato.posicaoPcd ?? '-'}º)
+                                        </option>
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <label className="block text-[11px] text-slate-500 mb-0.5">
+                                        Data
+                                      </label>
+                                      <input
+                                        type="date"
+                                        value={item.dataComparecimentoIso}
+                                        onChange={(e) =>
+                                          item.candidato.id &&
+                                          handleAtualizarItemLote(item.candidato.id, {
+                                            dataComparecimentoIso: e.target.value,
+                                          })
+                                        }
+                                        className="w-full min-h-[36px] px-2 text-xs border border-slate-300 rounded-md bg-white tabular-nums"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[11px] text-slate-500 mb-0.5">
+                                        Hora
+                                      </label>
+                                      <input
+                                        type="time"
+                                        value={item.horaComparecimento}
+                                        onChange={(e) =>
+                                          item.candidato.id &&
+                                          handleAtualizarItemLote(item.candidato.id, {
+                                            horaComparecimento: e.target.value,
+                                          })
+                                        }
+                                        className="w-full min-h-[36px] px-2 text-xs border border-slate-300 rounded-md bg-white tabular-nums"
+                                      />
+                                    </div>
+                                    <div className="col-span-2">
+                                      <label className="block text-[11px] text-slate-500 mb-0.5">
+                                        Texto Situação (PDF)
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={item.situacaoTexto}
+                                        onChange={(e) =>
+                                          item.candidato.id &&
+                                          handleAtualizarItemLote(item.candidato.id, {
+                                            situacaoTexto: e.target.value,
+                                          })
+                                        }
+                                        className="w-full min-h-[36px] px-2.5 text-xs border border-slate-300 rounded-md bg-white"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[11px] text-slate-500 mb-0.5">
+                                        Secretaria
+                                      </label>
+                                      <input
+                                        type="text"
+                                        placeholder="Secretaria"
+                                        value={item.secretariaDestino}
+                                        onChange={(e) =>
+                                          item.candidato.id &&
+                                          handleAtualizarItemLote(item.candidato.id, {
+                                            secretariaDestino: e.target.value,
+                                          })
+                                        }
+                                        className="w-full min-h-[36px] px-2 text-xs border border-slate-300 rounded-md bg-white"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="block text-[11px] text-slate-500 mb-0.5">
+                                        SEI / NUP
+                                      </label>
+                                      <input
+                                        type="text"
+                                        placeholder="SEI"
+                                        value={item.seiNup}
+                                        onChange={(e) =>
+                                          item.candidato.id &&
+                                          handleAtualizarItemLote(item.candidato.id, {
+                                            seiNup: e.target.value,
+                                          })
+                                        }
+                                        className="w-full min-h-[36px] px-2 text-xs border border-slate-300 rounded-md bg-white"
+                                      />
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
                             );
                           })}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div className="px-5 py-3 bg-slate-50/50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
-                      <div className="flex items-center gap-3">
-                        <span className="font-medium text-slate-700">
-                          Tipo de provimento do lote:
-                        </span>
-                        <div className="inline-flex rounded-md bg-slate-200/70 p-0.5">
-                          {(
-                            [
-                              { id: 'efetiva', label: 'Efetiva (Concurso)' },
-                              { id: 'temporaria', label: 'Temporária (PSS)' },
-                            ] as const
-                          ).map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => {
-                                setTipoConvocacaoPadrao(opt.id);
-                                setLote((prev) =>
-                                  prev.map((it) => ({ ...it, tipoConvocacao: opt.id }))
-                                );
-                              }}
-                              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                                tipoConvocacaoPadrao === opt.id
-                                  ? 'bg-white text-slate-900 shadow-xs'
-                                  : 'text-slate-600'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
                         </div>
-                      </div>
-                      <span className="tabular-nums">
-                        Publicação datada de <strong>{formatarDataBR(dataPublicacaoIso)}</strong>
-                      </span>
-                    </div>
 
-                    {itemFocado && (
-                      <PainelComunicacaoCandidato
-                        item={itemFocado}
-                        editalParams={paramsEdital}
-                        dataPublicacaoIso={dataPublicacaoIso}
-                        aba={abaComunicacao}
-                        onChangeAba={setAbaComunicacao}
-                        controle={
-                          controleEnvios[itemFocado.candidato.id || itemFocado.candidato.cpf] ?? {
-                            whatsapp: false,
-                            email: false,
-                            telegrama: false,
-                          }
-                        }
-                        onMarcarCanal={(canal, val) =>
-                          marcarCanalEnviado(
-                            itemFocado.candidato.id || itemFocado.candidato.cpf,
-                            canal,
-                            val
-                          )
-                        }
-                        onBaixarTelegramaIndividual={() =>
-                          void handleBaixarTelegramas([itemFocado])
-                        }
-                        onEnviarTelegramaDocsPmrc={() =>
-                          void handleIntegrarTelegramaDocsPmrc(itemFocado)
-                        }
-                        onNotify={onNotify}
-                      />
+                        {itemFocado && (
+                          <PainelComunicacaoCandidato
+                            item={itemFocado}
+                            editalParams={paramsEdital}
+                            dataPublicacaoIso={dataPublicacaoIso}
+                            aba={abaComunicacao}
+                            onChangeAba={setAbaComunicacao}
+                            controle={
+                              controleEnvios[
+                                itemFocado.candidato.id || itemFocado.candidato.cpf
+                              ] ?? {
+                                whatsapp: false,
+                                email: false,
+                                telegrama: false,
+                              }
+                            }
+                            onMarcarCanal={(canal, val) =>
+                              marcarCanalEnviado(
+                                itemFocado.candidato.id || itemFocado.candidato.cpf,
+                                canal,
+                                val
+                              )
+                            }
+                            onBaixarTelegramaIndividual={() =>
+                              void handleBaixarTelegramas([itemFocado])
+                            }
+                            onEnviarTelegramaDocsPmrc={() =>
+                              void handleIntegrarTelegramaDocsPmrc(itemFocado)
+                            }
+                            onNotify={onNotify}
+                          />
+                        )}
+                      </>
                     )}
-                  </>
-                )}
+                  </div>
+                </aside>
               </div>
+
+              {/* Barra fixa compacta no rodapé do CELULAR/TABLET quando houver itens no lote */}
+              {lote.length > 0 && (
+                <div className="xl:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-4 py-2.5 shadow-lg">
+                  <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
+                    <div className="min-w-0 tabular-nums">
+                      <p className="text-xs font-bold text-slate-900 truncate">
+                        {lote.length} candidato{lote.length === 1 ? '' : 's'} no lote
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        Próx. livre: {proximoHorarioLivreAtual} ·{' '}
+                        {formatarDataBR(dataComparecimentoIso)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={rolarParaLote}
+                      className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0"
+                    >
+                      <span>Ver Lote e Emitir</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </>
@@ -3165,29 +3848,27 @@ function PainelComunicacaoCandidato({
   }
 
   return (
-    <div className="border-t border-slate-200 p-5 space-y-4 bg-slate-50/40">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div>
-          <p className="text-xs font-medium text-slate-500">
-            Envio individual do candidato selecionado na fila
+    <div className="border-t border-slate-200 p-4 space-y-3 bg-slate-50/50">
+      <div className="space-y-2.5">
+        <div className="min-w-0">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            Envio individual
           </p>
-          <h4 className="text-sm font-bold text-slate-900">
-            {item.candidato.nome} ·{' '}
-            <span className="font-normal text-slate-600">{item.candidato.cargoNome}</span>
+          <h4 className="text-xs font-bold text-slate-900 truncate mt-0.5">
+            {item.candidato.nome}
           </h4>
-          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+          <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed tabular-nums break-words">
             Tel: {item.candidato.telefone || 'não informado'} · E-mail:{' '}
-            {item.candidato.email || 'não informado'} · Endereço:{' '}
-            {item.candidato.endereco || 'não informado'}
+            {item.candidato.email || 'não informado'}
           </p>
         </div>
 
-        <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5 self-start">
+        <div className="grid grid-cols-3 gap-0.5 rounded-lg bg-slate-200/75 p-0.5">
           {(
             [
               { id: 'whatsapp', label: 'WhatsApp', icon: MessageSquare, ok: controle.whatsapp },
               { id: 'email', label: 'E-mail', icon: Mail, ok: controle.email },
-              { id: 'telegrama', label: 'Telegrama ECT', icon: Send, ok: controle.telegrama },
+              { id: 'telegrama', label: 'Telegrama', icon: Send, ok: controle.telegrama },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -3196,15 +3877,15 @@ function PainelComunicacaoCandidato({
                 key={tab.id}
                 type="button"
                 onClick={() => onChangeAba(tab.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                className={`min-h-[34px] px-2 py-1 text-[11px] font-medium rounded-md inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
                   aba === tab.id
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-3.5 h-3.5 shrink-0" />
                 <span>{tab.label}</span>
-                {tab.ok && <Check className="w-3 h-3 text-emerald-700" />}
+                {tab.ok && <Check className="w-3 h-3 text-emerald-700 shrink-0" />}
               </button>
             );
           })}
@@ -3212,7 +3893,7 @@ function PainelComunicacaoCandidato({
       </div>
 
       {aba === 'whatsapp' && (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           <div className="flex flex-wrap items-center gap-2">
             {waUrl ? (
               <a
@@ -3220,55 +3901,55 @@ function PainelComunicacaoCandidato({
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => onMarcarCanal('whatsapp', true)}
-                className="min-h-[38px] inline-flex items-center gap-2 px-4 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg whitespace-nowrap"
               >
                 <MessageSquare className="w-3.5 h-3.5" />
-                <span>Abrir no WhatsApp</span>
+                <span>Abrir WhatsApp</span>
               </a>
             ) : (
-              <span className="text-xs text-amber-800">
-                Telefone ausente no cadastro — copie a mensagem abaixo para enviar manualmente.
+              <span className="text-[11px] text-amber-800">
+                Telefone ausente — copie o texto abaixo.
               </span>
             )}
             <button
               type="button"
               onClick={() => void handleCopiar(msgWhatsapp, 'Texto do WhatsApp', 'whatsapp')}
-              className="min-h-[38px] inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
             >
               <Copy className="w-3.5 h-3.5" />
-              <span>Copiar mensagem</span>
+              <span>Copiar</span>
             </button>
-            <label className="inline-flex items-center gap-2 text-xs text-slate-600 ml-auto cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={controle.whatsapp}
-                onChange={(e) => onMarcarCanal('whatsapp', e.target.checked)}
-                className="rounded border-slate-300"
-              />
-              Marcar WhatsApp como enviado
-            </label>
           </div>
-          <pre className="bg-white border border-slate-200 rounded-lg p-4 text-xs text-slate-800 whitespace-pre-wrap font-sans leading-relaxed max-h-64 overflow-y-auto">
+          <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={controle.whatsapp}
+              onChange={(e) => onMarcarCanal('whatsapp', e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            Marcar WhatsApp como enviado
+          </label>
+          <pre className="bg-white border border-slate-200 rounded-lg p-3 text-xs text-slate-800 whitespace-pre-wrap font-sans leading-relaxed max-h-52 overflow-y-auto">
             {msgWhatsapp}
           </pre>
         </div>
       )}
 
       {aba === 'email' && (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           <div className="flex flex-wrap items-center gap-2">
             {emailDados.mailtoUrl ? (
               <a
                 href={emailDados.mailtoUrl}
                 onClick={() => onMarcarCanal('email', true)}
-                className="min-h-[38px] inline-flex items-center gap-2 px-4 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap"
               >
                 <Mail className="w-3.5 h-3.5" />
-                <span>Abrir no cliente de E-mail</span>
+                <span>Abrir E-mail</span>
               </a>
             ) : (
-              <span className="text-xs text-amber-800">
-                E-mail ausente no cadastro — copie o assunto e corpo abaixo.
+              <span className="text-[11px] text-amber-800">
+                E-mail ausente — copie o conteúdo abaixo.
               </span>
             )}
             <button
@@ -3280,23 +3961,23 @@ function PainelComunicacaoCandidato({
                   'email'
                 )
               }
-              className="min-h-[38px] inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
             >
               <Copy className="w-3.5 h-3.5" />
-              <span>Copiar assunto e corpo</span>
+              <span>Copiar texto</span>
             </button>
-            <label className="inline-flex items-center gap-2 text-xs text-slate-600 ml-auto cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={controle.email}
-                onChange={(e) => onMarcarCanal('email', e.target.checked)}
-                className="rounded border-slate-300"
-              />
-              Marcar E-mail como enviado
-            </label>
           </div>
-          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2 max-h-64 overflow-y-auto">
-            <p className="text-xs font-semibold text-slate-900 pb-2 border-b border-slate-200">
+          <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={controle.email}
+              onChange={(e) => onMarcarCanal('email', e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            Marcar E-mail como enviado
+          </label>
+          <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2 max-h-52 overflow-y-auto">
+            <p className="text-xs font-semibold text-slate-900 pb-1.5 border-b border-slate-200">
               Assunto: {emailDados.assunto}
             </p>
             <pre className="text-xs text-slate-800 whitespace-pre-wrap font-sans leading-relaxed">
@@ -3307,48 +3988,46 @@ function PainelComunicacaoCandidato({
       )}
 
       {aba === 'telegrama' && (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onBaixarTelegramaIndividual}
-              className="min-h-[38px] inline-flex items-center gap-2 px-4 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap"
             >
               <FileDown className="w-3.5 h-3.5" />
-              <span>Baixar Telegrama Pré-Pago (PDF)</span>
+              <span>PDF Telegrama</span>
             </button>
             <button
               type="button"
               onClick={onEnviarTelegramaDocsPmrc}
-              className="min-h-[38px] inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg whitespace-nowrap"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg whitespace-nowrap"
             >
               <Send className="w-3.5 h-3.5" />
-              <span>Enviar ao Docs PMRC</span>
+              <span>Docs PMRC</span>
             </button>
             <button
               type="button"
               onClick={() => void handleCopiar(textoTelegrama, 'Texto do Telegrama', 'telegrama')}
-              className="min-h-[38px] inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
             >
               <Copy className="w-3.5 h-3.5" />
-              <span>Copiar texto do Telegrama</span>
+              <span>Copiar</span>
             </button>
-            <label className="inline-flex items-center gap-2 text-xs text-slate-600 ml-auto cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={controle.telegrama}
-                onChange={(e) => onMarcarCanal('telegrama', e.target.checked)}
-                className="rounded border-slate-300"
-              />
-              Marcar Telegrama como emitido
-            </label>
           </div>
-          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2">
-            <p className="text-xs text-slate-500">
+          <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={controle.telegrama}
+              onChange={(e) => onMarcarCanal('telegrama', e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            Marcar Telegrama como emitido
+          </label>
+          <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1.5 max-h-52 overflow-y-auto">
+            <p className="text-[11px] text-slate-500">
               Destinatário:{' '}
-              <strong className="text-slate-800">{item.candidato.nome.toUpperCase()}</strong> ·
-              Serviço especial marcado:{' '}
-              <strong className="text-slate-800">Pedido de Confirmação (AR)</strong>
+              <strong className="text-slate-800">{item.candidato.nome.toUpperCase()}</strong> · AR
             </p>
             <p className="text-xs font-mono text-slate-900 leading-relaxed">{textoTelegrama}</p>
           </div>

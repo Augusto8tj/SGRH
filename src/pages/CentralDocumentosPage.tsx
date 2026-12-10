@@ -1,5 +1,18 @@
-import React, { useEffect, useState } from 'react';
-import { Copy, Download, FileJson, FilePlus2, Loader2, Send, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Copy,
+  Download,
+  Eye,
+  FileJson,
+  FilePlus2,
+  FolderArchive,
+  Layers,
+  Loader2,
+  Search,
+  Send,
+  X,
+} from 'lucide-react';
 import type {
   Candidato,
   ConfiguracaoRH,
@@ -12,6 +25,7 @@ import {
   listarConfiguracoesRH,
   listarDocumentosRH,
   registrarAuditoriaLGPD,
+  vincularProtocoloDocsPmrcDocumento,
 } from '../services/rhRepository.ts';
 import {
   ehTipoDocumentoConvocacao,
@@ -27,11 +41,15 @@ import {
 } from '../services/documentEngine.ts';
 import { CATALOGO_MODELOS_PADRAO } from '../services/templatesCatalog.ts';
 import { DocsPmrcBridgeModal } from '../components/DocsPmrcBridgeModal.tsx';
+import { DocumentStudioPanel } from '../components/DocumentStudioPanel.tsx';
+import { PdfPreviewModal } from '../components/PdfOnScreenViewer.tsx';
 import {
   exportarPacoteOfflinePmrcJson,
   inferirCategoriaPmrcPorTipo,
   montarPayloadInicialPmrc,
+  obterRegistroEnvioDocsPmrc,
   type PmrcBridgeDraftInput,
+  type RespostaEnvioDocsPmrc,
 } from '../services/docsPmrcBridge.ts';
 
 interface CentralDocumentosPageProps {
@@ -60,14 +78,28 @@ export function CentralDocumentosPage({
   onNotify,
   onContextSummary,
 }: CentralDocumentosPageProps) {
+  const [abaAtiva, setAbaAtiva] = useState<'estudio' | 'expedientes'>('estudio');
   const [loading, setLoading] = useState(true);
   const [documentos, setDocumentos] = useState<DocumentoRH[]>([]);
   const [candidatos, setCandidatos] = useState<Candidato[]>([]);
   const [configs, setConfigs] = useState<Record<string, ConfiguracaoRH>>({});
+  const [buscaHistorico, setBuscaHistorico] = useState('');
+
   const [modalNovo, setModalNovo] = useState(false);
   const [salvando, setSalvando] = useState(false);
   const [preparandoPmrcId, setPreparandoPmrcId] = useState<string | null>(null);
   const [pmrcDraft, setPmrcDraft] = useState<PmrcBridgeDraftInput | null>(null);
+  const [envioVersao, setEnvioVersao] = useState(0);
+
+  // Estado do visualizador na tela para Expedientes Salvos / Rascunho
+  const [previewDoc, setPreviewDoc] = useState<{
+    blob: Blob;
+    nomeArquivo: string;
+    titulo: string;
+    subtitulo?: string;
+    docItem?: DocumentoRH;
+  } | null>(null);
+  const [carregandoPreviewId, setCarregandoPreviewId] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     modulo: 'concursos' as ModuloRH,
@@ -88,14 +120,16 @@ export function CentralDocumentosPage({
     try {
       const [docs, resCands, cfgs] = await Promise.all([
         listarDocumentosRH(200),
-        listarCandidatosPorFiltro({ apenasConvocados: true }).catch(() => ({ itens: [] as Candidato[] })),
+        listarCandidatosPorFiltro({ apenasConvocados: true }).catch(() => ({
+          itens: [] as Candidato[],
+        })),
         listarConfiguracoesRH(),
       ]);
       setDocumentos(docs);
       setCandidatos(resCands.itens);
       setConfigs(cfgs);
       onContextSummary(
-        `Central de Documentos com ${docs.length} expedientes oficiais prontos para PDF com Brasão e cópia em HTML limpo para o SEI.`
+        `Central de Documentos PMRC com 35 formulários e relatórios oficiais, visualizador de PDF na tela, 4 pacotes ZIP e ${docs.length} expedientes registrados.`
       );
     } catch (err) {
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao carregar documentos.');
@@ -108,7 +142,26 @@ export function CentralDocumentosPage({
     void carregar();
   }, []);
 
-  function preencherModeloConvocacao(candId: string, numero: string, seiNup: string, evento: string, secretaria: string) {
+  const documentosFiltrados = useMemo(() => {
+    const termo = buscaHistorico.trim().toLowerCase();
+    if (!termo) return documentos;
+    return documentos.filter(
+      (d) =>
+        d.tipoDocumento.toLowerCase().includes(termo) ||
+        d.assunto.toLowerCase().includes(termo) ||
+        (d.candidatoNome || '').toLowerCase().includes(termo) ||
+        (d.seiNup || '').toLowerCase().includes(termo) ||
+        (d.numero || '').toLowerCase().includes(termo)
+    );
+  }, [documentos, buscaHistorico]);
+
+  function preencherModeloConvocacao(
+    candId: string,
+    numero: string,
+    seiNup: string,
+    evento: string,
+    secretaria: string
+  ) {
     const cand = candidatos.find((c) => c.id === candId);
     const base =
       CATALOGO_MODELOS_PADRAO.find((t) => t.codigo === 'convocacao_oficial_sei')?.corpoTemplate ??
@@ -164,6 +217,7 @@ export function CentralDocumentosPage({
       });
 
       setModalNovo(false);
+      setAbaAtiva('expedientes');
       onNotify(
         'sucesso',
         cand && ehTipoDocumentoConvocacao(form.tipoDocumento)
@@ -216,6 +270,58 @@ export function CentralDocumentosPage({
     return { blob, nomeArquivo, titulo };
   }
 
+  async function handleVisualizarPdfItem(docItem: DocumentoRH) {
+    setCarregandoPreviewId(docItem.id || 'item');
+    try {
+      const { blob, nomeArquivo, titulo } = await gerarPdfDocumentoItem(docItem);
+      setPreviewDoc({
+        blob,
+        nomeArquivo,
+        titulo,
+        subtitulo: docItem.assunto,
+        docItem,
+      });
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao visualizar PDF.');
+    } finally {
+      setCarregandoPreviewId(null);
+    }
+  }
+
+  async function handleVisualizarRascunhoModal() {
+    if (!form.assunto.trim() && !form.textoHtml.trim()) {
+      onNotify('erro', 'Preencha ao menos o Assunto ou Corpo do documento para pré-visualizar.');
+      return;
+    }
+    setCarregandoPreviewId('rascunho_modal');
+    try {
+      const cand = candidatos.find((c) => c.id === form.candidatoId);
+      const { blob, nomeArquivo, titulo } = await gerarPdfDocumentoItem({
+        id: 'rascunho',
+        modulo: form.modulo,
+        tipoDocumento: form.tipoDocumento,
+        numero: form.numero || undefined,
+        ano: form.ano,
+        seiNup: form.seiNup || undefined,
+        secretaria: form.secretaria || cand?.secretariaDestino || undefined,
+        assunto: form.assunto || form.tipoDocumento,
+        textoHtml: form.textoHtml || form.assunto,
+        dataEmissao: form.dataEmissao || hojeISO(),
+        status: 'rascunho',
+      });
+      setPreviewDoc({
+        blob,
+        nomeArquivo,
+        titulo,
+        subtitulo: form.assunto || 'Pré-visualização do rascunho',
+      });
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao gerar pré-visualização.');
+    } finally {
+      setCarregandoPreviewId(null);
+    }
+  }
+
   async function handleBaixarPdf(docItem: DocumentoRH) {
     const { blob, nomeArquivo } = await gerarPdfDocumentoItem(docItem);
     baixarBlob(blob, nomeArquivo);
@@ -237,11 +343,16 @@ export function CentralDocumentosPage({
       : undefined;
     return {
       idExterno: docItem.id || `SGRH-DOC-${Date.now()}`,
+      documentoRhId:
+        docItem.id && !docItem.id.startsWith('SGRH-NEW-') && docItem.id !== 'rascunho'
+          ? docItem.id
+          : undefined,
       numeroExterno: docItem.numero ? `${docItem.numero}/${docItem.ano}` : String(docItem.ano),
       titulo,
       assunto: docItem.assunto,
       processoSei: docItem.seiNup || '',
-      secretaria: docItem.secretaria || cand?.secretariaDestino || 'Secretaria Municipal de Administração',
+      secretaria:
+        docItem.secretaria || cand?.secretariaDestino || 'Secretaria Municipal de Administração',
       categoriaOrigem: inferido.categoriaOrigem,
       tipoDocumentoSugerido: inferido.tipoDocumentoSugerido,
       servidorAlvo: {
@@ -253,8 +364,10 @@ export function CentralDocumentosPage({
       conteudoTexto: docItem.textoHtml || docItem.assunto,
       dadosEstruturados: {
         tipoMovimentacao: docItem.tipoDocumento,
-        lotacao: docItem.secretaria || cand?.secretariaDestino || 'Secretaria Municipal de Administração',
-        vinculo: docItem.modulo === 'estagios' ? 'Estagiário (Lei 11.788/2008)' : 'Estatutário Efetivo',
+        lotacao:
+          docItem.secretaria || cand?.secretariaDestino || 'Secretaria Municipal de Administração',
+        vinculo:
+          docItem.modulo === 'estagios' ? 'Estagiário (Lei 11.788/2008)' : 'Estatutário Efetivo',
       },
       pdfNomeArquivo: nomeArquivo,
       pdfBlob: blob,
@@ -270,6 +383,37 @@ export function CentralDocumentosPage({
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao preparar envio ao Docs PMRC.');
     } finally {
       setPreparandoPmrcId(null);
+    }
+  }
+
+  async function handleExportarJsonDocumento(docItem: DocumentoRH) {
+    setPreparandoPmrcId(`json_${docItem.id || 'item'}`);
+    try {
+      const draft = await montarDraftPmrcDeDocumento(docItem);
+      const res = await exportarPacoteOfflinePmrcJson(montarPayloadInicialPmrc(draft), draft.pdfBlob);
+      onNotify(
+        'sucesso',
+        `Pacote offline ${res.nomeArquivo} baixado (${
+          res.incluiuPdfBase64 ? 'com PDF embutido' : 'metadados + texto'
+        }).`
+      );
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao exportar pacote .pmrc.json.');
+    } finally {
+      setPreparandoPmrcId(null);
+    }
+  }
+
+  function handleEnviadoSucessoDocsPmrc(resp: RespostaEnvioDocsPmrc, draft: PmrcBridgeDraftInput) {
+    setEnvioVersao((v) => v + 1);
+    if (draft.documentoRhId && resp.protocolo) {
+      const docId = draft.documentoRhId;
+      setDocumentos((prev) =>
+        prev.map((d) => (d.id === docId ? { ...d, externalDocId: resp.protocolo } : d))
+      );
+      void vincularProtocoloDocsPmrcDocumento(docId, resp.protocolo).catch(() => {
+        // protocolo já preservado localmente
+      });
     }
   }
 
@@ -316,119 +460,219 @@ export function CentralDocumentosPage({
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-5">
+      {/* Cabeçalho da Central + Navegação entre Estúdio e Histórico */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h2 className="text-base font-semibold text-slate-900">
-            Central de Expedientes Oficiais &amp; Integração SEI
+          <h2 className="text-lg font-bold text-slate-900">
+            Central de Documentos, Formulários &amp; Relatórios PMRC
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Convocações atualizam o cadastro do candidato automaticamente (regra corrigida do
-            Access). Exporte em PDF com Brasão ou copie em HTML limpo para o SEI.
+            35 formulários e relatórios institucionais com visualizador de PDF na tela, kits ZIP em
+            1 clique, preenchimento automático e cópia limpa para o SEI.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setModalNovo(true)}
-          className="min-h-[40px] px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2 whitespace-nowrap shrink-0"
-        >
-          <FilePlus2 className="w-4 h-4" />
-          Emitir expediente
-        </button>
-      </div>
 
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                <th className="py-3 px-4">Tipo / Número</th>
-                <th className="py-3 px-4">Assunto / Vinculação</th>
-                <th className="py-3 px-4">SEI (NUP)</th>
-                <th className="py-3 px-4">Emissão</th>
-                <th className="py-3 px-4 text-right">Exportar</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
-              {loading ? (
-                <tr>
-                  <td colSpan={5} className="py-10 text-center text-slate-500">
-                    Carregando expedientes...
-                  </td>
-                </tr>
-              ) : documentos.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="py-10 text-center text-slate-500">
-                    Nenhum expediente emitido ainda. Clique em "Emitir expediente" para gerar sua
-                    primeira convocação, ofício ou memorando.
-                  </td>
-                </tr>
-              ) : (
-                documentos.map((d) => (
-                  <tr key={d.id} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4">
-                      <p className="font-medium text-slate-900">{d.tipoDocumento}</p>
-                      <p className="text-xs font-mono text-slate-500">
-                        {d.numero ? `Nº ${d.numero}/${d.ano}` : d.ano} · {d.modulo}
-                      </p>
-                    </td>
-                    <td className="py-3 px-4">
-                      <p className="text-slate-900">{d.assunto}</p>
-                      {d.candidatoNome && (
-                        <p className="text-xs text-slate-500">
-                          Candidato: {d.candidatoNome}
-                          {d.secretaria ? ` · ${d.secretaria}` : ''}
-                        </p>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-600 tabular-nums">
-                      {d.seiNup || '—'}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-600 tabular-nums">
-                      {formatarDataBR(d.dataEmissao)}
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => handleCopiarSEI(d)}
-                          className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                          HTML SEI
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleBaixarPdf(d)}
-                          className="px-2.5 py-1.5 text-xs font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          PDF Brasão
-                        </button>
-                        <button
-                          type="button"
-                          disabled={preparandoPmrcId === d.id}
-                          onClick={() => void handleAbrirDocsPmrc(d)}
-                          className="px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
-                        >
-                          {preparandoPmrcId === d.id ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Send className="w-3.5 h-3.5" />
-                          )}
-                          Docs PMRC
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex bg-slate-100 p-1 rounded-lg border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setAbaAtiva('estudio')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 transition-colors ${
+                abaAtiva === 'estudio'
+                  ? 'bg-white text-blue-950 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Estúdio &amp; Visualizador (35)
+            </button>
+            <button
+              type="button"
+              onClick={() => setAbaAtiva('expedientes')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 transition-colors ${
+                abaAtiva === 'expedientes'
+                  ? 'bg-white text-blue-950 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <FolderArchive className="w-3.5 h-3.5" />
+              Expedientes Salvos ({documentos.length})
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setModalNovo(true)}
+            className="min-h-[38px] px-3.5 py-2 bg-blue-900 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <FilePlus2 className="w-4 h-4" />
+            Expediente livre
+          </button>
         </div>
       </div>
 
-      {/* Modal Emitir Expediente */}
+      {/* ABA 1: ESTÚDIO COMPLETO DE FORMULÁRIOS E VISUALIZADOR DE PDF NA TELA */}
+      {abaAtiva === 'estudio' && (
+        <DocumentStudioPanel
+          candidatosIniciais={candidatos}
+          configs={configs}
+          onNotify={onNotify}
+          onDocumentoRegistrado={carregar}
+          onAbrirDocsPmrc={(draft) => setPmrcDraft(draft)}
+          envioVersao={envioVersao}
+        />
+      )}
+
+      {/* ABA 2: HISTÓRICO DE EXPEDIENTES SALVOS NO FIRESTORE */}
+      {abaAtiva === 'expedientes' && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs font-semibold text-slate-700">
+              Expedientes emitidos e registrados ({documentosFiltrados.length})
+            </p>
+            <div className="relative w-full sm:w-72">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                value={buscaHistorico}
+                onChange={(e) => setBuscaHistorico(e.target.value)}
+                placeholder="Buscar por tipo, assunto, candidato ou SEI..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/60 text-xs font-semibold text-slate-600">
+                  <th className="py-3 px-4">Tipo / Número</th>
+                  <th className="py-3 px-4">Assunto / Vinculação</th>
+                  <th className="py-3 px-4">SEI (NUP)</th>
+                  <th className="py-3 px-4">Emissão</th>
+                  <th className="py-3 px-4 text-right">Visualizar &amp; Exportar</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {loading ? (
+                  <tr>
+                    <td colSpan={5} className="py-10 text-center text-slate-500">
+                      Carregando expedientes...
+                    </td>
+                  </tr>
+                ) : documentosFiltrados.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-10 text-center text-slate-500">
+                      Nenhum expediente encontrado. Use o Estúdio para gerar e registrar documentos
+                      ou clique em "Expediente livre".
+                    </td>
+                  </tr>
+                ) : (
+                  documentosFiltrados.map((d) => {
+                    void envioVersao;
+                    const protocoloEnviado =
+                      d.externalDocId || (d.id ? obterRegistroEnvioDocsPmrc(d.id)?.protocolo : null);
+                    return (
+                    <tr key={d.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4">
+                        <p className="font-medium text-slate-900">{d.tipoDocumento}</p>
+                        <p className="text-xs font-mono text-slate-500">
+                          {d.numero ? `Nº ${d.numero}/${d.ano}` : d.ano} · {d.modulo}
+                        </p>
+                      </td>
+                      <td className="py-3 px-4">
+                        <p className="text-slate-900">{d.assunto}</p>
+                        {d.candidatoNome && (
+                          <p className="text-xs text-slate-500">
+                            Candidato: {d.candidatoNome}
+                            {d.secretaria ? ` · ${d.secretaria}` : ''}
+                          </p>
+                        )}
+                        {protocoloEnviado && (
+                          <p className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 rounded">
+                            <CheckCircle2 className="w-3 h-3 text-emerald-700" />
+                            Enviado ao Docs PMRC (Prot.{' '}
+                            <span className="font-mono">{protocoloEnviado}</span>)
+                          </p>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600 tabular-nums">
+                        {d.seiNup || '—'}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600 tabular-nums">
+                        {formatarDataBR(d.dataEmissao)}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={carregandoPreviewId === d.id}
+                            onClick={() => void handleVisualizarPdfItem(d)}
+                            className="px-2.5 py-1.5 text-xs font-semibold text-blue-950 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            {carregandoPreviewId === d.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                            Visualizar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCopiarSEI(d)}
+                            className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            HTML SEI
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleBaixarPdf(d)}
+                            className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            PDF
+                          </button>
+                          <button
+                            type="button"
+                            disabled={preparandoPmrcId === d.id}
+                            onClick={() => void handleAbrirDocsPmrc(d)}
+                            className="px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            {preparandoPmrcId === d.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Send className="w-3.5 h-3.5" />
+                            )}
+                            Docs PMRC
+                          </button>
+                          <button
+                            type="button"
+                            disabled={preparandoPmrcId === `json_${d.id}`}
+                            onClick={() => void handleExportarJsonDocumento(d)}
+                            title="Exportar pacote offline .pmrc.json"
+                            className="px-2 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 disabled:opacity-50 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            {preparandoPmrcId === `json_${d.id}` ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <FileJson className="w-3.5 h-3.5" />
+                            )}
+                            .pmrc.json
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Emitir Expediente Livre */}
       {modalNovo && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto">
@@ -575,25 +819,38 @@ export function CentralDocumentosPage({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    disabled={carregandoPreviewId === 'rascunho_modal'}
+                    onClick={() => void handleVisualizarRascunhoModal()}
+                    className="px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    {carregandoPreviewId === 'rascunho_modal' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                    Visualizar PDF
+                  </button>
+                  <button
+                    type="button"
                     disabled={preparandoPmrcId === 'novo_modal'}
                     onClick={() => void handleAbrirDocsPmrcNovoRascunho(false)}
-                    className="px-3.5 py-2 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+                    className="px-3 py-2 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
                   >
                     {preparandoPmrcId === 'novo_modal' ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <Send className="w-3.5 h-3.5" />
                     )}
-                    Enviar ao Docs PMRC
+                    Docs PMRC
                   </button>
                   <button
                     type="button"
                     disabled={preparandoPmrcId === 'novo_modal'}
                     onClick={() => void handleAbrirDocsPmrcNovoRascunho(true)}
-                    className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+                    className="px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
                   >
                     <FileJson className="w-3.5 h-3.5" />
-                    Exportar (.pmrc.json)
+                    .pmrc.json
                   </button>
                 </div>
 
@@ -620,11 +877,47 @@ export function CentralDocumentosPage({
         </div>
       )}
 
+      {/* Modal de Pré-visualização de PDF na Tela (Histórico / Rascunho) */}
+      <PdfPreviewModal
+        aberto={Boolean(previewDoc)}
+        blob={previewDoc?.blob ?? null}
+        nomeArquivo={previewDoc?.nomeArquivo ?? 'documento_pmrc.pdf'}
+        titulo={previewDoc?.titulo ?? 'Documento Oficial PMRC'}
+        subtitulo={previewDoc?.subtitulo}
+        onCopiarSei={
+          previewDoc?.docItem ? () => void handleCopiarSEI(previewDoc.docItem!) : undefined
+        }
+        onEnviarDocsPmrc={
+          previewDoc?.docItem
+            ? () => {
+                const alvo = previewDoc.docItem!;
+                setPreviewDoc(null);
+                void handleAbrirDocsPmrc(alvo);
+              }
+            : undefined
+        }
+        onExportarPacoteJson={
+          previewDoc?.docItem
+            ? () => void handleExportarJsonDocumento(previewDoc.docItem!)
+            : undefined
+        }
+        protocoloDocsPmrc={
+          previewDoc?.docItem
+            ? previewDoc.docItem.externalDocId ||
+              (previewDoc.docItem.id
+                ? obterRegistroEnvioDocsPmrc(previewDoc.docItem.id)?.protocolo
+                : null)
+            : null
+        }
+        onClose={() => setPreviewDoc(null)}
+      />
+
       <DocsPmrcBridgeModal
         aberto={Boolean(pmrcDraft)}
         draft={pmrcDraft}
         onClose={() => setPmrcDraft(null)}
         onNotify={onNotify}
+        onEnviadoSucesso={handleEnviadoSucessoDocsPmrc}
       />
     </div>
   );

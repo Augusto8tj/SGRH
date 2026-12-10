@@ -28,7 +28,7 @@ import { NAV_ITEMS, SidebarLayout, type NavSectionId } from './components/Sideba
 import { AssistantDrawer } from './components/AssistantDrawer.tsx';
 import { ToastBanner, type ToastMessage } from './components/ToastBanner.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
-import { LocalPhotosProvider } from './contexts/LocalPhotosContext.tsx';
+import { DrivePhotosProvider } from './contexts/DrivePhotosContext.tsx';
 import { ThemeProvider } from './contexts/ThemeContext.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { ConvocacoesPage } from './pages/ConvocacoesPage.tsx';
@@ -383,10 +383,10 @@ export default function App() {
   return (
     <ErrorBoundary>
       <ThemeProvider>
-        <LocalPhotosProvider>
+        <DrivePhotosProvider>
           <SgrhApplication />
           <OfflineIndicator />
-        </LocalPhotosProvider>
+        </DrivePhotosProvider>
       </ThemeProvider>
     </ErrorBoundary>
   );

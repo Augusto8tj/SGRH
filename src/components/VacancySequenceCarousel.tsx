@@ -21,6 +21,8 @@ import {
 import type { Candidato, StatusCandidato, TipoConvocacao } from '../types/database.ts';
 import type { AtualizacaoConvocacaoInput } from '../services/rhRepository.ts';
 import {
+  aplicarTagListaObservacoes,
+  extrairTagListaExplicita,
   LABEL_LISTA_CONVOCACAO,
   SIGLA_LISTA_CONVOCACAO,
   type ListaConvocacao,
@@ -129,6 +131,14 @@ function criarFormDeCandidato(
   itemLote?: ProximoSlotPreview['itemLote']
 ): AtualizacaoConvocacaoInput {
   return {
+    nome: cand.nome || '',
+    editalCodigo: cand.editalCodigo || '',
+    cargoNome: cand.cargoNome || '',
+    inscricao: cand.inscricao || '',
+    posicaoAmpla: cand.posicaoAmpla ?? null,
+    posicaoCotaRacial: cand.posicaoCotaRacial ?? null,
+    posicaoPcd: cand.posicaoPcd ?? null,
+    notaFinal: cand.notaFinal ?? null,
     status: cand.status,
     convocado: Boolean(cand.convocado),
     compareceu: Boolean(cand.compareceu),
@@ -169,7 +179,17 @@ export function VacancySequenceCarousel({
   const [slotSelecionado, setSlotSelecionado] = useState<ProximoSlotPreview | null>(null);
   const [candidatoEditando, setCandidatoEditando] = useState<Candidato | null>(null);
   const [formEdicao, setFormEdicao] = useState<AtualizacaoConvocacaoInput | null>(null);
+  const [listaEdicao, setListaEdicao] = useState<ListaConvocacao | 'auto'>('auto');
   const [salvandoEdicao, setSalvandoEdicao] = useState(false);
+
+  // Mantém o modal sincronizado quando os slots são recalculados após salvar ou adicionar ao lote
+  useEffect(() => {
+    if (!slotSelecionado || candidatoEditando) return;
+    const atualizado = slots.find((s) => s.vagaNumero === slotSelecionado.vagaNumero);
+    if (atualizado && atualizado !== slotSelecionado) {
+      setSlotSelecionado(atualizado);
+    }
+  }, [slots, slotSelecionado, candidatoEditando]);
 
   const centralizarVagaAtual = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const container = scrollRef.current;
@@ -266,12 +286,14 @@ export function VacancySequenceCarousel({
   function iniciarEdicao(cand: Candidato, itemLote?: ProximoSlotPreview['itemLote']) {
     setCandidatoEditando(cand);
     setFormEdicao(criarFormDeCandidato(cand, itemLote));
+    setListaEdicao(extrairTagListaExplicita(cand.observacoes) ?? 'auto');
   }
 
   function cancelarEdicao() {
     if (salvandoEdicao) return;
     setCandidatoEditando(null);
     setFormEdicao(null);
+    setListaEdicao('auto');
   }
 
   function handleAlterarStatusEdicao(novoStatus: StatusCandidato) {
@@ -344,10 +366,34 @@ export function VacancySequenceCarousel({
     if (!candidatoEditando || !formEdicao || !onSalvarEdicaoCandidato) return;
     setSalvandoEdicao(true);
     try {
-      await onSalvarEdicaoCandidato(candidatoEditando, formEdicao);
+      const dadosComLista: AtualizacaoConvocacaoInput = {
+        ...formEdicao,
+        observacoes: aplicarTagListaObservacoes(formEdicao.observacoes, listaEdicao),
+      };
+      await onSalvarEdicaoCandidato(candidatoEditando, dadosComLista);
       const atualizado: Candidato = {
         ...candidatoEditando,
-        ...formEdicao,
+        ...dadosComLista,
+        nome: dadosComLista.nome?.trim() || candidatoEditando.nome,
+        editalCodigo: dadosComLista.editalCodigo?.trim() || candidatoEditando.editalCodigo,
+        cargoNome: dadosComLista.cargoNome?.trim() || candidatoEditando.cargoNome,
+        inscricao: dadosComLista.inscricao?.trim() ?? candidatoEditando.inscricao,
+        posicaoAmpla:
+          dadosComLista.posicaoAmpla && dadosComLista.posicaoAmpla > 0
+            ? dadosComLista.posicaoAmpla
+            : undefined,
+        posicaoCotaRacial:
+          dadosComLista.posicaoCotaRacial && dadosComLista.posicaoCotaRacial > 0
+            ? dadosComLista.posicaoCotaRacial
+            : undefined,
+        posicaoPcd:
+          dadosComLista.posicaoPcd && dadosComLista.posicaoPcd > 0
+            ? dadosComLista.posicaoPcd
+            : undefined,
+        notaFinal:
+          typeof dadosComLista.notaFinal === 'number' && dadosComLista.notaFinal >= 0
+            ? dadosComLista.notaFinal
+            : undefined,
       };
       setSlotSelecionado((prev) => {
         if (!prev) return prev;
@@ -364,6 +410,7 @@ export function VacancySequenceCarousel({
       });
       setCandidatoEditando(null);
       setFormEdicao(null);
+      setListaEdicao('auto');
     } catch {
       // erro já notificado pelo handler pai; mantém o formulário aberto para correção
     } finally {
@@ -420,7 +467,7 @@ export function VacancySequenceCarousel({
           <button
             type="button"
             onClick={() => centralizarVagaAtual('smooth')}
-            className="px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors whitespace-nowrap tabular-nums"
+            className="min-h-[38px] sm:min-h-[32px] px-3 sm:px-2.5 py-1.5 sm:py-1 text-xs sm:text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg sm:rounded-md transition-colors whitespace-nowrap tabular-nums"
           >
             Ir para {proximaVagaNumero}ª vaga
           </button>
@@ -428,7 +475,7 @@ export function VacancySequenceCarousel({
             type="button"
             onClick={() => rolarCarrossel(-1)}
             aria-label="Rolar vagas para a esquerda"
-            className="p-1.5 text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-100 border border-slate-200 rounded-md transition-colors"
+            className="min-h-[38px] min-w-[38px] sm:min-h-[32px] sm:min-w-[32px] inline-flex items-center justify-center text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg sm:rounded-md transition-colors"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
@@ -436,21 +483,21 @@ export function VacancySequenceCarousel({
             type="button"
             onClick={() => rolarCarrossel(1)}
             aria-label="Rolar vagas para a direita"
-            className="p-1.5 text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-100 border border-slate-200 rounded-md transition-colors"
+            className="min-h-[38px] min-w-[38px] sm:min-h-[32px] sm:min-w-[32px] inline-flex items-center justify-center text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg sm:rounded-md transition-colors"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* Trilha arrastável do carrossel */}
+      {/* Trilha arrastável do carrossel (suporte nativo a toque no celular e arraste no mouse) */}
       <div
         ref={scrollRef}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={encerrarArraste}
         onMouseLeave={encerrarArraste}
-        className={`flex gap-2.5 overflow-x-auto pb-2 pt-0.5 select-none tabular-nums ${
+        className={`flex gap-2.5 overflow-x-auto pb-2 pt-0.5 select-none tabular-nums snap-x snap-proximity sm:snap-none touch-pan-x ${
           arrastando ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >
@@ -498,7 +545,7 @@ export function VacancySequenceCarousel({
               ref={slot.atual ? activeCardRef : undefined}
               type="button"
               onClick={() => handleClickCard(slot)}
-              className={`w-[196px] sm:w-[208px] shrink-0 rounded-lg border p-3 text-left flex flex-col justify-between gap-2 transition-colors ${cardClass}`}
+              className={`w-[208px] sm:w-[212px] shrink-0 snap-start rounded-xl sm:rounded-lg border p-3 text-left flex flex-col justify-between gap-2 transition-colors ${cardClass}`}
             >
               {/* Cabeçalho do card: número da vaga + lista + status */}
               <div className="flex items-center justify-between gap-1.5">
@@ -596,18 +643,23 @@ export function VacancySequenceCarousel({
         })}
       </div>
 
-      {/* Modal de Detalhes & Edição Rápida da Vaga / Convocação */}
+      {/* Modal de Detalhes & Edição Rápida da Vaga / Convocação (Bottom Sheet no celular) */}
       {slotModal && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={fecharModal}
         >
           <div
-            className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-hidden flex flex-col"
+            className="bg-white border border-slate-200 rounded-t-2xl sm:rounded-xl shadow-2xl max-w-2xl w-full max-h-[92vh] sm:max-h-[90vh] overflow-hidden flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
+            {/* Alça visual no celular */}
+            <div className="sm:hidden pt-2.5 pb-1 bg-slate-50 flex justify-center">
+              <span className="w-10 h-1 bg-slate-300 rounded-full" aria-hidden="true" />
+            </div>
+
             {/* Cabeçalho do Modal */}
-            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-3">
+            <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-xs font-mono font-semibold text-blue-900">
                   {slotModal.vagaNumero}ª Vaga · {LABEL_LISTA_CONVOCACAO[slotModal.listaEfetiva]}
@@ -629,29 +681,180 @@ export function VacancySequenceCarousel({
                 disabled={salvandoEdicao}
                 onClick={fecharModal}
                 aria-label="Fechar detalhes da vaga"
-                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 disabled:opacity-40 rounded-lg shrink-0"
+                className="min-h-[40px] min-w-[40px] sm:min-h-[32px] sm:min-w-[32px] inline-flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 disabled:opacity-40 rounded-lg shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {/* Corpo Rolável */}
-            <div className="p-5 overflow-y-auto space-y-5 text-sm">
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-5 text-sm">
               {emModoEdicao && candidatoEditando && formEdicao ? (
                 <form
                   id="form-edicao-vaga-card"
                   onSubmit={(e) => void handleSubmitEdicao(e)}
                   className="space-y-4"
                 >
-                  <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-4 space-y-4">
+                  {/* Bloco 1: Dados cadastrais e classificação (acerto de erros de importação) */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3.5">
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-bold text-blue-950 inline-flex items-center gap-1.5">
+                      <p className="text-xs font-bold text-slate-900 inline-flex items-center gap-1.5">
                         <Edit3 className="w-4 h-4 text-blue-900" />
-                        Editar informações e status da convocação
+                        Dados cadastrais e classificação no concurso
                       </p>
                       <span className="text-[11px] font-mono text-slate-600 tabular-nums">
                         CPF {candidatoEditando.cpfMascarado}
                       </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div className="sm:col-span-2">
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Nome completo *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          minLength={2}
+                          maxLength={180}
+                          value={formEdicao.nome ?? ''}
+                          onChange={(e) => setFormEdicao({ ...formEdicao, nome: e.target.value })}
+                          className="w-full min-h-[38px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Edital / Concurso *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          maxLength={160}
+                          value={formEdicao.editalCodigo ?? ''}
+                          onChange={(e) =>
+                            setFormEdicao({ ...formEdicao, editalCodigo: e.target.value })
+                          }
+                          className="w-full min-h-[38px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">Cargo *</label>
+                        <input
+                          type="text"
+                          required
+                          minLength={2}
+                          maxLength={180}
+                          value={formEdicao.cargoNome ?? ''}
+                          onChange={(e) =>
+                            setFormEdicao({ ...formEdicao, cargoNome: e.target.value })
+                          }
+                          className="w-full min-h-[38px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">Inscrição</label>
+                        <input
+                          type="text"
+                          maxLength={40}
+                          value={formEdicao.inscricao ?? ''}
+                          onChange={(e) =>
+                            setFormEdicao({ ...formEdicao, inscricao: e.target.value })
+                          }
+                          placeholder="Número de inscrição"
+                          className="w-full min-h-[38px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">Nota final</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          max={10000}
+                          value={formEdicao.notaFinal ?? ''}
+                          onChange={(e) =>
+                            setFormEdicao({
+                              ...formEdicao,
+                              notaFinal: e.target.value === '' ? null : Number(e.target.value),
+                            })
+                          }
+                          placeholder="Ex: 78.50"
+                          className="w-full min-h-[38px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2.5 text-xs pt-1">
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Pos. Ampla (A.C.)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={1000000}
+                          value={formEdicao.posicaoAmpla ?? ''}
+                          onChange={(e) =>
+                            setFormEdicao({
+                              ...formEdicao,
+                              posicaoAmpla: e.target.value === '' ? null : Number(e.target.value),
+                            })
+                          }
+                          placeholder="—"
+                          className="w-full min-h-[38px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Pos. Cota Racial
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={1000000}
+                          value={formEdicao.posicaoCotaRacial ?? ''}
+                          onChange={(e) =>
+                            setFormEdicao({
+                              ...formEdicao,
+                              posicaoCotaRacial:
+                                e.target.value === '' ? null : Number(e.target.value),
+                            })
+                          }
+                          placeholder="—"
+                          className="w-full min-h-[38px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">Pos. PcD</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={1000000}
+                          value={formEdicao.posicaoPcd ?? ''}
+                          onChange={(e) =>
+                            setFormEdicao({
+                              ...formEdicao,
+                              posicaoPcd: e.target.value === '' ? null : Number(e.target.value),
+                            })
+                          }
+                          placeholder="—"
+                          className="w-full min-h-[38px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Bloco 2: Informações e status da convocação */}
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-4 space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-blue-950 inline-flex items-center gap-1.5">
+                        <CalendarClock className="w-4 h-4 text-blue-900" />
+                        Informações e status da convocação
+                      </p>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -686,11 +889,46 @@ export function VacancySequenceCarousel({
                               tipoConvocacao: e.target.value as TipoConvocacao,
                             })
                           }
-                          className="w-full min-h-[38px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                          className="w-full min-h-[42px] sm:min-h-[38px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
                         >
                           <option value="efetiva">Efetiva (Concurso Público)</option>
                           <option value="temporaria">Temporária (PSS / Contrato)</option>
                           <option value="nao_convocado">Não convocado</option>
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Lista da vaga ocupada (Ampla / Cota / PcD)
+                        </label>
+                        <select
+                          value={listaEdicao}
+                          onChange={(e) =>
+                            setListaEdicao(e.target.value as ListaConvocacao | 'auto')
+                          }
+                          className="w-full min-h-[42px] sm:min-h-[38px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                        >
+                          <option value="auto">
+                            Automática (definir pela classificação e regra de alternância)
+                          </option>
+                          <option value="ampla">
+                            Ampla Concorrência (A.C.)
+                            {candidatoEditando.posicaoAmpla
+                              ? ` — ${candidatoEditando.posicaoAmpla}º`
+                              : ''}
+                          </option>
+                          <option value="cota_racial">
+                            Cota Racial (20%)
+                            {candidatoEditando.posicaoCotaRacial
+                              ? ` — ${candidatoEditando.posicaoCotaRacial}º`
+                              : ''}
+                          </option>
+                          <option value="pcd">
+                            Pessoa com Deficiência (PcD)
+                            {candidatoEditando.posicaoPcd
+                              ? ` — ${candidatoEditando.posicaoPcd}º`
+                              : ''}
+                          </option>
                         </select>
                       </div>
 
@@ -884,21 +1122,36 @@ export function VacancySequenceCarousel({
               ) : candModal ? (
                 <>
                   {/* Identificação e Classificação nas 3 Listas */}
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                  <div className="flex flex-col sm:flex-row sm:items-start gap-4">
                     <CandidatePhotoAvatar
                       candidato={candModal}
                       size="lg"
+                      autoLoad
                       onOpenViewer={onAbrirFoto ? () => onAbrirFoto(candModal) : undefined}
                     />
                     <div className="min-w-0 flex-1 space-y-1">
-                      <p className="text-xs font-semibold text-slate-500">
-                        {candModal.cargoNome} · {candModal.editalCodigo}
-                      </p>
-                      <p className="text-xs font-mono text-slate-600 tabular-nums">
-                        CPF {candModal.cpfMascarado}
-                        {candModal.inscricao ? ` · Inscrição ${candModal.inscricao}` : ''}
-                        {candModal.notaFinal ? ` · Nota ${candModal.notaFinal}` : ''}
-                      </p>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="text-xs font-semibold text-slate-500 break-words">
+                            {candModal.cargoNome} · {candModal.editalCodigo}
+                          </p>
+                          <p className="text-xs font-mono text-slate-600 tabular-nums">
+                            CPF {candModal.cpfMascarado}
+                            {candModal.inscricao ? ` · Inscrição ${candModal.inscricao}` : ''}
+                            {candModal.notaFinal ? ` · Nota ${candModal.notaFinal}` : ''}
+                          </p>
+                        </div>
+                        {podeEditar && (
+                          <button
+                            type="button"
+                            onClick={() => iniciarEdicao(candModal, slotModal.itemLote)}
+                            className="min-h-[34px] px-2.5 py-1 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>Editar cadastro</span>
+                          </button>
+                        )}
+                      </div>
                       <div className="grid grid-cols-3 gap-2 pt-2 tabular-nums">
                         <div className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
                           <p className="text-[11px] text-slate-500">Ampla (A.C.)</p>

@@ -535,17 +535,102 @@ function candidatoDesistiuOuFaltou(c: Candidato): boolean {
   );
 }
 
-export function inferirListaOrigemCandidato(c: Candidato): ListaConvocacao {
-  const obs = (c.observacoes || '').toLowerCase();
+const TAG_LISTA_REGEX = /\[lista:(ampla|cota_racial|pcd)\]/gi;
+
+export function extrairTagListaExplicita(observacoes?: string): ListaConvocacao | null {
+  const obs = (observacoes || '').toLowerCase();
   if (obs.includes('[lista:pcd]')) return 'pcd';
   if (obs.includes('[lista:cota_racial]')) return 'cota_racial';
   if (obs.includes('[lista:ampla]')) return 'ampla';
+  return null;
+}
+
+export function aplicarTagListaObservacoes(
+  observacoes: string,
+  lista: ListaConvocacao | 'auto'
+): string {
+  const limpa = (observacoes || '')
+    .replace(TAG_LISTA_REGEX, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (lista === 'auto') return limpa;
+  const tag = `[lista:${lista}]`;
+  return (limpa ? `${limpa}\n${tag}` : tag).slice(0, 1980);
+}
+
+export function inferirListaOrigemCandidato(
+  c: Candidato,
+  candidatosCargo?: Candidato[]
+): ListaConvocacao {
+  const explicita = extrairTagListaExplicita(c.observacoes);
+  if (explicita) return explicita;
 
   const temPcd = typeof c.posicaoPcd === 'number' && c.posicaoPcd > 0;
   const temCota = typeof c.posicaoCotaRacial === 'number' && c.posicaoCotaRacial > 0;
   const temAmpla = typeof c.posicaoAmpla === 'number' && c.posicaoAmpla > 0;
-  if (temPcd && !temAmpla) return 'pcd';
-  if (temCota && !temAmpla) return 'cota_racial';
+
+  if (!temPcd && !temCota) return 'ampla';
+  if (temPcd && !temAmpla && !temCota) return 'pcd';
+  if (temCota && !temAmpla && !temPcd) return 'cota_racial';
+
+  // Candidato inscrito simultaneamente na Ampla e em Cota/PcD (padrão real do concurso):
+  // Quando temos o contexto do cargo, comparamos quantos candidatos AINDA NÃO CONVOCADOS
+  // existem à frente dele na Ampla vs na lista reservada. Se há candidatos não convocados
+  // na Ampla com classificação melhor que a dele, ele foi chamado pela lista reservada!
+  if (candidatosCargo && candidatosCargo.length > 0) {
+    const naoConvocados = candidatosCargo.filter(
+      (x) =>
+        x.id !== c.id &&
+        !candidatoContaComoChamadaAtiva(x) &&
+        !candidatoDesistiuOuFaltou(x) &&
+        (x.status === 'habilitado' || x.status === 'reclassificado')
+    );
+
+    const puladosAmpla = temAmpla
+      ? naoConvocados.filter(
+          (x) =>
+            typeof x.posicaoAmpla === 'number' &&
+            x.posicaoAmpla > 0 &&
+            x.posicaoAmpla < (c.posicaoAmpla ?? 0)
+        ).length
+      : Number.MAX_SAFE_INTEGER;
+
+    const puladosCota = temCota
+      ? naoConvocados.filter(
+          (x) =>
+            typeof x.posicaoCotaRacial === 'number' &&
+            x.posicaoCotaRacial > 0 &&
+            x.posicaoCotaRacial < (c.posicaoCotaRacial ?? 0)
+        ).length
+      : Number.MAX_SAFE_INTEGER;
+
+    const puladosPcd = temPcd
+      ? naoConvocados.filter(
+          (x) =>
+            typeof x.posicaoPcd === 'number' &&
+            x.posicaoPcd > 0 &&
+            x.posicaoPcd < (c.posicaoPcd ?? 0)
+        ).length
+      : Number.MAX_SAFE_INTEGER;
+
+    if (temPcd && puladosPcd < puladosAmpla && (!temCota || puladosPcd <= puladosCota)) {
+      return 'pcd';
+    }
+    if (temCota && puladosCota < puladosAmpla) {
+      return 'cota_racial';
+    }
+    if (!temAmpla) {
+      return temPcd ? 'pcd' : 'cota_racial';
+    }
+    return 'ampla';
+  }
+
+  // Sem contexto do cargo, prioriza posição reservada se a classificação na Ampla for muito mais alta
+  if (temPcd && (!temAmpla || (c.posicaoPcd ?? 0) < (c.posicaoAmpla ?? 0))) return 'pcd';
+  if (temCota && (!temAmpla || (c.posicaoCotaRacial ?? 0) < (c.posicaoAmpla ?? 0))) {
+    return 'cota_racial';
+  }
   return 'ampla';
 }
 
@@ -558,6 +643,19 @@ export function analisarProximaConvocacaoCargo(params: {
   const idsNoLote = new Set(
     itensLoteMesmoCargo.map((i) => i.candidato.id).filter(Boolean) as string[]
   );
+
+  const obterPosicaoNaLista = (c: Candidato, lista: ListaConvocacao): number | null => {
+    if (lista === 'cota_racial') return c.posicaoCotaRacial ?? c.posicaoAmpla ?? null;
+    if (lista === 'pcd') return c.posicaoPcd ?? c.posicaoAmpla ?? null;
+    return c.posicaoAmpla ?? c.posicaoCotaRacial ?? c.posicaoPcd ?? null;
+  };
+
+  const ordenarPorLista = (arr: Candidato[], lista: ListaConvocacao) =>
+    [...arr].sort(
+      (a, b) =>
+        (obterPosicaoNaLista(a, lista) ?? 999999) - (obterPosicaoNaLista(b, lista) ?? 999999) ||
+        a.nome.localeCompare(b.nome, 'pt-BR')
+    );
 
   const disponiveisAmpla = candidatosCargo
     .filter((c) => candidatoEhElegivelParaConvocacao(c, idsNoLote))
@@ -586,149 +684,151 @@ export function analisarProximaConvocacaoCargo(params: {
     .filter((c) => typeof c.posicaoPcd === 'number' && c.posicaoPcd > 0)
     .sort((a, b) => (a.posicaoPcd ?? 999999) - (b.posicaoPcd ?? 999999));
 
-  let chamadosAmpla = 0;
-  let chamadosCota = 0;
-  let chamadosPcd = 0;
-  let desistentesOuAusentesAmpla = 0;
-  let desistentesOuAusentesCota = 0;
-  let desistentesOuAusentesPcd = 0;
+  // ===========================================================================
+  // CLASSIFICAÇÃO REAL DO HISTÓRICO DO CARGO (RESPEITANDO DUPLA INSCRIÇÃO)
+  // ===========================================================================
+  const historicoCandidatos = candidatosCargo.filter(
+    (c) => candidatoContaComoChamadaAtiva(c) || candidatoDesistiuOuFaltou(c)
+  );
 
-  for (const c of candidatosCargo) {
-    const listaOrigem = inferirListaOrigemCandidato(c);
-    if (candidatoDesistiuOuFaltou(c)) {
-      if (listaOrigem === 'pcd') desistentesOuAusentesPcd++;
-      else if (listaOrigem === 'cota_racial') desistentesOuAusentesCota++;
-      else desistentesOuAusentesAmpla++;
+  // Separa primeiro quem tem lista clara (tag explícita, lista única, ou pulou candidatos na Ampla)
+  // e resolve empates de dupla inscrição (ex.: 3º A.C. que também é 1º Cota) na ordem das vagas!
+  const listaFixaPorId = new Map<string, ListaConvocacao>();
+  const naoConvocadosCargo = candidatosCargo.filter(
+    (x) =>
+      !candidatoContaComoChamadaAtiva(x) &&
+      !candidatoDesistiuOuFaltou(x) &&
+      (x.status === 'habilitado' || x.status === 'reclassificado')
+  );
+
+  const keyCand = (c: Candidato) => c.id || `${c.cpf}:${c.nome}`;
+
+  for (const c of historicoCandidatos) {
+    const k = keyCand(c);
+    const tag = extrairTagListaExplicita(c.observacoes);
+    if (tag) {
+      listaFixaPorId.set(k, tag);
       continue;
     }
-    if (candidatoContaComoChamadaAtiva(c)) {
-      if (listaOrigem === 'pcd') chamadosPcd++;
-      else if (listaOrigem === 'cota_racial') chamadosCota++;
-      else chamadosAmpla++;
+
+    const temAmpla = typeof c.posicaoAmpla === 'number' && c.posicaoAmpla > 0;
+    const temCota = typeof c.posicaoCotaRacial === 'number' && c.posicaoCotaRacial > 0;
+    const temPcd = typeof c.posicaoPcd === 'number' && c.posicaoPcd > 0;
+
+    if (!temCota && !temPcd) {
+      listaFixaPorId.set(k, 'ampla');
+      continue;
     }
-  }
-
-  for (const item of itensLoteMesmoCargo) {
-    if (item.listaUsada === 'pcd') chamadosPcd++;
-    else if (item.listaUsada === 'cota_racial') chamadosCota++;
-    else chamadosAmpla++;
-  }
-
-  const chamadasEfetivasTotal = chamadosAmpla + chamadosCota + chamadosPcd;
-  const proximaVagaNumero = chamadasEfetivasTotal + 1;
-
-  // Verifica se há déficit de reposição em vaga reservada (por desistência ou não comparecimento anterior)
-  let vagasCotaPrevistasAteAgora = 0;
-  let vagasPcdPrevistasAteAgora = 0;
-  for (let v = 1; v <= chamadasEfetivasTotal; v++) {
-    const l = determinarListaParaVaga(v, regra);
-    if (l === 'cota_racial') vagasCotaPrevistasAteAgora++;
-    if (l === 'pcd') vagasPcdPrevistasAteAgora++;
-  }
-
-  const pendenciaReposicaoPcd =
-    desistentesOuAusentesPcd > 0 &&
-    chamadosPcd < vagasPcdPrevistasAteAgora &&
-    disponiveisPcd.length > 0;
-  const pendenciaReposicaoCota =
-    desistentesOuAusentesCota > 0 &&
-    chamadosCota < vagasCotaPrevistasAteAgora &&
-    disponiveisCota.length > 0;
-
-  let listaTeorica = determinarListaParaVaga(proximaVagaNumero, regra);
-  let ehReposicaoReservada = false;
-
-  if (pendenciaReposicaoPcd) {
-    listaTeorica = 'pcd';
-    ehReposicaoReservada = true;
-  } else if (pendenciaReposicaoCota) {
-    listaTeorica = 'cota_racial';
-    ehReposicaoReservada = true;
-  }
-
-  let listaEfetiva: ListaConvocacao = listaTeorica;
-  let houveFallback = false;
-
-  if (listaTeorica === 'cota_racial' && disponiveisCota.length === 0) {
-    listaEfetiva = amplaFinal.length > 0 ? 'ampla' : disponiveisPcd.length > 0 ? 'pcd' : 'ampla';
-    houveFallback = true;
-  } else if (listaTeorica === 'pcd' && disponiveisPcd.length === 0) {
-    listaEfetiva =
-      amplaFinal.length > 0 ? 'ampla' : disponiveisCota.length > 0 ? 'cota_racial' : 'ampla';
-    houveFallback = true;
-  } else if (listaTeorica === 'ampla' && amplaFinal.length === 0) {
-    if (disponiveisCota.length > 0) {
-      listaEfetiva = 'cota_racial';
-      houveFallback = true;
-    } else if (disponiveisPcd.length > 0) {
-      listaEfetiva = 'pcd';
-      houveFallback = true;
+    if (temPcd && !temAmpla && !temCota) {
+      listaFixaPorId.set(k, 'pcd');
+      continue;
     }
+    if (temCota && !temAmpla && !temPcd) {
+      listaFixaPorId.set(k, 'cota_racial');
+      continue;
+    }
+
+    // Dupla lista: verifica se há candidatos ainda não convocados à frente dele na Ampla
+    const puladosAmpla = temAmpla
+      ? naoConvocadosCargo.filter(
+          (x) =>
+            typeof x.posicaoAmpla === 'number' &&
+            x.posicaoAmpla > 0 &&
+            x.posicaoAmpla < (c.posicaoAmpla ?? 0)
+        ).length
+      : Number.MAX_SAFE_INTEGER;
+    const puladosCota = temCota
+      ? naoConvocadosCargo.filter(
+          (x) =>
+            typeof x.posicaoCotaRacial === 'number' &&
+            x.posicaoCotaRacial > 0 &&
+            x.posicaoCotaRacial < (c.posicaoCotaRacial ?? 0)
+        ).length
+      : Number.MAX_SAFE_INTEGER;
+    const puladosPcd = temPcd
+      ? naoConvocadosCargo.filter(
+          (x) =>
+            typeof x.posicaoPcd === 'number' &&
+            x.posicaoPcd > 0 &&
+            x.posicaoPcd < (c.posicaoPcd ?? 0)
+        ).length
+      : Number.MAX_SAFE_INTEGER;
+
+    if (temPcd && puladosPcd < puladosAmpla && (!temCota || puladosPcd <= puladosCota)) {
+      listaFixaPorId.set(k, 'pcd');
+    } else if (temCota && puladosCota < puladosAmpla) {
+      listaFixaPorId.set(k, 'cota_racial');
+    }
+    // Se puladosAmpla === 0 (ex.: 1º A.C. e 1º Cota, ou todos até ele foram chamados),
+    // fica "flexível" para o alocador de vagas encaixar na vaga exata da alternância!
   }
 
-  const proximoRecomendado =
-    listaEfetiva === 'cota_racial'
-      ? disponiveisCota[0] ?? null
-      : listaEfetiva === 'pcd'
-        ? disponiveisPcd[0] ?? null
-        : amplaFinal[0] ?? null;
+  // Aloca os históricos (banco + lote) vaga por vaga respeitando a ordem legal (1ª, 2ª, 3ª Cota, 4ª, 5ª PcD...)
+  const usadosHistorico = new Set<string>();
+  const usadosLote = new Set<string>();
 
-  let motivoDeterministico: string;
-  if (ehReposicaoReservada) {
-    motivoDeterministico = `Detectada desistência ou não comparecimento anterior em vaga reservada (${LABEL_LISTA_CONVOCACAO[listaEfetiva]}). Pela jurisprudência aplicável, recomenda-se repor primeiro pela mesma lista reservada antes de avançar a ordem sequencial.`;
-  } else if (houveFallback) {
-    motivoDeterministico = `Pela regra de alternância, a ${proximaVagaNumero}ª vaga pertence à lista ${LABEL_LISTA_CONVOCACAO[listaTeorica]}, mas não há candidatos disponíveis nessa lista — vaga revertida automaticamente para ${LABEL_LISTA_CONVOCACAO[listaEfetiva]}.`;
-  } else {
-    motivoDeterministico = `Com ${chamadasEfetivasTotal} convocação(ões) ativa(s) já contabilizada(s) neste cargo, a ${proximaVagaNumero}ª vaga corresponde à lista ${LABEL_LISTA_CONVOCACAO[listaEfetiva]}.`;
-  }
-
-  // Constrói o mapa completo da 1ª vaga até +10 vagas futuras, atrelando candidatos reais,
-  // itens do lote atual, próximos previstos e eventuais desistentes/faltosos de cada vaga.
-  const obterPosicaoNaLista = (c: Candidato, lista: ListaConvocacao): number | null => {
-    if (lista === 'cota_racial') return c.posicaoCotaRacial ?? c.posicaoAmpla ?? null;
-    if (lista === 'pcd') return c.posicaoPcd ?? c.posicaoAmpla ?? null;
-    return c.posicaoAmpla ?? c.posicaoCotaRacial ?? c.posicaoPcd ?? null;
+  const ehElegivelHistoricoNaLista = (c: Candidato, lista: ListaConvocacao): boolean => {
+    if (usadosHistorico.has(keyCand(c))) return false;
+    const fixa = listaFixaPorId.get(keyCand(c));
+    if (fixa) return fixa === lista;
+    if (lista === 'pcd') return typeof c.posicaoPcd === 'number' && c.posicaoPcd > 0;
+    if (lista === 'cota_racial') {
+      return typeof c.posicaoCotaRacial === 'number' && c.posicaoCotaRacial > 0;
+    }
+    return true;
   };
 
-  const ordenarPorLista = (arr: Candidato[], lista: ListaConvocacao) =>
-    [...arr].sort(
-      (a, b) =>
-        (obterPosicaoNaLista(a, lista) ?? 999999) - (obterPosicaoNaLista(b, lista) ?? 999999) ||
-        a.nome.localeCompare(b.nome, 'pt-BR')
+  const obterFilaHistorico = (lista: ListaConvocacao): Candidato[] =>
+    ordenarPorLista(
+      historicoCandidatos.filter((c) => ehElegivelHistoricoNaLista(c, lista)),
+      lista
     );
 
-  const historicoPorLista: Record<ListaConvocacao, Candidato[]> = {
-    ampla: ordenarPorLista(
-      candidatosCargo.filter(
-        (c) =>
-          inferirListaOrigemCandidato(c) === 'ampla' &&
-          (candidatoContaComoChamadaAtiva(c) || candidatoDesistiuOuFaltou(c))
-      ),
-      'ampla'
-    ),
-    cota_racial: ordenarPorLista(
-      candidatosCargo.filter(
-        (c) =>
-          inferirListaOrigemCandidato(c) === 'cota_racial' &&
-          (candidatoContaComoChamadaAtiva(c) || candidatoDesistiuOuFaltou(c))
-      ),
-      'cota_racial'
-    ),
-    pcd: ordenarPorLista(
-      candidatosCargo.filter(
-        (c) =>
-          inferirListaOrigemCandidato(c) === 'pcd' &&
-          (candidatoContaComoChamadaAtiva(c) || candidatoDesistiuOuFaltou(c))
-      ),
-      'pcd'
-    ),
+  const obterFilaLote = (lista: ListaConvocacao): ItemLoteConvocacao[] =>
+    itensLoteMesmoCargo.filter((i) => !usadosLote.has(keyCand(i.candidato)) && i.listaUsada === lista);
+
+  const consumirHistoricoDaLista = (
+    lista: ListaConvocacao
+  ): {
+    ativo: { candidato: Candidato; origem: 'ocupada_banco' | 'no_lote'; itemLote?: ItemLoteConvocacao } | null;
+    ausentes: Candidato[];
+  } => {
+    const filaBanco = obterFilaHistorico(lista);
+    const ausentes: Candidato[] = [];
+
+    for (const c of filaBanco) {
+      if (candidatoDesistiuOuFaltou(c)) {
+        usadosHistorico.add(keyCand(c));
+        ausentes.push(c);
+        continue;
+      }
+      if (candidatoContaComoChamadaAtiva(c)) {
+        usadosHistorico.add(keyCand(c));
+        return {
+          ativo: { candidato: c, origem: 'ocupada_banco' },
+          ausentes,
+        };
+      }
+    }
+
+    const filaLote = obterFilaLote(lista);
+    if (filaLote.length > 0) {
+      const item = filaLote[0];
+      usadosLote.add(keyCand(item.candidato));
+      return {
+        ativo: { candidato: item.candidato, origem: 'no_lote', itemLote: item },
+        ausentes,
+      };
+    }
+
+    return { ativo: null, ausentes };
   };
 
-  const lotePorLista: Record<ListaConvocacao, ItemLoteConvocacao[]> = {
-    ampla: itensLoteMesmoCargo.filter((i) => i.listaUsada === 'ampla'),
-    cota_racial: itensLoteMesmoCargo.filter((i) => i.listaUsada === 'cota_racial'),
-    pcd: itensLoteMesmoCargo.filter((i) => i.listaUsada === 'pcd'),
-  };
+  // Conta primeiro quantos ativos existem no total (banco + lote) para dimensionar a janela
+  const totalAtivosBanco = historicoCandidatos.filter(
+    (c) => !candidatoDesistiuOuFaltou(c) && candidatoContaComoChamadaAtiva(c)
+  ).length;
+  const totalAtivosGeral = totalAtivosBanco + itensLoteMesmoCargo.length;
 
   const disponiveisSimulados: Record<ListaConvocacao, Candidato[]> = {
     ampla: [...amplaFinal],
@@ -737,60 +837,8 @@ export function analisarProximaConvocacaoCargo(params: {
   };
   const idsUsadosFuturo = new Set<string>();
 
-  const consumirDesistentesIniciais = (lista: ListaConvocacao): Candidato[] => {
-    const fila = historicoPorLista[lista];
-    const ausentes: Candidato[] = [];
-    while (fila.length > 0 && candidatoDesistiuOuFaltou(fila[0])) {
-      ausentes.push(fila.shift()!);
-    }
-    return ausentes;
-  };
-
-  const consumirProximoAtivo = (
-    listaPreferida: ListaConvocacao
-  ): {
-    candidato: Candidato;
-    listaUsada: ListaConvocacao;
-    origem: 'ocupada_banco' | 'no_lote';
-    itemLote?: ItemLoteConvocacao;
-    ausentes: Candidato[];
-  } | null => {
-    const ordem: ListaConvocacao[] =
-      listaPreferida === 'pcd'
-        ? ['pcd', 'ampla', 'cota_racial']
-        : listaPreferida === 'cota_racial'
-          ? ['cota_racial', 'ampla', 'pcd']
-          : ['ampla', 'cota_racial', 'pcd'];
-
-    for (const l of ordem) {
-      const ausentes = l === listaPreferida ? consumirDesistentesIniciais(l) : [];
-      if (historicoPorLista[l].length > 0 && !candidatoDesistiuOuFaltou(historicoPorLista[l][0])) {
-        const cand = historicoPorLista[l].shift()!;
-        return { candidato: cand, listaUsada: l, origem: 'ocupada_banco', ausentes };
-      }
-      if (lotePorLista[l].length > 0) {
-        const item = lotePorLista[l].shift()!;
-        return {
-          candidato: item.candidato,
-          listaUsada: l,
-          origem: 'no_lote',
-          itemLote: item,
-          ausentes,
-        };
-      }
-      if (ausentes.length > 0) {
-        // Caso especial: houve desistente/faltoso nesta lista reservada e ainda não há substituto ativo
-        const ultimoAusente = ausentes[ausentes.length - 1];
-        return {
-          candidato: ultimoAusente,
-          listaUsada: l,
-          origem: 'ocupada_banco',
-          ausentes,
-        };
-      }
-    }
-    return null;
-  };
+  const temDisponivelNaLista = (lista: ListaConvocacao): boolean =>
+    disponiveisSimulados[lista].some((c) => !idsUsadosFuturo.has(keyCand(c)));
 
   const consumirProximoDisponivel = (
     listaPreferida: ListaConvocacao
@@ -806,7 +854,7 @@ export function analisarProximaConvocacaoCargo(params: {
       const fila = disponiveisSimulados[l];
       while (fila.length > 0) {
         const cand = fila.shift()!;
-        const chave = cand.id || cand.cpf || cand.nome;
+        const chave = keyCand(cand);
         if (idsUsadosFuturo.has(chave)) continue;
         idsUsadosFuturo.add(chave);
         return { candidato: cand, listaUsada: l };
@@ -815,105 +863,207 @@ export function analisarProximaConvocacaoCargo(params: {
     return { candidato: null, listaUsada: listaPreferida };
   };
 
-  const totalSlots = Math.max(12, proximaVagaNumero + 9);
+  // Passo 1: Percorre as vagas e aloca primeiro os candidatos JÁ CONVOCADOS / NO LOTE nas suas listas certas
   const mapaProximasVagas: ProximoSlotPreview[] = [];
+  let chamadosAmpla = 0;
+  let chamadosCota = 0;
+  let chamadosPcd = 0;
+  let desistentesOuAusentesAmpla = 0;
+  let desistentesOuAusentesCota = 0;
+  let desistentesOuAusentesPcd = 0;
 
-  for (let v = 1; v <= totalSlots; v++) {
-    const listaRegra = determinarListaParaVaga(v, regra);
+  let slotProximaVaga: ProximoSlotPreview | null = null;
+  let vagasOcupadasContadas = 0;
+  const maxIteracoes = Math.max(12, totalAtivosGeral + 12);
 
-    if (v < proximaVagaNumero) {
-      const achado = consumirProximoAtivo(listaRegra);
-      if (achado) {
-        const ehDesistenteSemReposicao = candidatoDesistiuOuFaltou(achado.candidato);
-        mapaProximasVagas.push({
-          vagaNumero: v,
-          lista: listaRegra,
-          listaEfetiva: achado.listaUsada,
-          atual: false,
-          origem: ehDesistenteSemReposicao ? 'desistente_sem_reposicao' : achado.origem,
-          candidato: achado.candidato,
-          posicaoNoConcurso: obterPosicaoNaLista(achado.candidato, achado.listaUsada),
-          itemLote: achado.itemLote ?? null,
-          tentativasAnteriores: ehDesistenteSemReposicao
-            ? achado.ausentes.slice(0, -1)
-            : achado.ausentes,
-          houveReversao: achado.listaUsada !== listaRegra,
-        });
-      } else {
-        mapaProximasVagas.push({
-          vagaNumero: v,
-          lista: listaRegra,
-          listaEfetiva: listaRegra,
-          atual: false,
-          origem: 'vaga_sem_candidato',
-          candidato: null,
-          posicaoNoConcurso: null,
-          tentativasAnteriores: [],
-        });
-      }
-      continue;
+  for (let v = 1; v <= maxIteracoes; v++) {
+    // Interrompe após montar pelo menos 12 slots E ao menos 9 slots após a última vaga ocupada/próxima
+    const ancoraFim = Math.max(
+      totalAtivosGeral + 1,
+      slotProximaVaga ? slotProximaVaga.vagaNumero : totalAtivosGeral + 1
+    );
+    if (v > Math.max(12, ancoraFim + 9) && vagasOcupadasContadas >= totalAtivosGeral) {
+      break;
     }
 
-    if (v === proximaVagaNumero) {
-      const ausentesPendentes = consumirDesistentesIniciais(listaEfetiva);
-      let candAtual: Candidato | null = proximoRecomendado;
-      if (candAtual) {
-        const chave = candAtual.id || candAtual.cpf || candAtual.nome;
-        idsUsadosFuturo.add(chave);
+    const listaRegra = determinarListaParaVaga(v, regra);
+
+    // 1. Tenta preencher com candidato já convocado (ou no lote) da PRÓPRIA lista prevista pela regra
+    const tentativaPropria = consumirHistoricoDaLista(listaRegra);
+    if (tentativaPropria.ausentes.length > 0) {
+      if (listaRegra === 'pcd') desistentesOuAusentesPcd += tentativaPropria.ausentes.length;
+      else if (listaRegra === 'cota_racial') {
+        desistentesOuAusentesCota += tentativaPropria.ausentes.length;
       } else {
-        const fallback = consumirProximoDisponivel(listaEfetiva);
-        candAtual = fallback.candidato;
+        desistentesOuAusentesAmpla += tentativaPropria.ausentes.length;
       }
+    }
+
+    if (tentativaPropria.ativo) {
+      const { candidato, origem, itemLote } = tentativaPropria.ativo;
+      if (listaRegra === 'pcd') chamadosPcd++;
+      else if (listaRegra === 'cota_racial') chamadosCota++;
+      else chamadosAmpla++;
+      vagasOcupadasContadas++;
+
       mapaProximasVagas.push({
         vagaNumero: v,
         lista: listaRegra,
-        listaEfetiva,
-        atual: true,
-        origem: candAtual ? 'proxima_vaga' : 'vaga_sem_candidato',
-        candidato: candAtual,
-        posicaoNoConcurso: candAtual ? obterPosicaoNaLista(candAtual, listaEfetiva) : null,
-        tentativasAnteriores: ausentesPendentes,
-        houveReversao: houveFallback,
-        ehReposicao: ehReposicaoReservada,
+        listaEfetiva: listaRegra,
+        atual: false,
+        origem,
+        candidato,
+        posicaoNoConcurso: obterPosicaoNaLista(candidato, listaRegra),
+        itemLote: itemLote ?? null,
+        tentativasAnteriores: tentativaPropria.ausentes,
+        houveReversao: false,
       });
       continue;
     }
 
-    // Vagas futuras previstas (> proximaVagaNumero)
+    // 2. Se NÃO houve convocado ativo da própria lista, verifica se houve REVERSÃO real
+    //    (ou seja: lista reservada sem ninguém disponível e já existem convocados ativos restantes em outra lista)
+    const aindaHaAtivosRestantes = vagasOcupadasContadas < totalAtivosGeral;
+    const deveReverterHistorico =
+      aindaHaAtivosRestantes &&
+      (listaRegra === 'ampla' || !temDisponivelNaLista(listaRegra));
+
+    if (deveReverterHistorico) {
+      const ordemFallback: ListaConvocacao[] =
+        listaRegra === 'pcd'
+          ? ['ampla', 'cota_racial']
+          : listaRegra === 'cota_racial'
+            ? ['ampla', 'pcd']
+            : ['cota_racial', 'pcd'];
+
+      let achadoFallback: {
+        listaUsada: ListaConvocacao;
+        candidato: Candidato;
+        origem: 'ocupada_banco' | 'no_lote';
+        itemLote?: ItemLoteConvocacao;
+        ausentes: Candidato[];
+      } | null = null;
+
+      for (const alt of ordemFallback) {
+        const resAlt = consumirHistoricoDaLista(alt);
+        if (resAlt.ausentes.length > 0) {
+          if (alt === 'pcd') desistentesOuAusentesPcd += resAlt.ausentes.length;
+          else if (alt === 'cota_racial') desistentesOuAusentesCota += resAlt.ausentes.length;
+          else desistentesOuAusentesAmpla += resAlt.ausentes.length;
+        }
+        if (resAlt.ativo) {
+          achadoFallback = {
+            listaUsada: alt,
+            candidato: resAlt.ativo.candidato,
+            origem: resAlt.ativo.origem,
+            itemLote: resAlt.ativo.itemLote,
+            ausentes: [...tentativaPropria.ausentes, ...resAlt.ausentes],
+          };
+          break;
+        }
+      }
+
+      if (achadoFallback) {
+        if (achadoFallback.listaUsada === 'pcd') chamadosPcd++;
+        else if (achadoFallback.listaUsada === 'cota_racial') chamadosCota++;
+        else chamadosAmpla++;
+        vagasOcupadasContadas++;
+
+        mapaProximasVagas.push({
+          vagaNumero: v,
+          lista: listaRegra,
+          listaEfetiva: achadoFallback.listaUsada,
+          atual: false,
+          origem: achadoFallback.origem,
+          candidato: achadoFallback.candidato,
+          posicaoNoConcurso: obterPosicaoNaLista(
+            achadoFallback.candidato,
+            achadoFallback.listaUsada
+          ),
+          itemLote: achadoFallback.itemLote ?? null,
+          tentativasAnteriores: achadoFallback.ausentes,
+          houveReversao: achadoFallback.listaUsada !== listaRegra,
+        });
+        continue;
+      }
+    }
+
+    // 3. Esta vaga está ABERTA (ainda não preenchida por ninguém ativo)!
+    const ehPrimeiraVagaAberta = slotProximaVaga === null;
     const previsto = consumirProximoDisponivel(listaRegra);
-    mapaProximasVagas.push({
+    const ehReposicaoNesteSlot =
+      listaRegra !== 'ampla' &&
+      (tentativaPropria.ausentes.length > 0 || aindaHaAtivosRestantes);
+
+    const novoSlot: ProximoSlotPreview = {
       vagaNumero: v,
       lista: listaRegra,
       listaEfetiva: previsto.listaUsada,
-      atual: false,
-      origem: previsto.candidato ? 'prevista' : 'vaga_sem_candidato',
+      atual: ehPrimeiraVagaAberta,
+      origem: ehPrimeiraVagaAberta
+        ? previsto.candidato
+          ? 'proxima_vaga'
+          : 'vaga_sem_candidato'
+        : previsto.candidato
+          ? 'prevista'
+          : 'vaga_sem_candidato',
       candidato: previsto.candidato,
       posicaoNoConcurso: previsto.candidato
         ? obterPosicaoNaLista(previsto.candidato, previsto.listaUsada)
         : null,
-      tentativasAnteriores: [],
+      tentativasAnteriores: tentativaPropria.ausentes,
       houveReversao: Boolean(previsto.candidato && previsto.listaUsada !== listaRegra),
-    });
+      ehReposicao: ehReposicaoNesteSlot,
+    };
+
+    if (ehPrimeiraVagaAberta) {
+      slotProximaVaga = novoSlot;
+    }
+    mapaProximasVagas.push(novoSlot);
   }
 
-  // Se ainda restaram desistentes/faltosos no histórico de alguma lista sem slot anterior,
-  // anexa-os à vaga atual ou última vaga correspondente para não ocultar nenhum histórico.
-  for (const listaKey of ['ampla', 'cota_racial', 'pcd'] as const) {
-    const sobras = historicoPorLista[listaKey].filter((c) => candidatoDesistiuOuFaltou(c));
-    if (sobras.length === 0) continue;
+  // Anexa eventuais desistentes/faltosos restantes no banco que ainda não apareceram em nenhum card
+  const sobrasAusentes = historicoCandidatos.filter(
+    (c) => !usadosHistorico.has(keyCand(c)) && candidatoDesistiuOuFaltou(c)
+  );
+  for (const s of sobrasAusentes) {
+    const l = listaFixaPorId.get(keyCand(s)) ?? inferirListaOrigemCandidato(s, candidatosCargo);
+    if (l === 'pcd') desistentesOuAusentesPcd++;
+    else if (l === 'cota_racial') desistentesOuAusentesCota++;
+    else desistentesOuAusentesAmpla++;
+
     const alvo =
-      mapaProximasVagas.find((s) => s.atual && s.listaEfetiva === listaKey) ??
-      mapaProximasVagas.find((s) => s.atual);
+      mapaProximasVagas.find((sl) => sl.atual && sl.lista === l) ??
+      mapaProximasVagas.find((sl) => sl.atual) ??
+      mapaProximasVagas[0];
     if (alvo) {
-      const jaInclusos = new Set(alvo.tentativasAnteriores.map((c) => c.id || c.cpf));
-      for (const s of sobras) {
-        const k = s.id || s.cpf;
-        if (!jaInclusos.has(k)) {
-          alvo.tentativasAnteriores.push(s);
-          jaInclusos.add(k);
-        }
+      const jaInclusos = new Set(alvo.tentativasAnteriores.map((c) => keyCand(c)));
+      if (!jaInclusos.has(keyCand(s))) {
+        alvo.tentativasAnteriores.push(s);
       }
     }
+  }
+
+  const chamadasEfetivasTotal = chamadosAmpla + chamadosCota + chamadosPcd;
+  const proximaVagaNumero = slotProximaVaga?.vagaNumero ?? chamadasEfetivasTotal + 1;
+  const listaTeorica = slotProximaVaga?.lista ?? determinarListaParaVaga(proximaVagaNumero, regra);
+  const listaEfetiva = slotProximaVaga?.listaEfetiva ?? listaTeorica;
+  const houveFallback = Boolean(slotProximaVaga?.houveReversao);
+  const ehReposicaoReservada = Boolean(slotProximaVaga?.ehReposicao && !houveFallback);
+  const pendenciaReposicaoPcd = ehReposicaoReservada && listaEfetiva === 'pcd';
+  const pendenciaReposicaoCota = ehReposicaoReservada && listaEfetiva === 'cota_racial';
+  const proximoRecomendado = slotProximaVaga?.candidato ?? null;
+
+  let motivoDeterministico: string;
+  if (ehReposicaoReservada) {
+    motivoDeterministico =
+      (slotProximaVaga?.tentativasAnteriores.length ?? 0) > 0
+        ? `Detectada desistência ou não comparecimento anterior na ${proximaVagaNumero}ª vaga reservada (${LABEL_LISTA_CONVOCACAO[listaEfetiva]}). Pela regra legal, recomenda-se repor pela mesma lista reservada antes de avançar.`
+        : `A ${proximaVagaNumero}ª vaga reservada (${LABEL_LISTA_CONVOCACAO[listaEfetiva]}) ainda está pendente de preenchimento na ordem de alternância. Recomenda-se convocar pela lista ${LABEL_LISTA_CONVOCACAO[listaEfetiva]}.`;
+  } else if (houveFallback) {
+    motivoDeterministico = `Pela regra de alternância, a ${proximaVagaNumero}ª vaga pertence à lista ${LABEL_LISTA_CONVOCACAO[listaTeorica]}, mas não há candidatos disponíveis nessa lista — vaga revertida automaticamente para ${LABEL_LISTA_CONVOCACAO[listaEfetiva]}.`;
+  } else {
+    motivoDeterministico = `Com ${chamadasEfetivasTotal} convocação(ões) ativa(s) já contabilizada(s) neste cargo, a ${proximaVagaNumero}ª vaga corresponde à lista ${LABEL_LISTA_CONVOCACAO[listaEfetiva]}.`;
   }
 
   return {

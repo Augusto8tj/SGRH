@@ -29,6 +29,7 @@ import {
   validarCPF,
 } from './domainRules.ts';
 import { registrarAuditoriaLGPD } from './rhRepository.ts';
+import { diagnosticarAnoCandidato } from './databaseSanitizer.ts';
 
 export type DestinoImportacao =
   | 'candidatos'
@@ -88,6 +89,7 @@ export interface ResultadoPreviaImportacao {
   identicos: number;
   duplicatasNoBanco: number;
   mudancasStatusConvocacao: number;
+  descartadosAnoAnterior?: number;
   linhas: LinhaValidadaImportacao[];
 }
 
@@ -1054,9 +1056,14 @@ export async function analisarSincronizacaoPlanilha(params: {
   destino: DestinoImportacao;
   modo: ModoSincronizacaoPlanilha;
   editalPadrao?: string;
+  anoMinimoEdital?: number | null;
 }): Promise<ResultadoPreviaImportacao> {
   const { rows, destino, modo } = params;
   const editalPadrao = params.editalPadrao || 'MUNICÍPIO DE RIO CLARO - CONCURSO PÚBLICO - 01/2023';
+  const anoMinimoEdital =
+    typeof params.anoMinimoEdital === 'number' && params.anoMinimoEdital >= 1990
+      ? params.anoMinimoEdital
+      : null;
   const colunasDetectadas = rows.length > 0 ? Object.keys(rows[0]) : [];
 
   // 1. Carrega TODOS os registros da coleção via paginação por documentId() (sem cortar em 5.000)
@@ -1136,6 +1143,7 @@ export async function analisarSincronizacaoPlanilha(params: {
     }
   >();
   let duplicadasNoArquivo = 0;
+  let descartadosAnoAnterior = 0;
 
   rows.forEach((rawRow, idx) => {
     const linha = idx + 2;
@@ -1168,6 +1176,42 @@ export async function analisarSincronizacaoPlanilha(params: {
         });
         return;
       }
+
+      // Filtro preventivo de ano mínimo (ex.: bloquear candidatos anteriores a 2019 na importação)
+      if (anoMinimoEdital !== null) {
+        const diagAno = diagnosticarAnoCandidato(
+          {
+            editalCodigo: String(res.dados.editalCodigo || ''),
+            eventoComparecimento: res.dados.eventoComparecimento
+              ? String(res.dados.eventoComparecimento)
+              : undefined,
+            numeracaoConvocacao: res.dados.numeracaoConvocacao
+              ? String(res.dados.numeracaoConvocacao)
+              : undefined,
+            processoSolicitacao: res.dados.processoSolicitacao
+              ? String(res.dados.processoSolicitacao)
+              : undefined,
+          },
+          anoMinimoEdital
+        );
+        if (diagAno.ehAnteriorAoCorte || diagAno.ehInfiltradoNoEdital) {
+          descartadosAnoAnterior++;
+          linhasInvalidas.push({
+            linha,
+            valido: false,
+            erro: diagAno.ehAnteriorAoCorte
+              ? `Bloqueado pelo filtro de higienização: registro de ${diagAno.anoEfetivo} (anterior a ${anoMinimoEdital})`
+              : `Bloqueado pelo filtro de higienização: ${diagAno.motivoInfiltracao || 'data incompatível com o edital'}`,
+            chaveNatural: res.chaveNatural,
+            docIdDestino: '',
+            acao: 'invalido',
+            alteracoes: [],
+            dadosMapeados: res.dados,
+          });
+          return;
+        }
+      }
+
       const chaveFlexivel = `${String(res.dados.cpf)}|${normalizarChave(String(res.dados.cargoNome))}`;
       if (mapaUnicos.has(res.chaveNatural)) duplicadasNoArquivo++;
       mapaUnicos.set(res.chaveNatural, {
@@ -1644,6 +1688,7 @@ export async function analisarSincronizacaoPlanilha(params: {
     identicos,
     duplicatasNoBanco,
     mudancasStatusConvocacao,
+    descartadosAnoAnterior,
     linhas: todasLinhas,
   };
 }

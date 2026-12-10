@@ -1,15 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Camera,
-  Check,
   ChevronLeft,
   ChevronRight,
+  Cloud,
   Copy,
   Download,
   Edit3,
+  ExternalLink,
   Eye,
   EyeOff,
-  FolderOpen,
   Image as ImageIcon,
   Loader2,
   Mail,
@@ -26,13 +26,13 @@ import {
 } from 'lucide-react';
 import type { Candidato, StatusCandidato } from '../types/database.ts';
 import { formatarCPF, formatarDataBR } from '../services/domainRules.ts';
-import { useLocalPhotos } from '../contexts/LocalPhotosContext.tsx';
+import { useDrivePhotos } from '../contexts/DrivePhotosContext.tsx';
 import {
   extrairNomeArquivoLimpo,
-  PASTA_PADRAO_FOTOS_REDE,
-  type FotoFileEntry,
-} from '../services/localPhotosService.ts';
-import { copiarTextoPlano } from '../services/documentEngine.ts';
+  type DriveFotoEntry,
+  type FotosCandidatoDriveResolvidas,
+} from '../services/drivePhotosService.ts';
+import { GoogleMarkIcon } from './CandidatePhotoComponents.tsx';
 
 type TipoFoto = 'retrato' | 'frente' | 'verso';
 
@@ -56,25 +56,37 @@ function iniciaisNome(nome: string): string {
   return `${partes[0][0]}${partes[partes.length - 1][0]}`.toUpperCase();
 }
 
-function useFotoUrl(entry?: FotoFileEntry): string | null {
-  const { obterUrlFoto } = useLocalPhotos();
-  const [url, setUrl] = useState<string | null>(null);
+function useDriveFotoUrl(entry?: DriveFotoEntry): { url: string | null; carregando: boolean } {
+  const { obterUrlFoto, obterUrlFotoEmCache } = useDrivePhotos();
+  const [url, setUrl] = useState<string | null>(() => obterUrlFotoEmCache(entry));
+  const [carregando, setCarregando] = useState(false);
 
   useEffect(() => {
     let ativo = true;
     if (!entry) {
       setUrl(null);
+      setCarregando(false);
       return;
     }
+    const cached = obterUrlFotoEmCache(entry);
+    if (cached) {
+      setUrl(cached);
+      setCarregando(false);
+      return;
+    }
+    setCarregando(true);
     void obterUrlFoto(entry).then((resolved) => {
-      if (ativo) setUrl(resolved);
+      if (ativo) {
+        setUrl(resolved);
+        setCarregando(false);
+      }
     });
     return () => {
       ativo = false;
     };
-  }, [entry, obterUrlFoto]);
+  }, [entry, obterUrlFoto, obterUrlFotoEmCache]);
 
-  return url;
+  return { url, carregando };
 }
 
 export interface OpcaoFiltroContagem {
@@ -141,47 +153,67 @@ export function CandidateDossierNavigatorModal({
   onAbrirPosse,
 }: CandidateDossierNavigatorModalProps) {
   const {
-    conectada,
+    conectado,
+    conectando,
     pastaNome,
-    conectarPasta,
-    resolverCandidato,
-    definirJanelaFotosAtivas,
-  } = useLocalPhotos();
+    pastaUrl,
+    conectarDrive,
+    obterFotosEmCache,
+    buscarFotosCandidato,
+    precarregarVizinhos,
+  } = useDrivePhotos();
   const [fotoAmpliada, setFotoAmpliada] = useState<TipoFoto | null>(null);
   const [saltoInput, setSaltoInput] = useState('1');
-  const [caminhoCopiado, setCaminhoCopiado] = useState(false);
+  const [resolvidas, setResolvidas] = useState<FotosCandidatoDriveResolvidas | null>(null);
+  const [buscandoFotos, setBuscandoFotos] = useState(false);
 
   const indiceSeguro = lista.length > 0 ? Math.max(0, Math.min(indiceAtual, lista.length - 1)) : 0;
   const candidato = aberto && lista.length > 0 ? lista[indiceSeguro] : null;
 
-  const resolvidas = useMemo(() => {
-    if (!candidato) return null;
-    return resolverCandidato(candidato);
-  }, [candidato, resolverCandidato]);
-
-  const urlRetrato = useFotoUrl(resolvidas?.retrato);
-  const urlFrente = useFotoUrl(resolvidas?.docFrente);
-  const urlVerso = useFotoUrl(resolvidas?.docVerso);
-
-  // Janela deslizante de 30 fotos (15 anteriores + atual + 15 seguintes):
-  // pré-carrega os vizinhos por ordem de proximidade e revoga da RAM o que saiu da janela.
+  // Busca direta sob demanda no Google Drive apenas para o candidato exibido agora
   useEffect(() => {
-    if (!aberto || !conectada || lista.length === 0) return;
-    const RAIO_JANELA = 15;
-    const janelaOrdenada: Candidato[] = [];
-    for (let passo = 1; passo <= RAIO_JANELA; passo++) {
-      if (indiceSeguro + passo < lista.length) {
-        janelaOrdenada.push(lista[indiceSeguro + passo]);
-      }
-      if (indiceSeguro - passo >= 0) {
-        janelaOrdenada.push(lista[indiceSeguro - passo]);
-      }
+    let ativo = true;
+    if (!aberto || !candidato || !conectado) {
+      setResolvidas(null);
+      setBuscandoFotos(false);
+      return;
     }
-    const cancelarPreload = definirJanelaFotosAtivas(janelaOrdenada, lista[indiceSeguro]);
+
+    const cached = obterFotosEmCache(candidato);
+    if (cached) {
+      setResolvidas(cached);
+      setBuscandoFotos(false);
+      return;
+    }
+
+    setResolvidas(null);
+    setBuscandoFotos(true);
+    void buscarFotosCandidato(candidato).then((res) => {
+      if (!ativo) return;
+      setResolvidas(res);
+      setBuscandoFotos(false);
+    });
+
     return () => {
-      cancelarPreload();
+      ativo = false;
     };
-  }, [aberto, conectada, indiceSeguro, lista, definirJanelaFotosAtivas]);
+  }, [aberto, candidato, conectado, obterFotosEmCache, buscarFotosCandidato]);
+
+  // Pré-carrega de forma leve apenas o próximo (+1) e anterior (-1) ao navegar pelas fichas
+  useEffect(() => {
+    if (!aberto || !conectado || lista.length <= 1) return;
+    const vizinhos: Candidato[] = [];
+    if (indiceSeguro + 1 < lista.length) vizinhos.push(lista[indiceSeguro + 1]);
+    if (indiceSeguro - 1 >= 0) vizinhos.push(lista[indiceSeguro - 1]);
+    return precarregarVizinhos(vizinhos);
+  }, [aberto, conectado, indiceSeguro, lista, precarregarVizinhos]);
+
+  const retratoState = useDriveFotoUrl(resolvidas?.retrato);
+  const frenteState = useDriveFotoUrl(resolvidas?.docFrente);
+  const versoState = useDriveFotoUrl(resolvidas?.docVerso);
+  const urlRetrato = retratoState.url;
+  const urlFrente = frenteState.url;
+  const urlVerso = versoState.url;
 
   useEffect(() => {
     setFotoAmpliada(null);
@@ -241,14 +273,6 @@ export function CandidateDossierNavigatorModal({
   const temProximo = lista.length > 0 && indiceSeguro < lista.length - 1;
   const cpfVisivel = Boolean(candidato?.id && revelarCpfIds[candidato.id]);
 
-  async function handleCopiarCaminhoRede() {
-    const ok = await copiarTextoPlano(PASTA_PADRAO_FOTOS_REDE);
-    if (ok) {
-      setCaminhoCopiado(true);
-      window.setTimeout(() => setCaminhoCopiado(false), 2000);
-    }
-  }
-
   function handleSaltarParaIndice(e: React.FormEvent) {
     e.preventDefault();
     if (lista.length === 0) return;
@@ -286,13 +310,15 @@ export function CandidateDossierNavigatorModal({
     tipo: TipoFoto;
     titulo: string;
     url: string | null;
-    entry?: FotoFileEntry;
+    carregando: boolean;
+    entry?: DriveFotoEntry;
     linkLegado?: string;
   }> = [
     {
       tipo: 'retrato',
       titulo: 'Foto 3x4',
       url: urlRetrato,
+      carregando: buscandoFotos || retratoState.carregando,
       entry: resolvidas?.retrato,
       linkLegado: candidato?.fotoArquivo,
     },
@@ -300,6 +326,7 @@ export function CandidateDossierNavigatorModal({
       tipo: 'frente',
       titulo: 'Doc. Frente',
       url: urlFrente,
+      carregando: buscandoFotos || frenteState.carregando,
       entry: resolvidas?.docFrente,
       linkLegado: candidato?.fotoDocFrente,
     },
@@ -307,6 +334,7 @@ export function CandidateDossierNavigatorModal({
       tipo: 'verso',
       titulo: 'Doc. Verso',
       url: urlVerso,
+      carregando: buscandoFotos || versoState.carregando,
       entry: resolvidas?.docVerso,
       linkLegado: candidato?.fotoDocVerso,
     },
@@ -469,7 +497,7 @@ export function CandidateDossierNavigatorModal({
 
         {/* Corpo da Ficha */}
         <div className="flex-1 overflow-y-auto p-5 sm:p-6">
-          {!candidato || !resolvidas ? (
+          {!candidato ? (
             <div className="py-16 text-center space-y-3">
               <Search className="w-9 h-9 text-slate-300 mx-auto" />
               <p className="text-sm font-semibold text-slate-800">
@@ -514,6 +542,8 @@ export function CandidateDossierNavigatorModal({
                             alt={`${candidato.nome} — ${slot.titulo}`}
                             className="w-full h-full object-contain rounded bg-white"
                           />
+                        ) : slot.carregando ? (
+                          <Loader2 className="w-4 h-4 animate-spin text-blue-900" />
                         ) : slot.tipo === 'retrato' ? (
                           <div className="w-9 h-9 rounded-full bg-slate-200 text-slate-600 font-bold text-xs flex items-center justify-center">
                             {iniciaisNome(candidato.nome)}
@@ -562,27 +592,34 @@ export function CandidateDossierNavigatorModal({
                             </span>
                           </span>
                         </>
+                      ) : buscandoFotos || retratoState.carregando ? (
+                        <div className="text-center space-y-2 px-3">
+                          <Loader2 className="w-6 h-6 animate-spin text-blue-900 mx-auto" />
+                          <p className="text-[11px] text-slate-500">
+                            Buscando no Google Drive...
+                          </p>
+                        </div>
                       ) : (
                         <div className="text-center space-y-1.5 px-3">
                           <div className="w-12 h-12 rounded-full bg-slate-200 text-slate-600 font-bold text-base flex items-center justify-center mx-auto">
                             {iniciaisNome(candidato.nome)}
                           </div>
                           <p className="text-[11px] text-slate-500">
-                            {conectada
+                            {conectado
                               ? 'Foto 3x4 não localizada'
-                              : 'Pasta local desconectada'}
+                              : 'Google Drive desconectado'}
                           </p>
                         </div>
                       )}
                     </button>
-                    {(resolvidas.retrato || candidato.fotoArquivo) && (
+                    {(resolvidas?.retrato || candidato.fotoArquivo) && (
                       <p
                         className="text-[10px] font-mono text-slate-400 truncate mt-1"
-                        title={resolvidas.retrato?.relativePath || candidato.fotoArquivo}
+                        title={resolvidas?.retrato?.fileName || candidato.fotoArquivo}
                       >
-                        {resolvidas.retrato
+                        {resolvidas?.retrato
                           ? resolvidas.retrato.fileName
-                          : `Link: ${extrairNomeArquivoLimpo(candidato.fotoArquivo)}`}
+                          : `Ref.: ${extrairNomeArquivoLimpo(candidato.fotoArquivo)}`}
                       </p>
                     )}
                   </div>
@@ -613,11 +650,13 @@ export function CandidateDossierNavigatorModal({
                                 <ZoomIn className="w-4 h-4 text-white" />
                               </span>
                             </>
+                          ) : slot.carregando ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-blue-900" />
                           ) : (
                             <div className="text-center space-y-1 px-1">
                               <ImageIcon className="w-5 h-5 text-slate-300 mx-auto" />
                               <p className="text-[10px] text-slate-400 leading-tight">
-                                {conectada ? 'Não localizada' : 'Sem pasta'}
+                                {conectado ? 'Não localizada' : 'Sem Drive'}
                               </p>
                             </div>
                           )}
@@ -625,11 +664,11 @@ export function CandidateDossierNavigatorModal({
                         {(slot.entry || slot.linkLegado) && (
                           <p
                             className="text-[10px] font-mono text-slate-400 truncate mt-1"
-                            title={slot.entry?.relativePath || slot.linkLegado}
+                            title={slot.entry?.fileName || slot.linkLegado}
                           >
                             {slot.entry
                               ? slot.entry.fileName
-                              : `Link: ${extrairNomeArquivoLimpo(slot.linkLegado)}`}
+                              : `Ref.: ${extrairNomeArquivoLimpo(slot.linkLegado)}`}
                           </p>
                         )}
                       </div>
@@ -637,48 +676,43 @@ export function CandidateDossierNavigatorModal({
                   </div>
                 </div>
 
-                {/* Ação de conexão rápida + atalho para \\10.211.1.11\rh\Fotos */}
-                {!conectada ? (
+                {/* Conexão sob demanda com o Google Drive */}
+                {!conectado ? (
                   <div className="border-t border-slate-200 pt-3 space-y-2">
-                    <p className="text-[11px] text-slate-600 leading-relaxed">
-                      Pasta padrão da rede:{' '}
-                      <code className="font-mono text-slate-800 bg-slate-100 px-1 py-0.5 rounded">
-                        {PASTA_PADRAO_FOTOS_REDE}
-                      </code>
+                    <p className="text-[11px] text-slate-600 leading-relaxed flex items-center gap-1.5">
+                      <Cloud className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+                      <span>Busca direta sob demanda na pasta do Google Drive</span>
                     </p>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => void handleCopiarCaminhoRede()}
+                        disabled={conectando}
+                        onClick={() => void conectarDrive()}
+                        className="min-h-[34px] flex-1 px-2.5 py-1 text-[11px] font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 shadow-2xs rounded-md inline-flex items-center justify-center gap-1.5"
+                      >
+                        {conectando ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-900" />
+                        ) : (
+                          <GoogleMarkIcon className="w-3.5 h-3.5" />
+                        )}
+                        Conectar Google Drive
+                      </button>
+                      <a
+                        href={pastaUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Abrir pasta no Google Drive"
                         className="min-h-[34px] px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md inline-flex items-center gap-1"
                       >
-                        {caminhoCopiado ? (
-                          <>
-                            <Check className="w-3 h-3 text-emerald-700" />
-                            Copiado
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3" />
-                            Copiar caminho
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void conectarPasta()}
-                        className="min-h-[34px] flex-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-md inline-flex items-center justify-center gap-1"
-                      >
-                        <FolderOpen className="w-3.5 h-3.5" />
-                        Conectar pasta
-                      </button>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
                     </div>
                   </div>
                 ) : (
                   <p className="text-[11px] text-slate-400 flex items-center gap-1.5 pt-1">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                     <span className="truncate">
-                      Pasta "{pastaNome}" · Setas ← e → navegam fichas
+                      Drive "{pastaNome}" · Setas ← e → navegam fichas
                     </span>
                   </p>
                 )}
@@ -921,14 +955,15 @@ export function CandidateDossierNavigatorModal({
           </div>
 
           <div className="flex items-center gap-2">
-            {!conectada && (
+            {!conectado && (
               <button
                 type="button"
-                onClick={() => void conectarPasta()}
+                disabled={conectando}
+                onClick={() => void conectarDrive()}
                 className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-blue-900 hover:bg-blue-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Camera className="w-3.5 h-3.5" />
-                Conectar fotos
+                Conectar Google Drive
               </button>
             )}
             <button
@@ -960,7 +995,7 @@ export function CandidateDossierNavigatorModal({
                 <p className="text-sm font-semibold truncate">{candidato.nome}</p>
                 <p className="text-xs text-slate-300 truncate">
                   {slotAmpliado.titulo}
-                  {slotAmpliado.entry ? ` · ${pastaNome}/${slotAmpliado.entry.relativePath}` : ''}
+                  {slotAmpliado.entry ? ` · ${pastaNome} / ${slotAmpliado.entry.fileName}` : ''}
                 </p>
               </div>
               <div className="flex items-center gap-1.5">
