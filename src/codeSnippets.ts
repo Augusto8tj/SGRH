@@ -2167,103 +2167,108 @@ export const SGRH_ACCESS_2010_VBA_EXTRATOR = `Option Compare Database
 Option Explicit
 
 ' =============================================================================
-' EXTRATOR COMPLETO ACCESS 2010 -> SGRH-PMRC (v3.0 — CONCURSOS + FOTOS + SERVIÇO COMUNITÁRIO + ESTÁGIOS)
+' EXTRATOR COMPLETO ACCESS 2010 -> SGRH-PMRC  (v3.1 CORRIGIDA)
+' CONCURSOS + FOTOS + SERVICO COMUNITARIO + ESTAGIARIOS
 ' Prefeitura Municipal de Rio Claro - RJ | Departamento de Recursos Humanos
 '
-' COMO USAR NO ACCESS 2010:
-'   1. Abra o banco do RH no Access 2010 e pressione Alt + F11 (Editor VBA).
-'   2. Menu Inserir -> Módulo e cole TODO este código.
-'   3. Coloque o cursor dentro de "Public Sub ExportarTudoParaSGRH()" e pressione F5.
-'   4. Os 6 arquivos .xlsx serão criados na pasta "Desktop\\SGRH_Exportacao_Access\\".
-'   5. No SGRH Web, acesse Importador -> Planilha Excel e importe cada arquivo (modo Mesclar).
+' COMO USAR:
+'   1. Alt + F11 -> Inserir -> Modulo (ou Arquivo -> Importar arquivo... com o .bas)
+'   2. Cursor dentro de ExportarTudoParaSGRH e F5
+'   3. Arquivos em: Area de Trabalho\\SGRH_Exportacao_Access\\
+'
+' CORRECOES DA v3.0:
+'   - "For Each" com variavel String (erro de compilacao) -> corrigido
+'   - Pasta Desktop fixa (quebra com OneDrive) -> usa a Area de Trabalho real
+'   - Codigo sem acentos: campos/tabelas com acento sao achados automaticamente
+'   - SQL com nomes fixos (erro 3061) e "On Error GoTo Fim" que escondia falhas
+'     -> leitura segura; tabela ausente gera AVISO no final
+'   - Sub vazia com acento no nome removida
+'   - Erro mostra a etapa exata; Excel e planilha sempre fechados em caso de erro
 ' =============================================================================
 
+Private mEtapa As String
+Private mAvisos As String
+
 Public Sub ExportarTudoParaSGRH()
-    Dim pastaSaida As String
+    Dim db As DAO.Database
     Dim xlApp As Object
-    Dim fso As Object
+    Dim pasta As String
     Dim inicio As Double
+    Dim n1 As Long, n2 As Long, n3 As Long, n4 As Long, n5 As Long, n6 As Long
 
     On Error GoTo TrataErro
     inicio = Timer
+    mAvisos = ""
+    DoCmd.Hourglass True
+    Set db = CurrentDb
 
-    Set fso = CreateObject("Scripting.FileSystemObject")
-    pastaSaida = Environ("USERPROFILE") & "\\Desktop\\SGRH_Exportacao_Access\\"
-    If Not fso.FolderExists(pastaSaida) Then
-        fso.CreateFolder pastaSaida
-    End If
+    mEtapa = "Preparando pasta de saida"
+    pasta = PastaDesktop() & "\\SGRH_Exportacao_Access"
+    GarantirPasta pasta
 
+    mEtapa = "Abrindo o Excel (precisa estar instalado)"
     Set xlApp = CreateObject("Excel.Application")
     xlApp.Visible = False
     xlApp.DisplayAlerts = False
     xlApp.ScreenUpdating = False
 
-    DoCmd.Hourglass True
-
-    ' 1. Candidatos (BaseConcurso + CaminhoFotos + Documentos + TextoDocAdmissao)
-    ExportarCandidatosCompleto xlApp, pastaSaida & "01_Candidatos_Completo.xlsx"
-
-    ' 2. Processos / Solicitações das Secretarias (Solicitacoes + DetalhesSolicitacao)
-    ExportarProcessosSecretarias xlApp, pastaSaida & "02_Processos_Secretarias_Completo.xlsx"
-
-    ' 3. Quadro de Cargos e Vagas (TabelaCargosVagas)
-    ExportarCargosVagas xlApp, pastaSaida & "03_Cargos_Vagas.xlsx"
-
-    ' 4. Serviço Comunitário - Cadastro Completo de Apenados (Apenados)
-    ExportarApenadosServicoComunitario xlApp, pastaSaida & "04_Apenados_Servico_Comunitario.xlsx"
-
-    ' 5. Serviço Comunitário - Histórico de Expedientes / Ofícios / Despachos (Documentos1)
-    ExportarDocumentosApenados xlApp, pastaSaida & "05_Apenados_Documentos.xlsx"
-
-    ' 6. Estagiários CIEE (Estagiarios)
-    ExportarEstagiarios xlApp, pastaSaida & "06_Estagiarios_Completo.xlsx"
+    n1 = ExportarCandidatos(db, xlApp, pasta & "\\01_Candidatos_Completo.xlsx")
+    n2 = ExportarProcessos(db, xlApp, pasta & "\\02_Processos_Secretarias_Completo.xlsx")
+    n3 = ExportarCargosVagas(db, xlApp, pasta & "\\03_Cargos_Vagas.xlsx")
+    n4 = ExportarApenados(db, xlApp, pasta & "\\04_Apenados_Servico_Comunitario.xlsx")
+    n5 = ExportarDocumentosApenados(db, xlApp, pasta & "\\05_Apenados_Documentos.xlsx")
+    n6 = ExportarEstagiarios(db, xlApp, pasta & "\\06_Estagiarios_Completo.xlsx")
 
     xlApp.Quit
     Set xlApp = Nothing
     DoCmd.Hourglass False
 
-    MsgBox "Exportação concluída com sucesso em " & Format(Timer - inicio, "0.0") & " segundos!" & vbCrLf & vbCrLf & _
-           "Pasta: " & pastaSaida & vbCrLf & _
-           "1) 01_Candidatos_Completo.xlsx (com cli_ima, Foto Doc F, Foto Doc V e Inscricao)" & vbCrLf & _
-           "2) 02_Processos_Secretarias_Completo.xlsx" & vbCrLf & _
-           "3) 03_Cargos_Vagas.xlsx" & vbCrLf & _
-           "4) 04_Apenados_Servico_Comunitario.xlsx (Serviço Comunitário)" & vbCrLf & _
-           "5) 05_Apenados_Documentos.xlsx (Documentos1 - Serviço Comunitário)" & vbCrLf & _
-           "6) 06_Estagiarios_Completo.xlsx", vbInformation, "Extrator SGRH-PMRC v3.0"
+    MsgBox "Exportacao concluida em " & Format$(Timer - inicio, "0.0") & " segundos." & vbCrLf & vbCrLf & _
+           "Pasta: " & pasta & vbCrLf & vbCrLf & _
+           "01_Candidatos_Completo.xlsx: " & n1 & " linhas" & vbCrLf & _
+           "02_Processos_Secretarias_Completo.xlsx: " & n2 & " linhas" & vbCrLf & _
+           "03_Cargos_Vagas.xlsx: " & n3 & " linhas" & vbCrLf & _
+           "04_Apenados_Servico_Comunitario.xlsx: " & n4 & " linhas" & vbCrLf & _
+           "05_Apenados_Documentos.xlsx: " & n5 & " linhas" & vbCrLf & _
+           "06_Estagiarios_Completo.xlsx: " & n6 & " linhas" & _
+           IIf(Len(mAvisos) > 0, vbCrLf & vbCrLf & "AVISOS:" & vbCrLf & mAvisos, ""), _
+           IIf(Len(mAvisos) > 0, vbExclamation, vbInformation), "Extrator SGRH-PMRC v3.1"
     Exit Sub
 
 TrataErro:
+    Dim nErr As Long, dErr As String
+    nErr = Err.Number
+    dErr = Err.Description
     DoCmd.Hourglass False
     On Error Resume Next
     If Not xlApp Is Nothing Then xlApp.Quit
     Set xlApp = Nothing
-    MsgBox "Erro durante a exportação (" & Err.Number & "): " & Err.Description, vbCritical, "Extrator SGRH-PMRC"
+    MsgBox "Erro na etapa: " & mEtapa & vbCrLf & _
+           "Codigo: " & nErr & vbCrLf & _
+           "Detalhe: " & dErr, vbCritical, "Erro no Extrator SGRH-PMRC"
 End Sub
 
 ' =============================================================================
-' 1. CANDIDATOS COMPLETO (BaseConcurso + CaminhoFotos + Documentos + TextoDocAdmissao)
+' 1. CANDIDATOS (BaseConcurso + CaminhoFotos + Documentos + TextoDocAdmissao)
 ' =============================================================================
-Private Sub ExportarCandidatosCompleto(ByVal xlApp As Object, ByVal caminhoArquivo As String)
-    Dim db As DAO.Database
-    Dim rs As DAO.Recordset
-    Dim dictFotos As Object
-    Dim dictDocs As Object
-    Dim dictAdm As Object
-    Dim total As Long
-    Dim dados() As Variant
-    Dim headers As Variant
-    Dim r As Long
-    Dim codId As String, insc As String, inscComp As String, inscNorm As String
+Private Function ExportarCandidatos(ByVal db As DAO.Database, ByVal xlApp As Object, ByVal arquivo As String) As Long
+    Dim rs As DAO.Recordset, mp As Object
+    Dim dictFotos As Object, dictDocs As Object, dictAdm As Object
+    Dim headers As Variant, dados() As Variant
+    Dim total As Long, r As Long
+    Dim codId As String, insc As String, inscA As String, inscComp As String, inscId As String, inscCurta As String
     Dim cliIma As String, docF As String, docV As String, fotoCol As String
-    Dim fotoInfo As Variant, docInfo As Variant, admData As String
-    Dim enderecoMontado As String, telMontado As String, rgMontado As String
-    Dim ehConv As Boolean, ehComp As Boolean, ehNaoComp As Boolean, ehDocOk As Boolean, ehDesist As Boolean
-    Dim statusCons As String, secDest As String, procSol As String, numConv As String, dataConv As String, eventoComp As String
+    Dim fotoInfo As Variant, docInfo As Variant
+    Dim temDoc As Boolean, temAdm As Boolean, admData As String, k As String
+    Dim ehConv As Boolean, ehComp As Boolean, ehNaoComp As Boolean, ehDocOk As Boolean, ehDesist As Boolean, ehReclass As Boolean
+    Dim sReclass As String, statusCons As String, secDest As String, procSol As String
+    Dim numConv As String, dataConv As String, eventoComp As String
+    Dim rg As String, tel As String, cel As String, fixo As String
 
-    Set db = CurrentDb
-    Set dictFotos = CarregarMapaCaminhoFotos(db)
-    Set dictDocs = CarregarMapaDocumentosConcurso(db)
-    Set dictAdm = CarregarMapaTextoDocAdmissao(db)
+    mEtapa = "Candidatos - carregando fotos, documentos e admissao"
+    Set dictFotos = CarregarFotos(db)
+    Set dictDocs = CarregarDocumentosConcurso(db)
+    Set dictAdm = CarregarTextoDocAdmissao(db)
 
     headers = Array( _
         "Identificacao", "Inscricao", "Nome", "CPF", "RG", "DataNascimento", "Sexo", _
@@ -2273,88 +2278,101 @@ Private Sub ExportarCandidatosCompleto(ByVal xlApp As Object, ByVal caminhoArqui
         "StatusConsolidado", "SecretariaDestino", "ProcessoSolicitacao", "ProcessoAdmissao", _
         "NumeracaoConvocacao", "DataUltimaConvocacao", "EventoComparecimento", _
         "NomeMae", "Escolaridade", "ContaBanco", "CID", _
-        "FOTO", "cli_ima", "Foto Doc F", "Foto Doc V", "Observacoes" _
-    )
+        "FOTO", "cli_ima", "Foto Doc F", "Foto Doc V", "Observacoes")
 
-    Set rs = db.OpenRecordset("SELECT * FROM [BaseConcurso]", dbOpenSnapshot)
+    mEtapa = "Candidatos - lendo BaseConcurso"
+    Set rs = AbrirSnap(db, "BaseConcurso")
+    If rs Is Nothing Then
+        GravarPlanilha xlApp, arquivo, "Candidatos", headers, Empty, 0, Array(13, 14, 15, 16)
+        Exit Function
+    End If
     If rs.EOF Then
         rs.Close
-        GravarPlanilhaExcel xlApp, caminhoArquivo, "Candidatos", headers, Empty, 0, Array(1, 2, 4, 5, 9, 25, 26, 27, 32, 34, 35, 36, 37)
-        Exit Sub
+        GravarPlanilha xlApp, arquivo, "Candidatos", headers, Empty, 0, Array(13, 14, 15, 16)
+        Exit Function
     End If
 
+    Set mp = MapaCampos(rs)
     rs.MoveLast
     total = rs.RecordCount
     rs.MoveFirst
-
     ReDim dados(1 To total, 1 To UBound(headers) + 1)
     r = 0
 
     Do While Not rs.EOF
         r = r + 1
-        codId = CampoStr(rs, "Identificação")
-        insc = PrimeiroPreenchido(CampoStr(rs, "INSCRIÇÃO"), CampoStr(rs, "INSCRIÇÃO COMPLETA"), CampoStr(rs, "ID INSCRIÇÃO"), CampoStr(rs, "INSC"))
-        inscComp = CampoStr(rs, "INSCRIÇÃO COMPLETA")
+        If r > total Then Exit Do
+        codId = Txt(rs, mp, "Identificacao")
+        mEtapa = "Candidatos - linha " & r & " (Identificacao " & codId & ")"
 
-        ' Fotos: prioridade BaseConcurso -> fallback CaminhoFotos (por Identificação ou por número da Inscrição)
-        fotoCol = CampoStr(rs, "FOTO")
-        cliIma = CampoStr(rs, "cli_ima")
-        docF = CampoStr(rs, "Foto Doc F")
-        docV = CampoStr(rs, "Foto Doc V")
+        inscA = Txt(rs, mp, "Inscricao")
+        inscComp = Txt(rs, mp, "Inscricao Completa")
+        inscId = Txt(rs, mp, "ID Inscricao")
+        inscCurta = Txt(rs, mp, "INSC")
+        insc = PrimeiroPreenchido(inscA, inscComp, inscId, inscCurta)
 
-        If cliIma = "" Or docF = "" Or docV = "" Then
-            If dictFotos.Exists(codId) Then
-                fotoInfo = dictFotos(codId)
-                If cliIma = "" Then cliIma = CStr(fotoInfo(0))
-                If docF = "" Then docF = CStr(fotoInfo(1))
-                If docV = "" Then docV = CStr(fotoInfo(2))
-            ElseIf insc <> "" And dictFotos.Exists(LimparZerosEsquerda(SoDigitos(insc))) Then
-                fotoInfo = dictFotos(LimparZerosEsquerda(SoDigitos(insc)))
-                If cliIma = "" Then cliIma = CStr(fotoInfo(0))
-                If docF = "" Then docF = CStr(fotoInfo(1))
-                If docV = "" Then docV = CStr(fotoInfo(2))
+        ' Fotos: prioridade BaseConcurso -> fallback CaminhoFotos
+        fotoCol = Txt(rs, mp, "FOTO")
+        cliIma = Txt(rs, mp, "cli_ima")
+        docF = Txt(rs, mp, "Foto Doc F")
+        docV = Txt(rs, mp, "Foto Doc V")
+        If Len(cliIma) = 0 Or Len(docF) = 0 Or Len(docV) = 0 Then
+            If BuscarNoDict(dictFotos, Array(codId, SoDigitos(insc)), fotoInfo) Then
+                If Len(cliIma) = 0 Then cliIma = CStr(fotoInfo(0))
+                If Len(docF) = 0 Then docF = CStr(fotoInfo(1))
+                If Len(docV) = 0 Then docV = CStr(fotoInfo(2))
             End If
         End If
-        If cliIma = "" And fotoCol <> "" Then cliIma = fotoCol
+        If Len(cliIma) = 0 And Len(fotoCol) > 0 Then cliIma = fotoCol
 
-        ' Convocação / Documentos / Comparecimento
-        docInfo = Empty
-        For Each inscNorm In Array(ChaveLimpa(insc), ChaveLimpa(inscComp), ChaveLimpa(CampoStr(rs, "ID INSCRIÇÃO")), ChaveLimpa(CampoStr(rs, "INSC")), ChaveLimpa(codId))
-            If inscNorm <> "" And dictDocs.Exists(inscNorm) Then
-                docInfo = dictDocs(inscNorm)
-                Exit For
-            End If
-        Next inscNorm
-
+        ' Convocacao / documentos / comparecimento
+        temDoc = BuscarNoDict(dictDocs, Array(inscA, inscComp, inscId, inscCurta), docInfo)
+        temAdm = False
         admData = ""
-        If dictAdm.Exists(codId) Then admData = CStr(dictAdm(codId))
+        k = NormChave(codId)
+        If Len(k) > 0 Then
+            If dictAdm.Exists(k) Then
+                admData = CStr(dictAdm(k))
+                temAdm = True
+            End If
+        End If
 
-        ehComp = CampoBool(rs, "Compareceu")
-        ehDocOk = CampoBool(rs, "Documentação")
-        ehDesist = CampoBool(rs, "Desistente")
-        ehNaoComp = CampoBool(rs, "NãoCompareceu")
-        ehConv = (Not IsEmpty(docInfo)) Or (admData <> "") Or ehComp Or ehDocOk Or ehDesist Or ehNaoComp Or (CampoStr(rs, "Secretaria") <> "") Or (CampoStr(rs, "ProcessoSolicitação") <> "")
+        ehComp = LerBool(rs, mp, "Compareceu")
+        ehDocOk = LerBool(rs, mp, "Documentacao")
+        ehDesist = LerBool(rs, mp, "Desistente")
+        ehNaoComp = LerBool(rs, mp, "NaoCompareceu")
+        If ehNaoComp And (ehComp Or ehDocOk) Then ehNaoComp = False
 
-        secDest = CampoStr(rs, "Secretaria")
-        procSol = CampoStr(rs, "ProcessoSolicitação")
+        sReclass = Txt(rs, mp, "Reclassificado")
+        ehReclass = (Len(sReclass) > 0)
+        If ehReclass Then
+            Select Case Norm(sReclass)
+                Case "NAO", "N", "0", "FALSE", "FALSO": ehReclass = False
+            End Select
+        End If
+
+        secDest = Txt(rs, mp, "Secretaria")
+        procSol = Txt(rs, mp, "ProcessoSolicitacao")
         numConv = ""
         dataConv = ""
-        If Not IsEmpty(docInfo) Then
+        If temDoc Then
             dataConv = CStr(docInfo(0))
             numConv = CStr(docInfo(1))
-            If secDest = "" Then secDest = CStr(docInfo(2))
-            If procSol = "" Then procSol = CStr(docInfo(3))
+            If Len(secDest) = 0 Then secDest = CStr(docInfo(2))
+            If Len(procSol) = 0 Then procSol = CStr(docInfo(3))
         End If
-        If dataConv = "" And admData <> "" Then dataConv = admData
+        If Len(dataConv) = 0 And temAdm Then dataConv = admData
+
+        ehConv = temDoc Or temAdm Or ehComp Or ehDocOk Or ehDesist Or ehNaoComp _
+                 Or Len(Txt(rs, mp, "Secretaria")) > 0 Or Len(Txt(rs, mp, "ProcessoSolicitacao")) > 0
 
         eventoComp = ""
-        If admData <> "" Then
+        If Len(admData) > 0 Then
             eventoComp = "Comparecimento em " & admData
-        ElseIf dataConv <> "" Then
+        ElseIf Len(dataConv) > 0 Then
             eventoComp = "Convocado em " & dataConv
         End If
 
-        ' Status consolidado
         If ehDesist Then
             statusCons = "desistente"
         ElseIf ehNaoComp Then
@@ -2363,7 +2381,7 @@ Private Sub ExportarCandidatosCompleto(ByVal xlApp As Object, ByVal caminhoArqui
             statusCons = "apto_posse"
         ElseIf ehComp Then
             statusCons = "compareceu"
-        ElseIf CampoStr(rs, "Reclassificado") <> "" And UCase$(CampoStr(rs, "Reclassificado")) <> "NAO" And UCase$(CampoStr(rs, "Reclassificado")) <> "NÃO" And CampoStr(rs, "Reclassificado") <> "0" Then
+        ElseIf ehReclass Then
             statusCons = "reclassificado"
         ElseIf ehConv Then
             statusCons = "convocado"
@@ -2371,458 +2389,590 @@ Private Sub ExportarCandidatosCompleto(ByVal xlApp As Object, ByVal caminhoArqui
             statusCons = "habilitado"
         End If
 
-        rgMontado = PrimeiroPreenchido(CampoStr(rs, "Identidade"), CampoStr(rs, "IDENT"))
-        If rgMontado <> "" And CampoStr(rs, "DIGITO") <> "" Then rgMontado = rgMontado & "-" & CampoStr(rs, "DIGITO")
+        rg = PrimeiroPreenchido(Txt(rs, mp, "Identidade"), Txt(rs, mp, "IDENT"))
+        If Len(rg) > 0 And Len(Txt(rs, mp, "DIGITO")) > 0 Then rg = rg & "-" & Txt(rs, mp, "DIGITO")
 
-        telMontado = PrimeiroPreenchido(CampoStr(rs, "CEL"), CampoStr(rs, "TEL"))
-        If CampoStr(rs, "CEL") <> "" And CampoStr(rs, "TEL") <> "" And CampoStr(rs, "CEL") <> CampoStr(rs, "TEL") Then
-            telMontado = CampoStr(rs, "CEL") & " / " & CampoStr(rs, "TEL")
-        End If
-
-        enderecoMontado = MontarEndereco( _
-            CampoStr(rs, "ENDERECO"), CampoStr(rs, "Num"), CampoStr(rs, "COMPLEMENTO"), _
-            CampoStr(rs, "BAIRRO"), CampoStr(rs, "MUNICIPIO"), CampoStr(rs, "UF"), CampoStr(rs, "CEP") _
-        )
+        cel = Txt(rs, mp, "CEL")
+        fixo = Txt(rs, mp, "TEL")
+        tel = PrimeiroPreenchido(cel, fixo)
+        If Len(cel) > 0 And Len(fixo) > 0 And cel <> fixo Then tel = cel & " / " & fixo
 
         dados(r, 1) = codId
         dados(r, 2) = insc
-        dados(r, 3) = CampoStr(rs, "NOME")
-        dados(r, 4) = CampoStr(rs, "CPF")
-        dados(r, 5) = rgMontado
-        dados(r, 6) = CampoDataStr(rs, "NASC")
-        dados(r, 7) = CampoStr(rs, "Sexo")
-        dados(r, 8) = CampoStr(rs, "email")
-        dados(r, 9) = telMontado
-        dados(r, 10) = enderecoMontado
-        dados(r, 11) = PrimeiroPreenchido(CampoStr(rs, "Edital"), CampoStr(rs, "Edital-Detalhamento"))
-        dados(r, 12) = CampoStr(rs, "CARGO")
-        dados(r, 13) = CampoStr(rs, "POSICAO")
-        dados(r, 14) = CampoStr(rs, "CLASS COTA RACIAL")
-        dados(r, 15) = CampoStr(rs, "CLASS PCD")
-        dados(r, 16) = PrimeiroPreenchido(CampoStr(rs, "NOTA FINAL"), CampoStr(rs, "TOTAL"))
+        dados(r, 3) = Txt(rs, mp, "NOME")
+        dados(r, 4) = Txt(rs, mp, "CPF")
+        dados(r, 5) = rg
+        dados(r, 6) = DataTxt(Campo(rs, mp, "NASC"))
+        dados(r, 7) = Txt(rs, mp, "Sexo")
+        dados(r, 8) = Txt(rs, mp, "email")
+        dados(r, 9) = tel
+        dados(r, 10) = MontarEndereco(Txt(rs, mp, "ENDERECO"), Txt(rs, mp, "Num"), Txt(rs, mp, "COMPLEMENTO"), _
+                                      Txt(rs, mp, "BAIRRO"), Txt(rs, mp, "MUNICIPIO"), Txt(rs, mp, "UF"), Txt(rs, mp, "CEP"))
+        dados(r, 11) = PrimeiroPreenchido(Txt(rs, mp, "Edital"), Txt(rs, mp, "Edital-Detalhamento"))
+        dados(r, 12) = Txt(rs, mp, "CARGO")
+        dados(r, 13) = NumOuVazio(Campo(rs, mp, "POSICAO"))
+        dados(r, 14) = NumOuVazio(Campo(rs, mp, "CLASS COTA RACIAL"))
+        dados(r, 15) = NumOuVazio(Campo(rs, mp, "CLASS PCD"))
+        dados(r, 16) = DecOuVazio(PrimeiroPreenchido(Txt(rs, mp, "NOTA FINAL"), Txt(rs, mp, "TOTAL")))
         dados(r, 17) = IIf(ehConv, "SIM", "NAO")
         dados(r, 18) = IIf(ehComp, "SIM", "NAO")
         dados(r, 19) = IIf(ehNaoComp, "SIM", "NAO")
         dados(r, 20) = IIf(ehDocOk, "SIM", "NAO")
         dados(r, 21) = IIf(ehDesist, "SIM", "NAO")
-        dados(r, 22) = CampoStr(rs, "Reclassificado")
+        dados(r, 22) = sReclass
         dados(r, 23) = statusCons
         dados(r, 24) = secDest
         dados(r, 25) = procSol
-        dados(r, 26) = CampoStr(rs, "ProcessoAdmissão")
+        dados(r, 26) = Txt(rs, mp, "ProcessoAdmissao")
         dados(r, 27) = numConv
         dados(r, 28) = dataConv
         dados(r, 29) = eventoComp
-        dados(r, 30) = CampoStr(rs, "Nome da mãe")
-        dados(r, 31) = CampoStr(rs, "Escolaridade")
-        dados(r, 32) = CampoStr(rs, "ContaBanco")
-        dados(r, 33) = CampoStr(rs, "CID")
+        dados(r, 30) = Txt(rs, mp, "Nome da mae")
+        dados(r, 31) = Txt(rs, mp, "Escolaridade")
+        dados(r, 32) = Txt(rs, mp, "ContaBanco")
+        dados(r, 33) = Txt(rs, mp, "CID")
         dados(r, 34) = fotoCol
         dados(r, 35) = cliIma
         dados(r, 36) = docF
         dados(r, 37) = docV
-        dados(r, 38) = Left$(LimparQuebras(CampoStr(rs, "TextoDocCandidato")), 1800)
+        dados(r, 38) = Left$(LimparQuebras(Txt(rs, mp, "TextoDocCandidato")), 1800)
 
         rs.MoveNext
     Loop
     rs.Close
 
-    GravarPlanilhaExcel xlApp, caminhoArquivo, "Candidatos", headers, dados, total, Array(1, 2, 4, 5, 9, 25, 26, 27, 32, 34, 35, 36, 37)
-End Sub
+    mEtapa = "Candidatos - gravando planilha"
+    GravarPlanilha xlApp, arquivo, "Candidatos", headers, dados, total, Array(13, 14, 15, 16)
+    ExportarCandidatos = total
+End Function
 
 ' =============================================================================
-' 2. PROCESSOS / SOLICITAÇÕES DAS SECRETARIAS (Solicitacoes + DetalhesSolicitacao)
+' 2. PROCESSOS / SOLICITACOES (Solicitacoes + DetalhesSolicitacao + legado)
 ' =============================================================================
-Private Sub ExportarProcessosSecretarias(ByVal xlApp As Object, ByVal caminhoArquivo As String)
-    Dim db As DAO.Database
-    Dim rs As DAO.Recordset
-    Dim sql As String
-    Dim headers As Variant
-    Dim dados() As Variant
-    Dim total As Long, r As Long
+Private Function ExportarProcessos(ByVal db As DAO.Database, ByVal xlApp As Object, ByVal arquivo As String) As Long
+    Dim rs As DAO.Recordset, mp As Object
+    Dim dictSol As Object, dictTemDet As Object, linhas As Collection
+    Dim headers As Variant, dados() As Variant
+    Dim k As String, codigo As String, cargo As String, procDet As String, qtd As String
+    Dim hdr As Variant, chave As Variant, linha As Variant
+    Dim i As Long, j As Long, n As Long
+    Dim cNome As String, qItem As String
 
-    Set db = CurrentDb
-    headers = Array("ProtocoloProcesso", "Secretaria", "DataSolicitacao", "Memo", "Edital", "CargoSolicitado", "QuantidadeSolicitada", "OutrasInformacoes")
+    mEtapa = "Processos - lendo Solicitacoes"
+    headers = Array("ProtocoloProcesso", "Secretaria", "DataSolicitacao", "Memo", "Edital", _
+                    "CargoSolicitado", "QuantidadeSolicitada", "OutrasInformacoes")
+    Set dictSol = CreateObject("Scripting.Dictionary")
+    Set dictTemDet = CreateObject("Scripting.Dictionary")
+    Set linhas = New Collection
 
-    sql = "SELECT S.[Processo], S.[Secretaria], S.[DataMemo], S.[Memo], S.[Edital], " & _
-          "D.[CargoSolicitado], D.[QuantidadeSolicitada], S.[Outras informações], D.[Processo] AS ProcDetalhe " & _
-          "FROM [Solicitacoes] AS S LEFT JOIN [DetalhesSolicitacao] AS D ON S.[Código] = D.[CodigoSolicitacao]"
-
-    Set rs = db.OpenRecordset(sql, dbOpenSnapshot)
-    If rs.EOF Then
+    Set rs = AbrirSnap(db, "Solicitacoes")
+    If Not rs Is Nothing Then
+        Set mp = MapaCampos(rs)
+        Do While Not rs.EOF
+            codigo = Txt(rs, mp, "Codigo")
+            k = NormChave(codigo)
+            If Len(k) > 0 And Not dictSol.Exists(k) Then
+                ' (0)Processo (1)Secretaria (2)Data (3)Memo (4)Edital (5)Outras (6)NumeroVagas
+                dictSol.Add k, Array(Txt(rs, mp, "Processo"), Txt(rs, mp, "Secretaria"), _
+                                     DataTxt(Campo(rs, mp, "DataMemo")), Txt(rs, mp, "Memo"), _
+                                     Txt(rs, mp, "Edital"), _
+                                     Left$(LimparQuebras(Txt(rs, mp, "Outras informacoes")), 1500), _
+                                     Txt(rs, mp, "NumeroVagas"))
+            End If
+            rs.MoveNext
+        Loop
         rs.Close
-        GravarPlanilhaExcel xlApp, caminhoArquivo, "Processos", headers, Empty, 0, Array(1, 4)
-        Exit Sub
     End If
 
-    rs.MoveLast
-    total = rs.RecordCount
-    rs.MoveFirst
-    ReDim dados(1 To total, 1 To UBound(headers) + 1)
-    r = 0
+    mEtapa = "Processos - lendo DetalhesSolicitacao"
+    Set rs = AbrirSnap(db, "DetalhesSolicitacao")
+    If Not rs Is Nothing Then
+        Set mp = MapaCampos(rs)
+        Do While Not rs.EOF
+            codigo = Txt(rs, mp, "CodigoSolicitacao")
+            cargo = Txt(rs, mp, "CargoSolicitado")
+            procDet = Txt(rs, mp, "Processo")
+            qtd = Txt(rs, mp, "QuantidadeSolicitada")
+            k = NormChave(codigo)
+            If Len(codigo) > 0 Or Len(cargo) > 0 Then
+                If Len(k) > 0 And dictSol.Exists(k) Then
+                    hdr = dictSol(k)
+                    If Not dictTemDet.Exists(k) Then dictTemDet.Add k, True
+                    If Len(qtd) = 0 Then qtd = CStr(hdr(6))
+                    If Len(qtd) = 0 Then qtd = "1"
+                    linhas.Add Array(PrimeiroPreenchido(CStr(hdr(0)), procDet, CStr(hdr(3)), "SOL-" & codigo), _
+                                     CStr(hdr(1)), CStr(hdr(2)), CStr(hdr(3)), CStr(hdr(4)), cargo, _
+                                     NumOuVazio(qtd), CStr(hdr(5)))
+                Else
+                    If Len(qtd) = 0 Then qtd = "1"
+                    linhas.Add Array(PrimeiroPreenchido(procDet, "SOL-" & codigo), "", "", "", "", cargo, NumOuVazio(qtd), "")
+                End If
+            End If
+            rs.MoveNext
+        Loop
+        rs.Close
+    End If
 
-    Do While Not rs.EOF
-        r = r + 1
-        dados(r, 1) = PrimeiroPreenchido(CampoStr(rs, "Processo"), CampoStr(rs, "ProcDetalhe"), CampoStr(rs, "Memo"))
-        dados(r, 2) = CampoStr(rs, "Secretaria")
-        dados(r, 3) = CampoDataStr(rs, "DataMemo")
-        dados(r, 4) = CampoStr(rs, "Memo")
-        dados(r, 5) = CampoStr(rs, "Edital")
-        dados(r, 6) = CampoStr(rs, "CargoSolicitado")
-        dados(r, 7) = PrimeiroPreenchido(CampoStr(rs, "QuantidadeSolicitada"), "1")
-        dados(r, 8) = Left$(LimparQuebras(CampoStr(rs, "Outras informações")), 1500)
-        rs.MoveNext
-    Loop
-    rs.Close
+    ' Solicitacoes sem itens: nao perde nenhum processo
+    mEtapa = "Processos - solicitacoes sem itens"
+    For Each chave In dictSol.Keys
+        If Not dictTemDet.Exists(CStr(chave)) Then
+            hdr = dictSol(chave)
+            qtd = CStr(hdr(6))
+            If Len(qtd) = 0 Then qtd = "1"
+            linhas.Add Array(PrimeiroPreenchido(CStr(hdr(0)), CStr(hdr(3))), CStr(hdr(1)), CStr(hdr(2)), _
+                             CStr(hdr(3)), CStr(hdr(4)), "", NumOuVazio(qtd), CStr(hdr(5)))
+        End If
+    Next chave
 
-    GravarPlanilhaExcel xlApp, caminhoArquivo, "Processos", headers, dados, total, Array(1, 4)
-End Sub
+    ' Formato antigo: SolicitacoesSecretarias (CargoSolicitado1..21)
+    mEtapa = "Processos - lendo SolicitacoesSecretarias (legado)"
+    Set rs = AbrirSnap(db, "SolicitacoesSecretarias")
+    If Not rs Is Nothing Then
+        Set mp = MapaCampos(rs)
+        Do While Not rs.EOF
+            For i = 1 To 21
+                cNome = Txt(rs, mp, "CargoSolicitado" & i)
+                If Len(cNome) > 0 Then
+                    qItem = Txt(rs, mp, "QuantidadeSolicitada" & i)
+                    If Len(qItem) = 0 Then qItem = "1"
+                    linhas.Add Array(PrimeiroPreenchido(Txt(rs, mp, "Processo"), Txt(rs, mp, "Memo")), _
+                                     Txt(rs, mp, "Secretaria"), DataTxt(Campo(rs, mp, "DataMemo")), _
+                                     Txt(rs, mp, "Memo"), "", cNome, NumOuVazio(qItem), _
+                                     "Importado de SolicitacoesSecretarias")
+                End If
+            Next i
+            rs.MoveNext
+        Loop
+        rs.Close
+    End If
+
+    n = linhas.Count
+    If n > 0 Then
+        ReDim dados(1 To n, 1 To 8)
+        For i = 1 To n
+            linha = linhas(i)
+            For j = 0 To 7
+                dados(i, j + 1) = linha(j)
+            Next j
+        Next i
+    End If
+
+    mEtapa = "Processos - gravando planilha"
+    If n > 0 Then
+        GravarPlanilha xlApp, arquivo, "Processos", headers, dados, n, Array(7)
+    Else
+        GravarPlanilha xlApp, arquivo, "Processos", headers, Empty, 0, Array(7)
+    End If
+    ExportarProcessos = n
+End Function
 
 ' =============================================================================
 ' 3. QUADRO DE CARGOS E VAGAS (TabelaCargosVagas)
 ' =============================================================================
-Private Sub ExportarCargosVagas(ByVal xlApp As Object, ByVal caminhoArquivo As String)
-    Dim db As DAO.Database
-    Dim rs As DAO.Recordset
-    Dim headers As Variant
-    Dim dados() As Variant
+Private Function ExportarCargosVagas(ByVal db As DAO.Database, ByVal xlApp As Object, ByVal arquivo As String) As Long
+    Dim rs As DAO.Recordset, mp As Object
+    Dim headers As Variant, dados() As Variant
     Dim total As Long, r As Long
 
-    Set db = CurrentDb
-    headers = Array("Codigo", "Cargo", "Nivel", "TotalVagas", "VagasOcupadas", "VagosManual", "CargaHoraria", "Escolaridade", "Observacoes")
+    mEtapa = "Cargos e Vagas"
+    headers = Array("Codigo", "Cargo", "Nivel", "TotalVagas", "VagasOcupadas", "VagosManual", _
+                    "CargaHoraria", "Escolaridade", "Observacoes")
 
-    Set rs = db.OpenRecordset("SELECT * FROM [TabelaCargosVagas]", dbOpenSnapshot)
+    Set rs = AbrirSnap(db, "TabelaCargosVagas")
+    If rs Is Nothing Then
+        GravarPlanilha xlApp, arquivo, "Cargos", headers, Empty, 0, Array(4, 5, 6, 7)
+        Exit Function
+    End If
     If rs.EOF Then
         rs.Close
-        GravarPlanilhaExcel xlApp, caminhoArquivo, "Cargos", headers, Empty, 0, Array(1)
-        Exit Sub
+        GravarPlanilha xlApp, arquivo, "Cargos", headers, Empty, 0, Array(4, 5, 6, 7)
+        Exit Function
     End If
 
+    Set mp = MapaCampos(rs)
     rs.MoveLast
     total = rs.RecordCount
     rs.MoveFirst
-    ReDim dados(1 To total, 1 To UBound(headers) + 1)
+    ReDim dados(1 To total, 1 To 9)
     r = 0
-
     Do While Not rs.EOF
         r = r + 1
-        dados(r, 1) = CampoStr(rs, "Identificação")
-        dados(r, 2) = CampoStr(rs, "Cargos Efetivos")
-        dados(r, 3) = CampoStr(rs, "Nível")
-        dados(r, 4) = CampoStr(rs, "Total")
-        dados(r, 5) = CampoStr(rs, "Ocupados")
-        dados(r, 6) = CampoStr(rs, "VagosManual")
-        dados(r, 7) = CampoStr(rs, "Carga Horária Semanal")
-        dados(r, 8) = CampoStr(rs, "Escolaridade")
-        dados(r, 9) = CampoStr(rs, "Observações")
+        If r > total Then Exit Do
+        dados(r, 1) = Txt(rs, mp, "Identificacao")
+        dados(r, 2) = Txt(rs, mp, "Cargos Efetivos")
+        dados(r, 3) = Txt(rs, mp, "Nivel")
+        dados(r, 4) = NumOuVazio(Campo(rs, mp, "Total"))
+        dados(r, 5) = NumOuVazio(Campo(rs, mp, "Ocupados"))
+        dados(r, 6) = NumOuVazio(PrimeiroPreenchido(Txt(rs, mp, "VagosManual"), Txt(rs, mp, "Vagos")))
+        dados(r, 7) = NumOuVazio(Campo(rs, mp, "Carga Horaria Semanal"))
+        dados(r, 8) = Txt(rs, mp, "Escolaridade")
+        dados(r, 9) = Txt(rs, mp, "Observacoes")
         rs.MoveNext
     Loop
     rs.Close
 
-    GravarPlanilhaExcel xlApp, caminhoArquivo, "Cargos", headers, dados, total, Array(1)
-End Sub
+    GravarPlanilha xlApp, arquivo, "Cargos", headers, dados, total, Array(4, 5, 6, 7)
+    ExportarCargosVagas = total
+End Function
 
 ' =============================================================================
-' 4. SERVIÇO COMUNITÁRIO - APENADOS (Tabela Apenados — 100% dos campos úteis)
+' 4. SERVICO COMUNITARIO - APENADOS (tabela Apenados)
 ' =============================================================================
-Private Sub ExportarApenadosServicoComunitario(ByVal xlApp As Object, ByVal caminhoArquivo As String)
-    Dim db As DAO.Database
-    Dim rs As DAO.Recordset
-    Dim headers As Variant
-    Dim dados() As Variant
+Private Function ExportarApenados(ByVal db As DAO.Database, ByVal xlApp As Object, ByVal arquivo As String) As Long
+    Dim rs As DAO.Recordset, mp As Object
+    Dim headers As Variant, dados() As Variant
     Dim total As Long, r As Long
     Dim endFull As String
 
-    Set db = CurrentDb
+    mEtapa = "Apenados"
     headers = Array( _
         "CodigoLegado", "processoPMRC", "processoPJ", "Nome", "CPF", "RG", "dtNascimento", _
         "Telefone", "Endereco", "RuaNum", "Bairro", "CidadeEstado", "CEP", _
         "Pena", "LocalPrestacao", "ChefiaImediata", "DtInicio", "TempoDaPena", "DtFinal", _
-        "Status", "OficioTJ", "OficioPMRC", "RecebidaFrequencia", "EnviadaCarta", "EnviadaApresentacao", "Observacoes" _
-    )
+        "Status", "OficioTJ", "OficioPMRC", "RecebidaFrequencia", "EnviadaCarta", "EnviadaApresentacao", "Observacoes")
 
-    Set rs = db.OpenRecordset("SELECT * FROM [Apenados]", dbOpenSnapshot)
+    Set rs = AbrirSnap(db, "Apenados")
+    If rs Is Nothing Then
+        GravarPlanilha xlApp, arquivo, "Apenados", headers, Empty, 0, Empty
+        Exit Function
+    End If
     If rs.EOF Then
         rs.Close
-        GravarPlanilhaExcel xlApp, caminhoArquivo, "Apenados", headers, Empty, 0, Array(1, 2, 3, 5, 6, 8, 13, 21, 22)
-        Exit Sub
+        GravarPlanilha xlApp, arquivo, "Apenados", headers, Empty, 0, Empty
+        Exit Function
     End If
 
+    Set mp = MapaCampos(rs)
     rs.MoveLast
     total = rs.RecordCount
     rs.MoveFirst
-    ReDim dados(1 To total, 1 To UBound(headers) + 1)
+    ReDim dados(1 To total, 1 To 26)
     r = 0
-
     Do While Not rs.EOF
         r = r + 1
-        endFull = CampoStr(rs, "endereço")
-        If endFull = "" Then
-            endFull = MontarEndereco(CampoStr(rs, "rua-num"), "", "", CampoStr(rs, "bairro"), CampoStr(rs, "cidade-estado"), "", CampoStr(rs, "cep"))
+        If r > total Then Exit Do
+        mEtapa = "Apenados - linha " & r
+
+        endFull = Txt(rs, mp, "endereco")
+        If Len(endFull) = 0 Then
+            endFull = MontarEndereco(Txt(rs, mp, "rua-num"), "", "", Txt(rs, mp, "bairro"), _
+                                     Txt(rs, mp, "cidade-estado"), "", Txt(rs, mp, "cep"))
         End If
 
-        dados(r, 1) = CampoStr(rs, "CÓD")
-        dados(r, 2) = CampoStr(rs, "processoPMRC")
-        dados(r, 3) = CampoStr(rs, "processoPJ")
-        dados(r, 4) = CampoStr(rs, "nome")
-        dados(r, 5) = CampoStr(rs, "CPF")
-        dados(r, 6) = CampoStr(rs, "RG")
-        dados(r, 7) = CampoDataStr(rs, "dtNascimento")
-        dados(r, 8) = CampoStr(rs, "telefone")
+        dados(r, 1) = Txt(rs, mp, "COD")
+        dados(r, 2) = Txt(rs, mp, "processoPMRC")
+        dados(r, 3) = Txt(rs, mp, "processoPJ")
+        dados(r, 4) = Txt(rs, mp, "nome")
+        dados(r, 5) = Txt(rs, mp, "CPF")
+        dados(r, 6) = Txt(rs, mp, "RG")
+        dados(r, 7) = DataTxt(Campo(rs, mp, "dtNascimento"))
+        dados(r, 8) = Txt(rs, mp, "telefone")
         dados(r, 9) = endFull
-        dados(r, 10) = CampoStr(rs, "rua-num")
-        dados(r, 11) = CampoStr(rs, "bairro")
-        dados(r, 12) = CampoStr(rs, "cidade-estado")
-        dados(r, 13) = CampoStr(rs, "cep")
-        dados(r, 14) = Left$(LimparQuebras(CampoStr(rs, "pena")), 1800)
-        dados(r, 15) = CampoStr(rs, "localPrestação")
-        dados(r, 16) = CampoStr(rs, "ChefiaImediata")
-        dados(r, 17) = CampoDataStr(rs, "DtInicio")
-        dados(r, 18) = CampoStr(rs, "tempoDaPena")
-        dados(r, 19) = CampoDataStr(rs, "DtFinal")
-        dados(r, 20) = CampoStr(rs, "status")
-        dados(r, 21) = CampoStr(rs, "ofícioTJ")
-        dados(r, 22) = CampoStr(rs, "ofícioPMRC")
-        dados(r, 23) = IIf(CampoBool(rs, "RecebidaFrequencia"), "SIM", "NAO")
-        dados(r, 24) = IIf(CampoBool(rs, "enviadaCarta"), "SIM", "NAO")
-        dados(r, 25) = IIf(CampoBool(rs, "enviadaApresentação"), "SIM", "NAO")
-        dados(r, 26) = Left$(LimparQuebras(CampoStr(rs, "observações")), 1800)
-
+        dados(r, 10) = Txt(rs, mp, "rua-num")
+        dados(r, 11) = Txt(rs, mp, "bairro")
+        dados(r, 12) = Txt(rs, mp, "cidade-estado")
+        dados(r, 13) = Txt(rs, mp, "cep")
+        dados(r, 14) = Left$(LimparQuebras(Txt(rs, mp, "pena")), 1800)
+        dados(r, 15) = Txt(rs, mp, "localPrestacao")
+        dados(r, 16) = Txt(rs, mp, "ChefiaImediata")
+        dados(r, 17) = DataTxt(Campo(rs, mp, "DtInicio"))
+        dados(r, 18) = Txt(rs, mp, "tempoDaPena")
+        dados(r, 19) = DataTxt(Campo(rs, mp, "DtFinal"))
+        dados(r, 20) = Txt(rs, mp, "status")
+        dados(r, 21) = Txt(rs, mp, "oficioTJ")
+        dados(r, 22) = Txt(rs, mp, "oficioPMRC")
+        dados(r, 23) = IIf(LerBool(rs, mp, "RecebidaFrequencia"), "SIM", "NAO")
+        dados(r, 24) = IIf(LerBool(rs, mp, "enviadaCarta"), "SIM", "NAO")
+        dados(r, 25) = IIf(LerBool(rs, mp, "enviadaApresentacao"), "SIM", "NAO")
+        dados(r, 26) = Left$(LimparQuebras(Txt(rs, mp, "observacoes")), 1800)
         rs.MoveNext
     Loop
     rs.Close
 
-    GravarPlanilhaExcel xlApp, caminhoArquivo, "Apenados", headers, dados, total, Array(1, 2, 3, 5, 6, 8, 13, 21, 22)
-End Sub
+    GravarPlanilha xlApp, arquivo, "Apenados", headers, dados, total, Empty
+    ExportarApenados = total
+End Function
 
 ' =============================================================================
-' 5. SERVIÇO COMUNITÁRIO - EXPEDIENTES / OFÍCIOS / DESPACHOS (Documentos1)
+' 5. SERVICO COMUNITARIO - EXPEDIENTES / OFICIOS / DESPACHOS (Documentos1)
 ' =============================================================================
-Private Sub ExportarDocumentosApenados(ByVal xlApp As Object, ByVal caminhoArquivo As String)
-    Dim db As DAO.Database
-    Dim rs As DAO.Recordset
+Private Function ExportarDocumentosApenados(ByVal db As DAO.Database, ByVal xlApp As Object, ByVal arquivo As String) As Long
+    Dim rs As DAO.Recordset, mp As Object
     Dim dictApen As Object
-    Dim headers As Variant
-    Dim dados() As Variant
+    Dim headers As Variant, dados() As Variant, apInfo As Variant
     Dim total As Long, r As Long
-    Dim procRef As String, chaveProc As String
-    Dim apInfo As Variant
+    Dim procRef As String
 
-    Set db = CurrentDb
-    Set dictApen = CarregarMapaApenadosPorProcesso(db)
-
+    mEtapa = "Documentos dos Apenados"
+    Set dictApen = CarregarApenadosPorProcesso(db)
     headers = Array( _
         "CodigoDocumento", "Numeracao", "TipoDocumento", "NumDocumento", "DataDocumento", _
         "Processo", "ProcessoPJ", "ApenadoNome", "ApenadoCPF", "Destinatario", _
-        "Tratamento", "InformarPena", "Texto", "Comentario" _
-    )
+        "Tratamento", "InformarPena", "Texto", "Comentario")
 
-    Set rs = db.OpenRecordset("SELECT * FROM [Documentos1]", dbOpenSnapshot)
+    Set rs = AbrirSnap(db, "Documentos1")
+    If rs Is Nothing Then
+        GravarPlanilha xlApp, arquivo, "Documentos_Apenados", headers, Empty, 0, Empty
+        Exit Function
+    End If
     If rs.EOF Then
         rs.Close
-        GravarPlanilhaExcel xlApp, caminhoArquivo, "Documentos_Apenados", headers, Empty, 0, Array(1, 2, 4, 6, 7, 9)
-        Exit Sub
+        GravarPlanilha xlApp, arquivo, "Documentos_Apenados", headers, Empty, 0, Empty
+        Exit Function
     End If
 
+    Set mp = MapaCampos(rs)
     rs.MoveLast
     total = rs.RecordCount
     rs.MoveFirst
-    ReDim dados(1 To total, 1 To UBound(headers) + 1)
+    ReDim dados(1 To total, 1 To 14)
     r = 0
-
     Do While Not rs.EOF
         r = r + 1
-        procRef = CampoStr(rs, "processo")
-        chaveProc = ChaveLimpa(procRef)
+        If r > total Then Exit Do
+        procRef = Txt(rs, mp, "processo")
 
-        apInfo = Empty
-        If chaveProc <> "" And dictApen.Exists(chaveProc) Then
-            apInfo = dictApen(chaveProc)
-        End If
-
-        dados(r, 1) = CampoStr(rs, "CódDocumento")
-        dados(r, 2) = CampoStr(rs, "numeração")
-        dados(r, 3) = CampoStr(rs, "tipoDocumento")
-        dados(r, 4) = CampoStr(rs, "NumDocumento")
-        dados(r, 5) = CampoDataStr(rs, "DataDocumento")
+        dados(r, 1) = Txt(rs, mp, "CodDocumento")
+        dados(r, 2) = Txt(rs, mp, "numeracao")
+        dados(r, 3) = Txt(rs, mp, "tipoDocumento")
+        dados(r, 4) = Txt(rs, mp, "NumDocumento")
+        dados(r, 5) = DataTxt(Campo(rs, mp, "DataDocumento"))
         dados(r, 6) = procRef
-        If Not IsEmpty(apInfo) Then
-            dados(r, 7) = CStr(apInfo(0)) ' processoPJ
-            dados(r, 8) = CStr(apInfo(1)) ' nome
-            dados(r, 9) = CStr(apInfo(2)) ' CPF
-        Else
-            dados(r, 7) = ""
-            dados(r, 8) = ""
-            dados(r, 9) = ""
+        If BuscarNoDict(dictApen, Array(procRef), apInfo) Then
+            dados(r, 7) = CStr(apInfo(0))
+            dados(r, 8) = CStr(apInfo(1))
+            dados(r, 9) = CStr(apInfo(2))
         End If
-        dados(r, 10) = CampoStr(rs, "Destinatário")
-        dados(r, 11) = CampoStr(rs, "tratamento")
-        dados(r, 12) = IIf(CampoBool(rs, "informar pena?"), "SIM", "NAO")
-        dados(r, 13) = Left$(CampoStr(rs, "texto"), 30000)
-        dados(r, 14) = Left$(LimparQuebras(CampoStr(rs, "Comentário")), 1500)
-
+        dados(r, 10) = Txt(rs, mp, "Destinatario")
+        dados(r, 11) = Txt(rs, mp, "tratamento")
+        dados(r, 12) = IIf(LerBool(rs, mp, "informar pena"), "SIM", "NAO")
+        dados(r, 13) = Left$(Txt(rs, mp, "texto"), 30000)
+        dados(r, 14) = Left$(LimparQuebras(Txt(rs, mp, "Comentario")), 1500)
         rs.MoveNext
     Loop
     rs.Close
 
-    GravarPlanilhaExcel xlApp, caminhoArquivo, "Documentos_Apenados", headers, dados, total, Array(1, 2, 4, 6, 7, 9)
-End Sub
+    GravarPlanilha xlApp, arquivo, "Documentos_Apenados", headers, dados, total, Empty
+    ExportarDocumentosApenados = total
+End Function
 
 ' =============================================================================
-' 6. ESTAGIÁRIOS CIEE (Estagiarios — inclui fotoEstagiario, CIEE, ContaBanco)
+' 6. ESTAGIARIOS CIEE (tabela Estagiarios)
 ' =============================================================================
-Private Sub ExportarEstagiarios(ByVal xlApp As Object, ByVal caminhoArquivo As String)
-    Dim db As DAO.Database
-    Dim rs As DAO.Recordset
-    Dim headers As Variant
-    Dim dados() As Variant
+Private Function ExportarEstagiarios(ByVal db As DAO.Database, ByVal xlApp As Object, ByVal arquivo As String) As Long
+    Dim rs As DAO.Recordset, mp As Object
+    Dim headers As Variant, dados() As Variant
     Dim total As Long, r As Long
 
-    Set db = CurrentDb
+    mEtapa = "Estagiarios"
     headers = Array( _
         "Codigo", "Nome", "CPF", "RG", "DataNascimento", "Sexo", "PcD", "Email", "Telefone", _
         "Endereco", "Curso", "Instituicao", "Periodo", "Turno", "Secretaria", "Setor", _
-        "TutorNome", "Regime", "Status", "InscricaoCiee", "ContaBanco", "UltimaFolhaPonto", "fotoEstagiario", "Observacoes" _
-    )
+        "TutorNome", "Regime", "Status", "InscricaoCiee", "ContaBanco", "UltimaFolhaPonto", "fotoEstagiario", "Observacoes")
 
-    Set rs = db.OpenRecordset("SELECT * FROM [Estagiarios]", dbOpenSnapshot)
+    Set rs = AbrirSnap(db, "Estagiarios")
+    If rs Is Nothing Then
+        GravarPlanilha xlApp, arquivo, "Estagiarios", headers, Empty, 0, Empty
+        Exit Function
+    End If
     If rs.EOF Then
         rs.Close
-        GravarPlanilhaExcel xlApp, caminhoArquivo, "Estagiarios", headers, Empty, 0, Array(1, 3, 4, 9, 20, 21, 23)
-        Exit Sub
+        GravarPlanilha xlApp, arquivo, "Estagiarios", headers, Empty, 0, Empty
+        Exit Function
     End If
 
+    Set mp = MapaCampos(rs)
     rs.MoveLast
     total = rs.RecordCount
     rs.MoveFirst
-    ReDim dados(1 To total, 1 To UBound(headers) + 1)
+    ReDim dados(1 To total, 1 To 24)
     r = 0
-
     Do While Not rs.EOF
         r = r + 1
-        dados(r, 1) = CampoStr(rs, "Código")
-        dados(r, 2) = CampoStr(rs, "Nome")
-        dados(r, 3) = CampoStr(rs, "CPF")
-        dados(r, 4) = CampoStr(rs, "RG")
-        dados(r, 5) = CampoDataStr(rs, "Data de Nascimento")
-        dados(r, 6) = CampoStr(rs, "Sexo")
-        dados(r, 7) = IIf(CampoBool(rs, "Deficiente"), "SIM", "NAO")
-        dados(r, 8) = CampoStr(rs, "E-mail")
-        dados(r, 9) = CampoStr(rs, "Telefone")
-        dados(r, 10) = MontarEndereco(CampoStr(rs, "Endereço"), "", "", CampoStr(rs, "Bairro"), CampoStr(rs, "Cidade"), CampoStr(rs, "UF"), CampoStr(rs, "CEP"))
-        dados(r, 11) = CampoStr(rs, "Curso")
-        dados(r, 12) = CampoStr(rs, "Polo")
-        dados(r, 13) = CampoStr(rs, "Periodo")
-        dados(r, 14) = CampoStr(rs, "Turno")
-        dados(r, 15) = PrimeiroPreenchido(CampoStr(rs, "Secretaria"), CampoStr(rs, "Secretária"))
-        dados(r, 16) = PrimeiroPreenchido(CampoStr(rs, "LocalEstágio"), CampoStr(rs, "Lotação"))
-        dados(r, 17) = PrimeiroPreenchido(CampoStr(rs, "TUTOR NOME"), CampoStr(rs, "Supervisor"))
-        dados(r, 18) = CampoStr(rs, "TipoRenumeração")
-        dados(r, 19) = CampoStr(rs, "Status")
-        dados(r, 20) = CampoStr(rs, "Inscrição CIEE")
-        dados(r, 21) = CampoStr(rs, "ContaBanco")
-        dados(r, 22) = CampoDataStr(rs, "UltimaFolhaPonto")
-        dados(r, 23) = CampoStr(rs, "fotoEstagiario")
-        dados(r, 24) = Left$(LimparQuebras(PrimeiroPreenchido(CampoStr(rs, "Observacao"), CampoStr(rs, "Obs"))), 1500)
+        If r > total Then Exit Do
+        dados(r, 1) = Txt(rs, mp, "Codigo")
+        dados(r, 2) = Txt(rs, mp, "Nome")
+        dados(r, 3) = Txt(rs, mp, "CPF")
+        dados(r, 4) = Txt(rs, mp, "RG")
+        dados(r, 5) = DataTxt(Campo(rs, mp, "Data de Nascimento"))
+        dados(r, 6) = Txt(rs, mp, "Sexo")
+        dados(r, 7) = IIf(LerBool(rs, mp, "Deficiente"), "SIM", "NAO")
+        dados(r, 8) = Txt(rs, mp, "E-mail")
+        dados(r, 9) = Txt(rs, mp, "Telefone")
+        dados(r, 10) = MontarEndereco(Txt(rs, mp, "Endereco"), "", "", Txt(rs, mp, "Bairro"), _
+                                      Txt(rs, mp, "Cidade"), Txt(rs, mp, "UF"), Txt(rs, mp, "CEP"))
+        dados(r, 11) = Txt(rs, mp, "Curso")
+        dados(r, 12) = Txt(rs, mp, "Polo")
+        dados(r, 13) = Txt(rs, mp, "Periodo")
+        dados(r, 14) = Txt(rs, mp, "Turno")
+        dados(r, 15) = Txt(rs, mp, "Secretaria")
+        dados(r, 16) = PrimeiroPreenchido(Txt(rs, mp, "LocalEstagio"), Txt(rs, mp, "Lotacao"))
+        dados(r, 17) = PrimeiroPreenchido(Txt(rs, mp, "TUTOR NOME"), Txt(rs, mp, "Supervisor"))
+        dados(r, 18) = Txt(rs, mp, "TipoRenumeracao")
+        dados(r, 19) = Txt(rs, mp, "Status")
+        dados(r, 20) = Txt(rs, mp, "Inscricao CIEE")
+        dados(r, 21) = Txt(rs, mp, "ContaBanco")
+        dados(r, 22) = DataTxt(Campo(rs, mp, "UltimaFolhaPonto"))
+        dados(r, 23) = Txt(rs, mp, "fotoEstagiario")
+        dados(r, 24) = Left$(LimparQuebras(PrimeiroPreenchido(Txt(rs, mp, "Observacao"), Txt(rs, mp, "Obs"))), 1500)
         rs.MoveNext
     Loop
     rs.Close
 
-    GravarPlanilhaExcel xlApp, caminhoArquivo, "Estagiarios", headers, dados, total, Array(1, 3, 4, 9, 20, 21, 23)
-End Sub
+    GravarPlanilha xlApp, arquivo, "Estagiarios", headers, dados, total, Empty
+    ExportarEstagiarios = total
+End Function
 
 ' =============================================================================
-' FUNÇÕES AUXILIARES DE CRUZAMENTO E GRAVAÇÃO RÁPIDA EM EXCEL (.XLSX)
+' MAPAS DE CRUZAMENTO
 ' =============================================================================
-Private Function CarregarMapaCaminhoFotos(ByVal db As DAO.Database) As Object
-    Dim dict As Object, rs As DAO.Recordset
-    Dim cod As String, cIma As String, dF As String, dV As String
-    Set dict = CreateObject("Scripting.Dictionary")
-    On Error GoTo Fim
-    Set rs = db.OpenRecordset("SELECT [Código], [cli_ima], [Foto Doc F], [Foto Doc V] FROM [CaminhoFotos]", dbOpenSnapshot)
-    Do While Not rs.EOF
-        cod = Trim$(CStr(Nz(rs![Código], "")))
-        cIma = Trim$(CStr(Nz(rs![cli_ima], "")))
-        dF = Trim$(CStr(Nz(rs![Foto Doc F], "")))
-        dV = Trim$(CStr(Nz(rs![Foto Doc V], "")))
-        If cod <> "" And (cIma <> "" Or dF <> "" Or dV <> "") Then
-            dict(cod) = Array(cIma, dF, dV)
-        End If
-        rs.MoveNext
-    Loop
-    rs.Close
-Fim:
-    Set CarregarMapaCaminhoFotos = dict
+Private Function CarregarFotos(ByVal db As DAO.Database) As Object
+    Dim d As Object, rs As DAO.Recordset, mp As Object
+    Dim k As String, a As String, b As String, c As String
+    Set d = CreateObject("Scripting.Dictionary")
+    Set rs = AbrirSnap(db, "CaminhoFotos")
+    If Not rs Is Nothing Then
+        Set mp = MapaCampos(rs)
+        Do While Not rs.EOF
+            k = NormChave(PrimeiroPreenchido(Txt(rs, mp, "Codigo"), Txt(rs, mp, "Identificacao")))
+            a = Txt(rs, mp, "cli_ima")
+            b = Txt(rs, mp, "Foto Doc F")
+            c = Txt(rs, mp, "Foto Doc V")
+            If Len(k) > 0 And (Len(a) > 0 Or Len(b) > 0 Or Len(c) > 0) Then d(k) = Array(a, b, c)
+            rs.MoveNext
+        Loop
+        rs.Close
+    End If
+    Set CarregarFotos = d
 End Function
 
-Private Function CarregarMapaDocumentosConcurso(ByVal db As DAO.Database) As Object
-    Dim dict As Object, rs As DAO.Recordset
-    Dim k As String, dtStr As String
-    Set dict = CreateObject("Scripting.Dictionary")
-    On Error GoTo Fim
-    Set rs = db.OpenRecordset("SELECT [Inscrição], [Data], [Numeração], [Secretaria], [ProcessoSolicitação] FROM [Documentos] ORDER BY [Data] ASC", dbOpenSnapshot)
-    Do While Not rs.EOF
-        k = ChaveLimpa(Trim$(CStr(Nz(rs![Inscrição], ""))))
-        If k <> "" Then
-            dtStr = CampoDataStr(rs, "Data")
-            dict(k) = Array(dtStr, CampoStr(rs, "Numeração"), CampoStr(rs, "Secretaria"), CampoStr(rs, "ProcessoSolicitação"))
-        End If
-        rs.MoveNext
-    Loop
-    rs.Close
-Fim:
-    Set CarregarMapaDocumentosConcurso = dict
+' chave = Inscricao; guarda o registro mais recente: (0)DataBR (1)Numeracao (2)Secretaria (3)Processo (4)DataISO
+Private Function CarregarDocumentosConcurso(ByVal db As DAO.Database) As Object
+    Dim d As Object, rs As DAO.Recordset, mp As Object
+    Dim k As String, iso As String, info As Variant
+    Dim num As String, sec As String, proc As String, dBR As String
+    Set d = CreateObject("Scripting.Dictionary")
+    Set rs = AbrirSnap(db, "Documentos")
+    If Not rs Is Nothing Then
+        Set mp = MapaCampos(rs)
+        Do While Not rs.EOF
+            k = NormChave(Txt(rs, mp, "Inscricao"))
+            If Len(k) > 0 Then
+                iso = DataISO(Campo(rs, mp, "Data"))
+                dBR = DataTxt(Campo(rs, mp, "Data"))
+                num = PrimeiroPreenchido(Txt(rs, mp, "Numeracao"), Txt(rs, mp, "Numero"))
+                sec = Txt(rs, mp, "Secretaria")
+                proc = Txt(rs, mp, "ProcessoSolicitacao")
+                If Not d.Exists(k) Then
+                    d.Add k, Array(dBR, num, sec, proc, iso)
+                Else
+                    info = d(k)
+                    If iso >= CStr(info(4)) Then
+                        info(0) = dBR
+                        If Len(num) > 0 Then info(1) = num
+                        If Len(sec) > 0 Then info(2) = sec
+                        If Len(proc) > 0 Then info(3) = proc
+                        info(4) = iso
+                    Else
+                        If Len(CStr(info(1))) = 0 Then info(1) = num
+                        If Len(CStr(info(2))) = 0 Then info(2) = sec
+                        If Len(CStr(info(3))) = 0 Then info(3) = proc
+                    End If
+                    d(k) = info
+                End If
+            End If
+            rs.MoveNext
+        Loop
+        rs.Close
+    End If
+    Set CarregarDocumentosConcurso = d
 End Function
 
-Private Function CarregarMapaTextoDocAdmissao(ByVal db As DAO.Database) As Object
-    Dim dict As Object, rs As DAO.Recordset
-    Dim cod As String
-    Set dict = CreateObject("Scripting.Dictionary")
-    On Error GoTo Fim
-    Set rs = db.OpenRecordset("SELECT [CodIdentificacao], [Data] FROM [TextoDocAdmissao] ORDER BY [Data] ASC", dbOpenSnapshot)
-    Do While Not rs.EOF
-        cod = Trim$(CStr(Nz(rs![CodIdentificacao], "")))
-        If cod <> "" Then dict(cod) = CampoDataStr(rs, "Data")
-        rs.MoveNext
-    Loop
-    rs.Close
-Fim:
-    Set CarregarMapaTextoDocAdmissao = dict
+' chave = CodIdentificacao; guarda a data (dd/mm/aaaa) do registro mais recente
+Private Function CarregarTextoDocAdmissao(ByVal db As DAO.Database) As Object
+    Dim d As Object, rs As DAO.Recordset, mp As Object, dIso As Object
+    Dim k As String, iso As String
+    Set d = CreateObject("Scripting.Dictionary")
+    Set dIso = CreateObject("Scripting.Dictionary")
+    Set rs = AbrirSnap(db, "TextoDocAdmissao")
+    If Not rs Is Nothing Then
+        Set mp = MapaCampos(rs)
+        Do While Not rs.EOF
+            k = NormChave(Txt(rs, mp, "CodIdentificacao"))
+            If Len(k) > 0 Then
+                iso = DataISO(Campo(rs, mp, "Data"))
+                If Not d.Exists(k) Then
+                    d.Add k, DataTxt(Campo(rs, mp, "Data"))
+                    dIso.Add k, iso
+                ElseIf iso >= CStr(dIso(k)) Then
+                    d(k) = DataTxt(Campo(rs, mp, "Data"))
+                    dIso(k) = iso
+                End If
+            End If
+            rs.MoveNext
+        Loop
+        rs.Close
+    End If
+    Set CarregarTextoDocAdmissao = d
 End Function
 
-Private Function CarregarMapaApenadosPorProcesso(ByVal db As DAO.Database) As Object
-    Dim dict As Object, rs As DAO.Recordset
-    Dim pPmrc As String, pPj As String, info As Variant
-    Set dict = CreateObject("Scripting.Dictionary")
-    On Error GoTo Fim
-    Set rs = db.OpenRecordset("SELECT [processoPMRC], [processoPJ], [nome], [CPF] FROM [Apenados]", dbOpenSnapshot)
-    Do While Not rs.EOF
-        info = Array(CampoStr(rs, "processoPJ"), CampoStr(rs, "nome"), CampoStr(rs, "CPF"))
-        pPmrc = ChaveLimpa(CampoStr(rs, "processoPMRC"))
-        pPj = ChaveLimpa(CampoStr(rs, "processoPJ"))
-        If pPmrc <> "" Then dict(pPmrc) = info
-        If pPj <> "" Then dict(pPj) = info
-        rs.MoveNext
-    Loop
-    rs.Close
-Fim:
-    Set CarregarMapaApenadosPorProcesso = dict
+' chave = processoPMRC e processoPJ; valor = (0)processoPJ (1)nome (2)CPF
+Private Function CarregarApenadosPorProcesso(ByVal db As DAO.Database) As Object
+    Dim d As Object, rs As DAO.Recordset, mp As Object
+    Dim info As Variant, k1 As String, k2 As String
+    Set d = CreateObject("Scripting.Dictionary")
+    Set rs = AbrirSnap(db, "Apenados")
+    If Not rs Is Nothing Then
+        Set mp = MapaCampos(rs)
+        Do While Not rs.EOF
+            info = Array(Txt(rs, mp, "processoPJ"), Txt(rs, mp, "nome"), Txt(rs, mp, "CPF"))
+            k1 = NormChave(Txt(rs, mp, "processoPMRC"))
+            k2 = NormChave(Txt(rs, mp, "processoPJ"))
+            If Len(k1) > 0 Then d(k1) = info
+            If Len(k2) > 0 Then d(k2) = info
+            rs.MoveNext
+        Loop
+        rs.Close
+    End If
+    Set CarregarApenadosPorProcesso = d
 End Function
 
-Private Sub GravarPlanilhaExcel(ByVal xlApp As Object, ByVal caminhoArquivo As String, ByVal nomeAba As String, ByVal headers As Variant, ByVal dados As Variant, ByVal totalLinhas As Long, ByVal colunasTexto As Variant)
+' =============================================================================
+' GRAVACAO RAPIDA EM EXCEL (.xlsx)
+' Todas as colunas saem como TEXTO (CPF, inscricao, processo, datas ficam
+' intactos), exceto as colunas numericas informadas em colsNumero.
+' =============================================================================
+Private Sub GravarPlanilha(ByVal xlApp As Object, ByVal arquivo As String, ByVal nomeAba As String, _
+                           ByVal headers As Variant, ByVal dados As Variant, ByVal totalLinhas As Long, _
+                           ByVal colsNumero As Variant)
     Dim wb As Object, ws As Object
-    Dim numCols As Long, colIdx As Variant
+    Dim numCols As Long
+    Dim c As Variant
+    Dim nErr As Long, dErr As String
 
     numCols = UBound(headers) + 1
+
+    If Len(Dir$(arquivo)) > 0 Then
+        On Error Resume Next
+        Kill arquivo
+        Err.Clear
+        On Error GoTo 0
+        If Len(Dir$(arquivo)) > 0 Then
+            Err.Raise vbObjectError + 2, , "O arquivo esta aberto no Excel. Feche-o e rode de novo: " & arquivo
+        End If
+    End If
+
     Set wb = xlApp.Workbooks.Add
+    On Error GoTo ErroGravar
     Set ws = wb.Worksheets(1)
     ws.Name = Left$(nomeAba, 31)
 
-    ' Formata colunas críticas (CPF, Inscrição, Fotos, Processos) como Texto ANTES de gravar
-    If IsArray(colunasTexto) Then
-        For Each colIdx In colunasTexto
-            ws.Columns(CLng(colIdx)).NumberFormat = "@"
-        Next colIdx
+    ws.Cells.NumberFormat = "@"
+    If IsArray(colsNumero) Then
+        For Each c In colsNumero
+            ws.Columns(CLng(c)).NumberFormat = "General"
+        Next c
     End If
 
     ws.Range(ws.Cells(1, 1), ws.Cells(1, numCols)).Value = headers
@@ -2832,97 +2982,317 @@ Private Sub GravarPlanilhaExcel(ByVal xlApp As Object, ByVal caminhoArquivo As S
         ws.Range(ws.Cells(2, 1), ws.Cells(totalLinhas + 1, numCols)).Value = dados
     End If
 
-    If Dir(caminhoArquivo) <> "" Then Kill caminhoArquivo
-    wb.SaveAs caminhoArquivo, 51 ' 51 = xlOpenXMLWorkbook (.xlsx)
+    wb.SaveAs arquivo, 51   ' 51 = xlOpenXMLWorkbook (.xlsx)
     wb.Close False
+    Exit Sub
+
+ErroGravar:
+    nErr = Err.Number
+    dErr = Err.Description
+    On Error Resume Next
+    wb.Close False
+    On Error GoTo 0
+    Err.Raise nErr, , dErr
 End Sub
 
-Private Function CampoStr(ByVal rs As DAO.Recordset, ByVal nomeCampo As String) As String
-    On Error Resume Next
-    CampoStr = Trim$(CStr(Nz(rs.Fields(nomeCampo).Value, "")))
-    If Err.Number <> 0 Then
-        Err.Clear
-        CampoStr = ""
-    End If
+' =============================================================================
+' FUNCOES AUXILIARES
+' =============================================================================
+
+' Normaliza: maiusculas, sem acento, so letras e numeros
+Private Function Norm(ByVal s As String) As String
+    Dim i As Long, code As Long, r As String
+    s = UCase$(s)
+    For i = 1 To Len(s)
+        code = AscW(Mid$(s, i, 1))
+        Select Case code
+            Case 192 To 198, 224 To 230: code = 65
+            Case 199, 231: code = 67
+            Case 200 To 203, 232 To 235: code = 69
+            Case 204 To 207, 236 To 239: code = 73
+            Case 209, 241: code = 78
+            Case 210 To 214, 242 To 246: code = 79
+            Case 217 To 220, 249 To 252: code = 85
+        End Select
+        If (code >= 65 And code <= 90) Or (code >= 48 And code <= 57) Then r = r & ChrW$(code)
+    Next i
+    Norm = r
 End Function
 
-Private Function CampoBool(ByVal rs As DAO.Recordset, ByVal nomeCampo As String) As Boolean
-    Dim v As Variant
-    On Error Resume Next
-    v = rs.Fields(nomeCampo).Value
-    If Err.Number <> 0 Or IsNull(v) Then
-        Err.Clear
-        CampoBool = False
+Private Function NormChave(ByVal s As String) As String
+    Dim r As String
+    r = Norm(s)
+    Do While Len(r) > 1 And Left$(r, 1) = "0"
+        r = Mid$(r, 2)
+    Loop
+    NormChave = r
+End Function
+
+Private Function AcharTabela(ByVal db As DAO.Database, ByVal nome As String) As String
+    Dim td As DAO.TableDef, alvo As String
+    alvo = Norm(nome)
+    For Each td In db.TableDefs
+        If Norm(td.Name) = alvo Then
+            AcharTabela = td.Name
+            Exit Function
+        End If
+    Next td
+    AcharTabela = ""
+End Function
+
+' Abre a tabela inteira (snapshot). Se nao existir, registra aviso e devolve Nothing.
+Private Function AbrirSnap(ByVal db As DAO.Database, ByVal nome As String) As DAO.Recordset
+    Dim t As String
+    t = AcharTabela(db, nome)
+    If Len(t) = 0 Then
+        If InStr(1, mAvisos, "[" & nome & "]", vbBinaryCompare) = 0 Then
+            mAvisos = mAvisos & "- Tabela nao encontrada neste banco: [" & nome & "]" & vbCrLf
+        End If
+        Set AbrirSnap = Nothing
     Else
-        CampoBool = CBool(v)
+        Set AbrirSnap = db.OpenRecordset("SELECT * FROM [" & t & "]", dbOpenSnapshot)
     End If
 End Function
 
-Private Function CampoDataStr(ByVal rs As DAO.Recordset, ByVal nomeCampo As String) As String
-    Dim v As Variant
-    On Error Resume Next
-    v = rs.Fields(nomeCampo).Value
-    If Err.Number <> 0 Or IsNull(v) Or Trim$(CStr(v)) = "" Then
+' nome normalizado do campo -> nomes reais (se houver duplicados, separados por "|")
+Private Function MapaCampos(ByVal rs As DAO.Recordset) As Object
+    Dim d As Object, f As DAO.Field, k As String
+    Set d = CreateObject("Scripting.Dictionary")
+    For Each f In rs.Fields
+        k = Norm(f.Name)
+        If Len(k) > 0 Then
+            If d.Exists(k) Then
+                d(k) = d(k) & "|" & f.Name
+            Else
+                d.Add k, f.Name
+            End If
+        End If
+    Next f
+    Set MapaCampos = d
+End Function
+
+' Valor bruto do campo; Null se o campo nao existir. Com nomes duplicados, devolve o primeiro preenchido.
+Private Function Campo(ByVal rs As DAO.Recordset, ByVal mp As Object, ByVal nomeCampo As String) As Variant
+    Dim k As String, nomes() As String, i As Long, v As Variant
+    Campo = Null
+    k = Norm(nomeCampo)
+    If Not mp.Exists(k) Then Exit Function
+    nomes = Split(CStr(mp(k)), "|")
+    For i = 0 To UBound(nomes)
+        v = Null
+        On Error Resume Next
+        v = rs.Fields(nomes(i)).Value
+        If Err.Number <> 0 Then v = Null
         Err.Clear
-        CampoDataStr = ""
-    ElseIf IsDate(v) Then
-        CampoDataStr = Format$(CDate(v), "dd/mm/yyyy")
+        On Error GoTo 0
+        If Not IsNull(v) Then
+            If Len(Trim$(CStr(v))) > 0 Or i = UBound(nomes) Then
+                Campo = v
+                Exit Function
+            End If
+        End If
+    Next i
+End Function
+
+Private Function Txt(ByVal rs As DAO.Recordset, ByVal mp As Object, ByVal nomeCampo As String) As String
+    Txt = NzStr(Campo(rs, mp, nomeCampo))
+End Function
+
+Private Function NzStr(ByVal v As Variant) As String
+    On Error Resume Next
+    NzStr = ""
+    If IsNull(v) Or IsEmpty(v) Then Exit Function
+    NzStr = Trim$(CStr(v))
+End Function
+
+Private Function LerBool(ByVal rs As DAO.Recordset, ByVal mp As Object, ByVal nomeCampo As String) As Boolean
+    Dim v As Variant, s As String
+    On Error Resume Next
+    LerBool = False
+    v = Campo(rs, mp, nomeCampo)
+    If IsNull(v) Or IsEmpty(v) Then Exit Function
+    If VarType(v) = vbBoolean Then
+        LerBool = v
+        Exit Function
+    End If
+    s = Norm(CStr(v))
+    If Len(s) = 0 Then Exit Function
+    If IsNumeric(s) Then
+        LerBool = (Val(s) <> 0)
     Else
-        CampoDataStr = Trim$(CStr(v))
+        LerBool = (s = "SIM" Or s = "S" Or s = "TRUE" Or s = "VERDADEIRO" Or s = "X" Or s = "OK")
     End If
 End Function
 
-Private Function PrimeiroPreenchido(ParamArray valores() As Variant) As String
-    Dim i As Long
-    For i = LBound(valores) To UBound(valores)
-        If Trim$(CStr(valores(i))) <> "" Then
-            PrimeiroPreenchido = Trim$(CStr(valores(i)))
+Private Function ParaLong(ByVal v As Variant) As Long
+    Dim s As String
+    On Error Resume Next
+    ParaLong = 0
+    If IsNull(v) Or IsEmpty(v) Then Exit Function
+    Select Case VarType(v)
+        Case vbInteger, vbLong, vbSingle, vbDouble, vbCurrency, vbDecimal, vbByte
+            ParaLong = CLng(Fix(CDbl(v)))
+            Exit Function
+    End Select
+    s = SoDigitos(CStr(v))
+    If Len(s) > 0 And Len(s) <= 9 Then ParaLong = CLng(s)
+End Function
+
+Private Function ParaDouble(ByVal v As Variant) As Double
+    Dim s As String
+    On Error Resume Next
+    ParaDouble = 0
+    If IsNull(v) Or IsEmpty(v) Then Exit Function
+    Select Case VarType(v)
+        Case vbInteger, vbLong, vbSingle, vbDouble, vbCurrency, vbDecimal, vbByte
+            ParaDouble = CDbl(v)
+            Exit Function
+    End Select
+    s = Trim$(CStr(v))
+    If InStr(1, s, ",", vbBinaryCompare) > 0 Then
+        s = Replace(s, ".", "")
+        s = Replace(s, ",", ".")
+    End If
+    ParaDouble = Val(s)
+End Function
+
+' Numero inteiro, ou "" se vazio
+Private Function NumOuVazio(ByVal v As Variant) As Variant
+    If Len(NzStr(v)) = 0 Then
+        NumOuVazio = ""
+    Else
+        NumOuVazio = ParaLong(v)
+    End If
+End Function
+
+' Decimal, ou "" se vazio
+Private Function DecOuVazio(ByVal v As Variant) As Variant
+    If Len(NzStr(v)) = 0 Then
+        DecOuVazio = ""
+    Else
+        DecOuVazio = ParaDouble(v)
+    End If
+End Function
+
+Private Function DataISO(ByVal v As Variant) As String
+    Dim s As String
+    On Error Resume Next
+    DataISO = ""
+    If IsNull(v) Or IsEmpty(v) Then Exit Function
+    If VarType(v) = vbDate Then
+        DataISO = Format$(v, "yyyy-mm-dd")
+        Exit Function
+    End If
+    s = Trim$(CStr(v))
+    If Len(s) > 10 Then s = Left$(s, 10)
+    If Len(s) > 0 Then
+        If IsDate(s) Then DataISO = Format$(CDate(s), "yyyy-mm-dd")
+    End If
+End Function
+
+' Data em dd/mm/aaaa (texto cru se nao for data)
+Private Function DataTxt(ByVal v As Variant) As String
+    Dim d As Date, s As String, ok As Boolean
+    On Error Resume Next
+    DataTxt = ""
+    If IsNull(v) Or IsEmpty(v) Then Exit Function
+    If VarType(v) = vbDate Then
+        d = v
+        ok = True
+    Else
+        s = Trim$(CStr(v))
+        If Len(s) = 0 Then Exit Function
+        If IsDate(s) Then
+            d = CDate(s)
+            ok = True
+        Else
+            DataTxt = s
+            Exit Function
+        End If
+    End If
+    If ok Then DataTxt = Right$("0" & Day(d), 2) & "/" & Right$("0" & Month(d), 2) & "/" & Year(d)
+End Function
+
+Private Function SoDigitos(ByVal s As String) As String
+    Dim i As Long, c As Long, r As String
+    For i = 1 To Len(s)
+        c = AscW(Mid$(s, i, 1))
+        If c >= 48 And c <= 57 Then r = r & ChrW$(c)
+    Next i
+    SoDigitos = r
+End Function
+
+Private Function PrimeiroPreenchido(ParamArray vals() As Variant) As String
+    Dim i As Long, s As String
+    For i = LBound(vals) To UBound(vals)
+        s = NzStr(vals(i))
+        If Len(s) > 0 Then
+            PrimeiroPreenchido = s
             Exit Function
         End If
     Next i
     PrimeiroPreenchido = ""
 End Function
 
-Private Function MontarEndereco(ByVal rua As String, ByVal num As String, ByVal comp As String, ByVal bairro As String, ByVal cid As String, ByVal uf As String, ByVal cep As String) As String
+Private Function BuscarNoDict(ByVal dict As Object, ByVal chaves As Variant, ByRef outVal As Variant) As Boolean
+    Dim i As Long, k As String
+    BuscarNoDict = False
+    For i = LBound(chaves) To UBound(chaves)
+        k = NormChave(NzStr(chaves(i)))
+        If Len(k) > 0 Then
+            If dict.Exists(k) Then
+                outVal = dict(k)
+                BuscarNoDict = True
+                Exit Function
+            End If
+        End If
+    Next i
+End Function
+
+Private Function LimparQuebras(ByVal s As String) As String
+    Dim r As String
+    r = Replace(s, vbCrLf, " | ")
+    r = Replace(r, vbCr, " | ")
+    r = Replace(r, vbLf, " | ")
+    LimparQuebras = Trim$(r)
+End Function
+
+Private Function MontarEndereco(ByVal rua As String, ByVal num As String, ByVal comp As String, _
+                                ByVal bairro As String, ByVal cid As String, ByVal uf As String, _
+                                ByVal cep As String) As String
     Dim s As String
     s = rua
-    If num <> "" Then s = IIf(s <> "", s & ", " & num, num)
-    If comp <> "" Then s = IIf(s <> "", s & " - " & comp, comp)
-    If bairro <> "" Then s = IIf(s <> "", s & " - " & bairro, bairro)
-    If cid <> "" Then s = IIf(s <> "", s & " - " & cid, cid)
-    If uf <> "" Then s = IIf(s <> "", s & "/" & uf, uf)
-    If cep <> "" Then s = IIf(s <> "", s & " CEP " & cep, "CEP " & cep)
-    MontarEndereco = s
+    If Len(num) > 0 Then s = JuntarParte(s, ", ", num)
+    If Len(comp) > 0 Then s = JuntarParte(s, " - ", comp)
+    If Len(bairro) > 0 Then s = JuntarParte(s, " - ", bairro)
+    If Len(cid) > 0 Then s = JuntarParte(s, " - ", cid)
+    If Len(uf) > 0 Then s = JuntarParte(s, "/", uf)
+    If Len(cep) > 0 Then s = JuntarParte(s, " - ", "CEP " & cep)
+    MontarEndereco = Trim$(s)
 End Function
 
-Private Function LimparQuebras(ByVal txt As String) As String
-    LimparQuebras = Trim$(Replace(Replace(txt, vbCrLf, " | "), vbLf, " | "))
+Private Function JuntarParte(ByVal atual As String, ByVal sep As String, ByVal parte As String) As String
+    If Len(atual) = 0 Then
+        JuntarParte = parte
+    Else
+        JuntarParte = atual & sep & parte
+    End If
 End Function
 
-Private Function ChaveLimpa(ByVal txt As String) As String
-    Dim i As Long, ch As String, res As String
-    txt = UCase$(Trim$(txt))
-    For i = 1 To Len(txt)
-        ch = Mid$(txt, i, 1)
-        If (ch >= "A" And ch <= "Z") Or (ch >= "0" And ch <= "9") Then res = res & ch
-    Next i
-    ChaveLimpa = res
+Private Function PastaDesktop() As String
+    Dim s As String
+    On Error Resume Next
+    s = CreateObject("WScript.Shell").SpecialFolders("Desktop")
+    Err.Clear
+    On Error GoTo 0
+    If Len(s) = 0 Then s = Environ$("USERPROFILE") & "\\Desktop"
+    If Len(Dir$(s, vbDirectory)) = 0 Then s = CurrentProject.Path
+    PastaDesktop = s
 End Function
 
-Private Function SoDigitos(ByVal txt As String) As String
-    Dim i As Long, ch As String, res As String
-    For i = 1 To Len(txt)
-        ch = Mid$(txt, i, 1)
-        If ch >= "0" And ch <= "9" Then res = res & ch
-    Next i
-    SoDigitos = res
-End Function
-
-Private Function LimparZerosEsquerda(ByVal txt As String) As String
-    Do While Len(txt) > 1 And Left$(txt, 1) = "0"
-        txt = Mid$(txt, 2)
-    Loop
-    LimparZerosEsquerda = txt
-End Function
+Private Sub GarantirPasta(ByVal caminho As String)
+    If Len(Dir$(caminho, vbDirectory)) = 0 Then MkDir caminho
+End Sub
 `;
+
 

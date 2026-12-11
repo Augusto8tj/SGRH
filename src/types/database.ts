@@ -130,6 +130,8 @@ export interface SolicitacaoPleito {
   id?: string;
   protocolo: string;
   seiNup?: string;
+  memorando?: string;
+  editalCodigo?: string;
   secretaria: string;
   solicitante?: string;
   justificativa?: string;
@@ -251,8 +253,10 @@ export interface TutorEstagio {
   formacao?: string;
   registroConselho?: string;
   secretaria: string;
+  setor?: string;
   email?: string;
   telefone?: string;
+  observacoes?: string;
   ativo: boolean;
   createdBy: string;
   createdAt: FirestoreDate;
@@ -270,6 +274,7 @@ export interface Estagiario {
   cpfMascarado: string;
   rg?: string;
   dataNascimento?: string;
+  sexo?: string;
   pcd: boolean;
   email?: string;
   telefone?: string;

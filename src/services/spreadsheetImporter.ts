@@ -1417,6 +1417,7 @@ export async function analisarSincronizacaoPlanilha(params: {
           dataNascimento:
             normalizarDataISO(pegarCampo(norm, ['data_de_nascimento', 'data_nascimento', 'nascimento'])) ||
             undefined,
+          sexo: pegarCampo(norm, ['sexo', 'genero']).slice(0, 30) || undefined,
           pcd: pegarBool(norm, ['pcd', 'deficiente', 'deficiencia'], false),
           email: pegarCampo(norm, ['email', 'e_mail']).slice(0, 180) || undefined,
           telefone: pegarCampo(norm, ['telefone', 'celular', 'fone']).slice(0, 40) || undefined,
@@ -1442,6 +1443,8 @@ export async function analisarSincronizacaoPlanilha(params: {
           contaBanco:
             pegarCampo(norm, ['contabanco', 'conta_banco', 'conta_bancaria']).slice(0, 80) ||
             undefined,
+          ultimaFolhaPonto:
+            normalizarDataISO(pegarCampo(norm, ['ultimafolhaponto', 'ultima_folha_ponto'])) || undefined,
           fotoEstagiario:
             pegarCaminhoFoto(norm, ['fotoestagiario', 'foto_estagiario', 'foto']) || undefined,
           mesesAcumuladosCnpj: Math.min(
@@ -1661,6 +1664,7 @@ export async function analisarSincronizacaoPlanilha(params: {
       const m = mesclarRegistroGenerico(principal.data, item.dados, modo, [
         'rg',
         'dataNascimento',
+        'sexo',
         'email',
         'telefone',
         'endereco',
@@ -1673,6 +1677,7 @@ export async function analisarSincronizacaoPlanilha(params: {
         'tutorNome',
         'inscricaoCiee',
         'contaBanco',
+        'ultimaFolhaPonto',
         'fotoEstagiario',
         'status',
         'mesesAcumuladosCnpj',
@@ -1868,6 +1873,8 @@ async function analisarSincronizacaoSolicitacoes(params: {
       linha: number;
       protocolo: string;
       seiNup?: string;
+      memorando?: string;
+      editalCodigo?: string;
       secretaria: string;
       dataSolicitacao: string;
       justificativa?: string;
@@ -1928,11 +1935,15 @@ async function analisarSincronizacaoSolicitacoes(params: {
       linha,
       protocolo: protocolo.slice(0, 60),
       seiNup: protocolo.slice(0, 60),
+      memorando: memo ? memo.slice(0, 80) : undefined,
+      editalCodigo: edital ? edital.slice(0, 120) : undefined,
       secretaria: secretaria.slice(0, 160),
       dataSolicitacao,
       justificativa: justificativaParts.join(' · ').slice(0, 2000) || undefined,
       itensMap: new Map<string, ItemProcessoPlanilha>(),
     };
+    if (!grupo.memorando && memo) grupo.memorando = memo.slice(0, 80);
+    if (!grupo.editalCodigo && edital) grupo.editalCodigo = edital.slice(0, 120);
 
     const cargoNome = pegarCampo(norm, [
       'cargosolicitado',
@@ -2002,6 +2013,8 @@ async function analisarSincronizacaoSolicitacoes(params: {
     const payload = limparCamposVazios({
       protocolo: g.protocolo,
       seiNup: g.seiNup,
+      memorando: g.memorando,
+      editalCodigo: g.editalCodigo,
       secretaria: g.secretaria,
       justificativa: g.justificativa,
       dataSolicitacao: g.dataSolicitacao,

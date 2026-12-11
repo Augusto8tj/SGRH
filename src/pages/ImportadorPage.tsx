@@ -90,7 +90,7 @@ const DESTINOS_PLANILHA: DestinoMeta[] = [
     id: 'estagiarios',
     titulo: 'Estagiários (CIEE)',
     descricao:
-      'Compatível com 06_Estagiarios_Completo.xlsx (VBA Access v3.0). Sincroniza por CPF incluindo Inscrição CIEE, Conta Bancária, Período, Turno e fotoEstagiario.',
+      'Compatível com 06_Estagiarios_Completo.xlsx (VBA Access v3.1). Sincroniza por CPF incluindo Inscrição CIEE, Conta Bancária, Período, Turno e fotoEstagiario.',
     colunasExemplo:
       'Nome, CPF, Secretaria, Setor, Curso, Instituicao, Periodo, Turno, InscricaoCiee, ContaBanco, fotoEstagiario, PcD, Regime',
     roles: ['admin_rh', 'operador_estagios'],
@@ -99,7 +99,7 @@ const DESTINOS_PLANILHA: DestinoMeta[] = [
     id: 'apenados',
     titulo: 'Serviços Comunitários — Apenados (TJ-RJ)',
     descricao:
-      'Compatível com 04_Apenados_Servico_Comunitario.xlsx (VBA Access v3.0). Sincroniza por CPF/Processo PJ/Processo PMRC, aceitando registros legados sem CPF.',
+      'Compatível com 04_Apenados_Servico_Comunitario.xlsx (VBA Access v3.1). Sincroniza por CPF/Processo PJ/Processo PMRC, aceitando registros legados sem CPF.',
     colunasExemplo:
       'CodigoLegado, processoPMRC, processoPJ, Nome, CPF, RG, dtNascimento, Pena, LocalPrestacao, ChefiaImediata, DtInicio, TempoDaPena, DtFinal, Status, OficioTJ, OficioPMRC',
     roles: ['admin_rh', 'operador_comunitario'],
@@ -108,7 +108,7 @@ const DESTINOS_PLANILHA: DestinoMeta[] = [
     id: 'apenados_documentos',
     titulo: 'Serviços Comunitários — Documentos / Ofícios (Documentos1)',
     descricao:
-      'Compatível com 05_Apenados_Documentos.xlsx (VBA Access v3.0). Importa o histórico de ofícios, despachos, memorandos e cartas vinculando automaticamente ao apenado pelo processo.',
+      'Compatível com 05_Apenados_Documentos.xlsx (VBA Access v3.1). Importa o histórico de ofícios, despachos, memorandos e cartas vinculando automaticamente ao apenado pelo processo.',
     colunasExemplo:
       'CodigoDocumento, Numeracao, TipoDocumento, NumDocumento, DataDocumento, Processo, ProcessoPJ, ApenadoNome, ApenadoCPF, Destinatario, Tratamento, Texto',
     roles: ['admin_rh', 'operador_comunitario'],
@@ -217,7 +217,7 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
       );
     } else if (modoImportador === 'vba') {
       onContextSummary(
-        'Extrator VBA Access 2010 (v3.0): gera as 6 planilhas completas (.xlsx) com fotos de candidatos, processos, cargos, Serviço Comunitário (Apenados + Documentos1) e Estagiários.'
+        'Extrator VBA Access 2010 (v3.1): gera as 6 planilhas completas (.xlsx) com fotos de candidatos, processos, cargos, Serviço Comunitário (Apenados + Documentos1) e Estagiários.'
       );
     } else if (modoImportador === 'accdb') {
       onContextSummary(
@@ -483,7 +483,7 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
             }`}
           >
             <Code2 className="w-4 h-4 shrink-0" />
-            Extrator VBA Access (v3.0)
+            Extrator VBA Access (v3.1)
           </button>
           <button
             type="button"
@@ -708,7 +708,7 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
                 <div>
                   <p className="text-sm font-semibold text-slate-900">
                     {nomeArquivoPlanilha ||
-                      'Selecione qualquer planilha do Extrator VBA v3.0 (01_Candidatos a 06_Estagiarios)'}
+                      'Selecione qualquer planilha do Extrator VBA v3.1 (01_Candidatos a 06_Estagiarios)'}
                   </p>
                   <p className="text-xs text-slate-600 mt-0.5">
                     O importador detecta o destino automaticamente (Candidatos + Fotos, Processos,
@@ -719,7 +719,7 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
                       onClick={() => setModoImportador('vba')}
                       className="text-blue-900 font-semibold hover:underline"
                     >
-                      Copiar novo VBA Access 2010 v3.0 →
+                      Copiar novo VBA Access 2010 v3.1 →
                     </button>
                   </p>
                 </div>
@@ -1045,7 +1045,7 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
       )}
 
       {/* =================================================================== */}
-      {/* ABA 1B: EXTRATOR VBA ACCESS 2010 (v3.0 — 6 PLANILHAS COMPLETAS)     */}
+      {/* ABA 1B: EXTRATOR VBA ACCESS 2010 (v3.1 — 6 PLANILHAS COMPLETAS)     */}
       {/* =================================================================== */}
       {modoImportador === 'vba' && (
         <div className="space-y-6">
@@ -1053,7 +1053,7 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
             <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
               <div className="space-y-1">
                 <h3 className="text-base font-bold text-slate-900">
-                  Extrator VBA Completo para Microsoft Access 2010 (v3.0)
+                  Extrator VBA Completo para Microsoft Access 2010 (v3.1)
                 </h3>
                 <p className="text-xs text-slate-600 max-w-3xl">
                   Atualizado com base no esquema real do <span className="font-mono">Sistema do RH_be.accdb</span>.
@@ -1074,7 +1074,7 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
                     try {
                       await navigator.clipboard.writeText(SGRH_ACCESS_2010_VBA_EXTRATOR);
                       setVbaCopiado(true);
-                      onNotify('sucesso', 'Código VBA v3.0 copiado! Cole em um Módulo no Access 2010 (Alt+F11).');
+                      onNotify('sucesso', 'Código VBA v3.1 copiado! Cole em um Módulo no Access 2010 (Alt+F11).');
                       setTimeout(() => setVbaCopiado(false), 3000);
                     } catch {
                       onNotify('erro', 'Não foi possível copiar automaticamente. Selecione o código abaixo e pressione Ctrl+C.');

@@ -624,6 +624,8 @@ export async function salvarSolicitacaoComItens(params: {
       record: limparUndefined({
         protocolo: params.cabecalho.protocolo.trim().slice(0, 60),
         seiNup: params.cabecalho.seiNup?.trim().slice(0, 60),
+        memorando: params.cabecalho.memorando?.trim().slice(0, 80),
+        editalCodigo: params.cabecalho.editalCodigo?.trim().slice(0, 120),
         secretaria: params.cabecalho.secretaria.trim().slice(0, 160),
         solicitante: params.cabecalho.solicitante?.trim().slice(0, 160),
         justificativa: params.cabecalho.justificativa?.trim().slice(0, 2000),
@@ -1553,6 +1555,7 @@ export async function salvarEstagiario(
     cpfMascarado: mascararCPF(cpfLimpo),
     rg: dados.rg?.trim().slice(0, 30),
     dataNascimento: dados.dataNascimento?.trim().slice(0, 10),
+    sexo: dados.sexo?.trim().slice(0, 30),
     pcd: Boolean(dados.pcd),
     email: dados.email?.trim().slice(0, 180),
     telefone: dados.telefone?.trim().slice(0, 40),
@@ -1590,8 +1593,7 @@ export async function salvarEstagiario(
   return id;
 }
 
-export async function listarContratosEstagiario(
-  estagiarioId: string,
+export async function listarTodosContratosEstagio(
   forceRefresh = false
 ): Promise<ContratoEstagio[]> {
   const todos = await getCachedOrFetch<ContratoEstagio[]>(
@@ -1600,6 +1602,14 @@ export async function listarContratosEstagiario(
     async () => lerColecaoGasComFallbackOffline<ContratoEstagio>('contratos_estagio'),
     forceRefresh
   );
+  return [...todos].sort((a, b) => (b.dataFinal || '').localeCompare(a.dataFinal || ''));
+}
+
+export async function listarContratosEstagiario(
+  estagiarioId: string,
+  forceRefresh = false
+): Promise<ContratoEstagio[]> {
+  const todos = await listarTodosContratosEstagio(forceRefresh);
   return todos
     .filter((c) => c.estagiarioId === estagiarioId)
     .sort((a, b) => (b.dataFinal || '').localeCompare(a.dataFinal || ''));
@@ -1682,15 +1692,49 @@ export async function salvarTutor(
     formacao: dados.formacao?.trim().slice(0, 140),
     registroConselho: dados.registroConselho?.trim().slice(0, 60),
     secretaria: dados.secretaria.trim().slice(0, 160),
+    setor: dados.setor?.trim().slice(0, 160),
     email: dados.email?.trim().slice(0, 180),
     telefone: dados.telefone?.trim().slice(0, 40),
+    observacoes: dados.observacoes?.trim().slice(0, 1000),
     ativo: dados.ativo,
     updatedAt: agora,
     ...(tutorId ? {} : { createdBy: user.uid, createdAt: agora }),
   });
   await gasUpsertRecord('tutores', id, payload, Boolean(tutorId));
   invalidateRepoCache('tutores');
+  await registrarAuditoriaLGPD({
+    acao: tutorId ? 'atualizar' : 'criar',
+    entidade: 'tutores',
+    entidadeId: id,
+    resumo: `${tutorId ? 'Atualizado' : 'Cadastrado'} tutor ${dados.nome} (${dados.secretaria})`,
+  });
   return id;
+}
+
+export async function vincularTutorAEstagiario(
+  estagiarioId: string,
+  tutor: { id?: string; nome?: string } | null
+): Promise<void> {
+  exigirUsuarioAutenticado();
+  await gasUpsertRecord(
+    'estagiarios',
+    estagiarioId,
+    {
+      tutorId: tutor?.id?.trim() || '',
+      tutorNome: tutor?.nome?.trim() || '',
+      updatedAt: agoraISO(),
+    },
+    true
+  );
+  invalidateRepoCache('estagiarios');
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'estagiarios',
+    entidadeId: estagiarioId,
+    resumo: tutor?.nome
+      ? `Tutor vinculado: ${tutor.nome}`
+      : 'Vínculo de tutor removido do estagiário',
+  });
 }
 
 export async function listarOportunidadesEstagio(

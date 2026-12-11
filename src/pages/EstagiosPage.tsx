@@ -38,12 +38,14 @@ import {
   listarEstagiarios,
   listarFolhasEstagio,
   listarLancamentosFolha,
+  listarTodosContratosEstagio,
   listarTutores,
   registrarAuditoriaLGPD,
   salvarContratoEstagioERecalcular,
   salvarEstagiario,
   salvarLancamentoFolhaEstagio,
   salvarTutor,
+  vincularTutorAEstagiario,
 } from '../services/rhRepository.ts';
 import {
   calcularLancamentoEstagio,
@@ -69,9 +71,22 @@ import {
   CATALOGO_MODELOS_PADRAO,
   DADOS_INSTITUCIONAIS_PADRAO,
 } from '../services/templatesCatalog.ts';
+import { gerarDocumentoPmrc } from '../services/pmrcFormsCatalog.ts';
+import { criarCamposPadraoPmrc } from '../services/pmrcPdfPrimitives.ts';
 import { DocsPmrcBridgeModal } from '../components/DocsPmrcBridgeModal.tsx';
 import { EstagioFrequenciaFolhaWorkspace } from '../components/EstagioFrequenciaFolhaWorkspace.tsx';
 import { EstagioMemorandoModal } from '../components/EstagioMemorandoModal.tsx';
+import {
+  CandidatePhotoAvatar,
+  PastaFotosBar,
+} from '../components/CandidatePhotoComponents.tsx';
+import {
+  EstagiarioDetailCard,
+  EstagiarioPhotoLightbox,
+  estagiarioToFotoRef,
+} from '../components/EstagiarioDetailCard.tsx';
+import { EstagioTutoresWorkspace } from '../components/EstagioTutoresWorkspace.tsx';
+import { EstagioRelatoriosPanel } from '../components/EstagioRelatoriosPanel.tsx';
 import { type PmrcBridgeDraftInput } from '../services/docsPmrcBridge.ts';
 
 interface EstagiosPageProps {
@@ -105,6 +120,7 @@ const EMPTY_ESTAGIARIO = {
   cpf: '',
   rg: '',
   dataNascimento: '',
+  sexo: '',
   pcd: false,
   email: '',
   telefone: '',
@@ -112,13 +128,20 @@ const EMPTY_ESTAGIARIO = {
   curso: '',
   instituicaoEnsino: '',
   nivel: 'superior' as NivelEstagio,
+  periodo: '',
+  turno: '',
   secretaria: '',
   setor: '',
   tutorId: '',
+  tutorNomeLivre: '',
   tipoRemuneracao: 'remunerado' as RegimeRemuneracaoEstagio,
   status: 'ativo' as StatusEstagiario,
   mesesAcumuladosCnpj: 0,
+  ultimaFolhaPonto: '',
   seiNup: '',
+  inscricaoCiee: '',
+  contaBanco: '',
+  fotoEstagiario: '',
   observacoes: '',
 };
 
@@ -129,24 +152,33 @@ const EMPTY_TUTOR = {
   formacao: '',
   registroConselho: '',
   secretaria: '',
+  setor: '',
   email: '',
   telefone: '',
+  observacoes: '',
   ativo: true,
 };
 
 export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPageProps) {
-  const [subtab, setSubtab] = useState<'folha' | 'estagiarios' | 'tutores'>('folha');
+  const [subtab, setSubtab] = useState<'folha' | 'estagiarios' | 'tutores' | 'relatorios'>('folha');
   const [loading, setLoading] = useState(true);
 
   const [estagiarios, setEstagiarios] = useState<Estagiario[]>([]);
   const [tutores, setTutores] = useState<TutorEstagio[]>([]);
+  const [todosContratos, setTodosContratos] = useState<ContratoEstagio[]>([]);
   const [folhas, setFolhas] = useState<FolhaEstagio[]>([]);
   const [configs, setConfigs] = useState<Record<string, ConfiguracaoRH>>({});
 
-  // Filtros Estagiários
+  // Filtros e Seleção — Estagiários & Tutores
   const [busca, setBusca] = useState('');
   const [filtroStatus, setFiltroStatus] = useState<'todos' | StatusEstagiario>('todos');
+  const [filtroSecretaria, setFiltroSecretaria] = useState('TODAS');
+  const [filtroRegime, setFiltroRegime] = useState<'todos' | RegimeRemuneracaoEstagio>('todos');
+  const [filtroAlerta, setFiltroAlerta] = useState<'todos' | 'teto_alerta' | 'sem_tutor' | 'sem_foto'>('todos');
   const [cpfsRevelados, setCpfsRevelados] = useState<Record<string, boolean>>({});
+  const [estagiarioSelecionadoId, setEstagiarioSelecionadoId] = useState<string | null>(null);
+  const [estagiarioFotoLightbox, setEstagiarioFotoLightbox] = useState<Estagiario | null>(null);
+  const [tutorSelecionadoId, setTutorSelecionadoId] = useState<string | null>(null);
 
   // Modal Estagiário
   const [modalEstAberto, setModalEstAberto] = useState(false);
@@ -222,14 +254,16 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
   async function carregarTudo() {
     setLoading(true);
     try {
-      const [estList, tutList, folList, cfgMap] = await Promise.all([
+      const [estList, tutList, ctrList, folList, cfgMap] = await Promise.all([
         listarEstagiarios(),
         listarTutores(),
+        listarTodosContratosEstagio(),
         listarFolhasEstagio(),
         listarConfiguracoesRH(),
       ]);
       setEstagiarios(estList);
       setTutores(tutList);
+      setTodosContratos(ctrList);
       setFolhas(folList);
       setConfigs(cfgMap);
 
@@ -280,19 +314,94 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
 
   const totaisFolhaAtual = useMemo(() => calcularTotaisFolhaEstagio(lancamentos), [lancamentos]);
 
+  const secretariasEstagioDisponiveis = useMemo(() => {
+    const set = new Set<string>();
+    estagiarios.forEach((e) => {
+      if (e.secretaria?.trim()) set.add(e.secretaria.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [estagiarios]);
+
+  const contratosPorEstagiario = useMemo(() => {
+    const mapa = new Map<string, ContratoEstagio[]>();
+    for (const c of todosContratos) {
+      const arr = mapa.get(c.estagiarioId) || [];
+      arr.push(c);
+      mapa.set(c.estagiarioId, arr);
+    }
+    return mapa;
+  }, [todosContratos]);
+
   const estagiariosFiltrados = useMemo(() => {
     const q = busca.trim().toLowerCase();
     return estagiarios.filter((e) => {
       if (filtroStatus !== 'todos' && e.status !== filtroStatus) return false;
+      if (filtroSecretaria !== 'TODAS' && e.secretaria !== filtroSecretaria) return false;
+      if (filtroRegime !== 'todos' && e.tipoRemuneracao !== filtroRegime) return false;
+      if (filtroAlerta === 'teto_alerta') {
+        const t = verificarTeto24Meses(e.mesesAcumuladosCnpj, e.pcd, tetoMesesCnpj);
+        if (t.nivel !== 'atencao' && t.nivel !== 'excedido') return false;
+      } else if (filtroAlerta === 'sem_tutor') {
+        if (e.tutorId || e.tutorNome) return false;
+      } else if (filtroAlerta === 'sem_foto') {
+        if (e.fotoEstagiario) return false;
+      }
       if (!q) return true;
       return (
         e.nome.toLowerCase().includes(q) ||
+        (e.cpf || '').includes(q.replace(/\D/g, '') || '___') ||
+        (e.inscricaoCiee || '').toLowerCase().includes(q) ||
         e.secretaria.toLowerCase().includes(q) ||
+        (e.setor || '').toLowerCase().includes(q) ||
         (e.curso || '').toLowerCase().includes(q) ||
+        (e.instituicaoEnsino || '').toLowerCase().includes(q) ||
         (e.tutorNome || '').toLowerCase().includes(q)
       );
     });
-  }, [estagiarios, busca, filtroStatus]);
+  }, [estagiarios, busca, filtroStatus, filtroSecretaria, filtroRegime, filtroAlerta, tetoMesesCnpj]);
+
+  useEffect(() => {
+    if (estagiariosFiltrados.length === 0) {
+      if (estagiarioSelecionadoId !== null) setEstagiarioSelecionadoId(null);
+      return;
+    }
+    const aindaExiste = estagiariosFiltrados.some((e) => e.id === estagiarioSelecionadoId);
+    if (!aindaExiste && estagiariosFiltrados[0]?.id) {
+      setEstagiarioSelecionadoId(estagiariosFiltrados[0].id);
+    }
+  }, [estagiariosFiltrados, estagiarioSelecionadoId]);
+
+  const indiceEstagiarioSelecionado = useMemo(() => {
+    if (estagiariosFiltrados.length === 0) return -1;
+    const idx = estagiariosFiltrados.findIndex((e) => e.id === estagiarioSelecionadoId);
+    return idx >= 0 ? idx : 0;
+  }, [estagiariosFiltrados, estagiarioSelecionadoId]);
+
+  const estagiarioSelecionado =
+    indiceEstagiarioSelecionado >= 0
+      ? estagiariosFiltrados[indiceEstagiarioSelecionado]
+      : null;
+
+  const kpisEstagiarios = useMemo(() => {
+    const ativos = estagiarios.filter((e) => e.status === 'ativo');
+    const remunerados = ativos.filter((e) => e.tipoRemuneracao === 'remunerado').length;
+    const obrigatorios = ativos.length - remunerados;
+    const alertasTeto = ativos.filter((e) => {
+      const t = verificarTeto24Meses(e.mesesAcumuladosCnpj, e.pcd, tetoMesesCnpj);
+      return t.nivel === 'atencao' || t.nivel === 'excedido';
+    }).length;
+    const semTutor = ativos.filter((e) => !e.tutorId && !e.tutorNome).length;
+    const comFoto = ativos.filter((e) => Boolean(e.fotoEstagiario)).length;
+    return {
+      ativos: ativos.length,
+      total: estagiarios.length,
+      remunerados,
+      obrigatorios,
+      alertasTeto,
+      semTutor,
+      comFoto,
+    };
+  }, [estagiarios, tetoMesesCnpj]);
 
   async function alternarRevelarCpf(est: Estagiario) {
     if (!est.id) return;
@@ -321,6 +430,7 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
       cpf: formatarCPF(est.cpf),
       rg: est.rg || '',
       dataNascimento: est.dataNascimento || '',
+      sexo: est.sexo || '',
       pcd: est.pcd,
       email: est.email || '',
       telefone: est.telefone || '',
@@ -328,13 +438,20 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
       curso: est.curso || '',
       instituicaoEnsino: est.instituicaoEnsino || '',
       nivel: est.nivel,
+      periodo: est.periodo || '',
+      turno: est.turno || '',
       secretaria: est.secretaria,
       setor: est.setor || '',
       tutorId: est.tutorId || '',
+      tutorNomeLivre: est.tutorId ? '' : est.tutorNome || '',
       tipoRemuneracao: est.tipoRemuneracao,
       status: est.status,
       mesesAcumuladosCnpj: est.mesesAcumuladosCnpj,
+      ultimaFolhaPonto: est.ultimaFolhaPonto || '',
       seiNup: est.seiNup || '',
+      inscricaoCiee: est.inscricaoCiee || '',
+      contaBanco: est.contaBanco || '',
+      fotoEstagiario: est.fotoEstagiario || '',
       observacoes: est.observacoes || '',
     });
     setModalEstAberto(true);
@@ -345,12 +462,13 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
     setSalvandoEst(true);
     try {
       const tutorObj = tutores.find((t) => t.id === formEst.tutorId);
-      await salvarEstagiario(
+      const idSalvo = await salvarEstagiario(
         {
           nome: formEst.nome,
           cpf: formEst.cpf,
           rg: formEst.rg || undefined,
           dataNascimento: formEst.dataNascimento || undefined,
+          sexo: formEst.sexo || undefined,
           pcd: formEst.pcd,
           email: formEst.email || undefined,
           telefone: formEst.telefone || undefined,
@@ -358,19 +476,26 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
           curso: formEst.curso || undefined,
           instituicaoEnsino: formEst.instituicaoEnsino || undefined,
           nivel: formEst.nivel,
+          periodo: formEst.periodo || undefined,
+          turno: formEst.turno || undefined,
           secretaria: formEst.secretaria,
           setor: formEst.setor || undefined,
           tutorId: tutorObj?.id,
-          tutorNome: tutorObj?.nome,
+          tutorNome: tutorObj?.nome || formEst.tutorNomeLivre.trim() || undefined,
           tipoRemuneracao: formEst.tipoRemuneracao,
           status: formEst.status,
           mesesAcumuladosCnpj: Number(formEst.mesesAcumuladosCnpj) || 0,
+          ultimaFolhaPonto: formEst.ultimaFolhaPonto || undefined,
           seiNup: formEst.seiNup || undefined,
+          inscricaoCiee: formEst.inscricaoCiee || undefined,
+          contaBanco: formEst.contaBanco || undefined,
+          fotoEstagiario: formEst.fotoEstagiario || undefined,
           observacoes: formEst.observacoes || undefined,
         },
         editEstId
       );
       setModalEstAberto(false);
+      setEstagiarioSelecionadoId(idSalvo);
       onNotify(
         'sucesso',
         editEstId ? 'Estagiário atualizado com sucesso.' : 'Estagiário cadastrado com sucesso.'
@@ -751,11 +876,198 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
 
 
 
+  async function handleFichaCadastralPdf(est: Estagiario) {
+    try {
+      const ctrs = est.id ? contratosPorEstagiario.get(est.id) || [] : [];
+      const teto = verificarTeto24Meses(est.mesesAcumuladosCnpj, est.pcd, tetoMesesCnpj);
+      const blocoContratos =
+        ctrs.length > 0
+          ? ctrs
+              .map(
+                (c, i) =>
+                  `${i + 1}. Contrato ${c.numeroContrato} (${c.tipoContrato}) — Vigência: ${formatarDataBR(
+                    c.dataInicio
+                  )} a ${formatarDataBR(c.dataFinal)} (${c.prazoMeses.toFixed(1)} meses) · ${
+                    c.ativo ? 'Ativo' : 'Encerrado'
+                  } · Bolsa ${formatarMoedaBRL(c.valorBolsa)} · VT ${formatarMoedaBRL(
+                    c.valorTransporte
+                  )}`
+              )
+              .join('\n')
+          : 'Nenhum contrato (TCE / Aditivo) registrado até o momento.';
+
+      const corpo = [
+        `DADOS PESSOAIS E CONTATO`,
+        `Nome Completo: ${est.nome}`,
+        `CPF: ${formatarCPF(est.cpf)} | RG: ${est.rg || 'Não informado'} | Sexo: ${est.sexo || 'N/I'}`,
+        `Data de Nascimento: ${est.dataNascimento ? formatarDataBR(est.dataNascimento) : 'Não informada'} | PcD (Art. 11, Lei 11.788/08): ${est.pcd ? 'SIM' : 'NÃO'}`,
+        `Telefone: ${est.telefone || 'Não informado'} | E-mail: ${est.email || 'Não informado'}`,
+        `Endereço: ${est.endereco || 'Não informado'}`,
+        ``,
+        `FORMAÇÃO ACADÊMICA`,
+        `Instituição de Ensino / Polo: ${est.instituicaoEnsino || 'Não informada'}`,
+        `Curso: ${est.curso || 'Não informado'} | Nível: ${NIVEL_LABELS[est.nivel]}`,
+        `Período: ${est.periodo || 'N/I'} | Turno: ${est.turno || 'N/I'}`,
+        ``,
+        `LOTAÇÃO, SUPERVISÃO E DADOS CIEE`,
+        `Secretaria: ${est.secretaria} | Setor / Unidade: ${est.setor || 'Não informado'}`,
+        `Tutor / Supervisor: ${est.tutorNome || 'Sem tutor vinculado'}`,
+        `Regime: ${est.tipoRemuneracao === 'remunerado' ? 'Remunerado (CIEE)' : 'Obrigatório / Não Remunerado'} | Situação: ${STATUS_EST_LABELS[est.status]}`,
+        `Inscrição CIEE: ${est.inscricaoCiee || 'Não informada'} | Conta Bancária: ${est.contaBanco || 'Não informada'}`,
+        `Processo SEI / NUP: ${est.seiNup || 'Não informado'} | Última Folha de Ponto: ${est.ultimaFolhaPonto ? formatarDataBR(est.ultimaFolhaPonto) : 'N/I'}`,
+        `Tempo Acumulado no CNPJ: ${est.mesesAcumuladosCnpj.toFixed(1)} meses (${teto.mensagem})`,
+        ``,
+        `HISTÓRICO DE CONTRATOS / TERMOS DE COMPROMISSO DE ESTÁGIO`,
+        blocoContratos,
+        est.observacoes ? `\nOBSERVAÇÕES\n${est.observacoes}` : '',
+        ``,
+        `Rio Claro – RJ, ${formatarDataExtensoPTBR()}.`,
+        `${configs.institucional_prefeitura?.assinanteDiretorNome || DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorNome}`,
+        `${configs.institucional_prefeitura?.assinanteDiretorCargo || DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorCargo}`,
+      ]
+        .filter((l) => l !== undefined)
+        .join('\n');
+
+      const blob = await gerarPdfTextoOficial({
+        titulo: 'FICHA CADASTRAL DE ESTAGIÁRIO (CIEE)',
+        subtitulo: `${est.secretaria} · ${STATUS_EST_LABELS[est.status]}`,
+        corpo,
+        config: {
+          orgaoNome: configs.institucional_prefeitura?.orgaoNome,
+          cnpj: configs.institucional_prefeitura?.cnpj,
+          enderecoInstitucional: configs.institucional_prefeitura?.enderecoInstitucional,
+        },
+      });
+      baixarBlob(blob, `Ficha_Estagiario_${est.nome.replace(/\s+/g, '_')}.pdf`);
+      onNotify('sucesso', `Ficha cadastral de ${est.nome} gerada em PDF.`);
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao gerar ficha PDF.');
+    }
+  }
+
+  async function handleDeclaracaoEstagioPdf(est: Estagiario) {
+    try {
+      const ctrs = est.id ? contratosPorEstagiario.get(est.id) || [] : [];
+      const ativo = ctrs.find((c) => c.ativo) || ctrs[0];
+      const periodoTexto = ativo
+        ? `no período de ${formatarDataBR(ativo.dataInicio)} a ${formatarDataBR(ativo.dataFinal)}, com carga horária de ${ativo.cargaHorariaDiaria || 6} horas diárias`
+        : `com ${est.mesesAcumuladosCnpj.toFixed(1)} mês(es) acumulados nesta Prefeitura`;
+
+      const corpo = [
+        `DECLARAÇÃO DE VÍNCULO / REALIZAÇÃO DE ESTÁGIO`,
+        ``,
+        `Declaramos, para os devidos fins de comprovação junto à Instituição de Ensino ${est.instituicaoEnsino || '(Instituição de Ensino)'} e ao Centro de Integração Empresa-Escola (CIEE), que ${est.nome}, portador(a) do CPF nº ${formatarCPF(est.cpf)}${est.rg ? ` e RG nº ${est.rg}` : ''}, regularmente matriculado(a) no curso de ${est.curso || '(Curso)'} (${NIVEL_LABELS[est.nivel]}), ${est.status === 'ativo' ? 'encontra-se realizando' : 'realizou'} estágio ${est.tipoRemuneracao === 'remunerado' ? 'não obrigatório remunerado' : 'curricular obrigatório não remunerado'} nesta Prefeitura Municipal de Rio Claro – RJ, lotado(a) na ${est.secretaria}${est.setor ? ` (${est.setor})` : ''}, ${periodoTexto}, sob a supervisão do(a) tutor(a) ${est.tutorNome || 'designado pela chefia da unidade'}.`,
+        ``,
+        `O estágio é regido pela Lei Federal nº 11.788, de 25 de setembro de 2008, não gerando vínculo empregatício de qualquer natureza com a Administração Pública Municipal.`,
+        ``,
+        `Rio Claro – RJ, ${formatarDataExtensoPTBR()}.`,
+        ``,
+        `______________________________________________________`,
+        `${configs.institucional_prefeitura?.assinanteDiretorNome || DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorNome}`,
+        `${configs.institucional_prefeitura?.assinanteDiretorCargo || DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorCargo}`,
+      ].join('\n');
+
+      const blob = await gerarPdfTextoOficial({
+        titulo: 'DECLARAÇÃO DE ESTÁGIO',
+        subtitulo: `Lei Federal nº 11.788/2008 · ${est.secretaria}`,
+        corpo,
+        config: {
+          orgaoNome: configs.institucional_prefeitura?.orgaoNome,
+          cnpj: configs.institucional_prefeitura?.cnpj,
+          enderecoInstitucional: configs.institucional_prefeitura?.enderecoInstitucional,
+        },
+      });
+      baixarBlob(blob, `Declaracao_Estagio_${est.nome.replace(/\s+/g, '_')}.pdf`);
+      onNotify('sucesso', `Declaração de estágio de ${est.nome} gerada em PDF.`);
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao gerar declaração PDF.');
+    }
+  }
+
+  async function handleFolhaPontoIndividualPdf(est: Estagiario) {
+    try {
+      const custom = criarCamposPadraoPmrc(configs);
+      const hoje = new Date();
+      custom.mesCompetencia = folhaAtual?.mes || hoje.getMonth() + 1;
+      custom.anoCompetencia = folhaAtual?.ano || hoje.getFullYear();
+      const gerado = await gerarDocumentoPmrc('folha_frequencia_estagiario', {
+        estagiario: est,
+        estagiarios: [est],
+        tutores,
+        configs,
+        custom,
+      });
+      baixarBlob(gerado.blob, gerado.nomeArquivo);
+      onNotify('sucesso', `Folha de ponto de ${est.nome} gerada em PDF.`);
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao gerar folha de ponto PDF.');
+    }
+  }
+
+  async function handleCopiarTexto(valor: string, rotulo: string) {
+    try {
+      await navigator.clipboard.writeText(valor);
+      onNotify('sucesso', `${rotulo} copiado.`);
+    } catch {
+      onNotify('erro', `Não foi possível copiar ${rotulo.toLowerCase()}.`);
+    }
+  }
+
+  async function handleVincularEstagiarioAoTutor(
+    estagiarioId: string,
+    tutor: TutorEstagio | null
+  ) {
+    try {
+      await vincularTutorAEstagiario(
+        estagiarioId,
+        tutor ? { id: tutor.id, nome: tutor.nome } : null
+      );
+      onNotify(
+        'sucesso',
+        tutor
+          ? `Estagiário vinculado ao tutor ${tutor.nome}.`
+          : 'Vínculo de tutor removido do estagiário.'
+      );
+      await carregarTudo();
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao atualizar vínculo do tutor.');
+    }
+  }
+
+  async function handleImportarTutoresDosEstagiarios(
+    candidatos: Array<{ nome: string; secretaria: string; setor?: string; estagiarioIds: string[] }>
+  ) {
+    try {
+      let criados = 0;
+      let vinculados = 0;
+      for (const item of candidatos) {
+        const novoId = await salvarTutor({
+          nome: item.nome,
+          secretaria: item.secretaria,
+          setor: item.setor,
+          ativo: true,
+        });
+        criados++;
+        for (const estId of item.estagiarioIds) {
+          await vincularTutorAEstagiario(estId, { id: novoId, nome: item.nome });
+          vinculados++;
+        }
+      }
+      onNotify(
+        'sucesso',
+        `${criados} tutor(es) importado(s) e ${vinculados} vínculo(s) de estagiários atualizados.`
+      );
+      await carregarTudo();
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao importar tutores.');
+    }
+  }
+
   async function handleSalvarTutor(e: React.FormEvent) {
     e.preventDefault();
     setSalvandoTutor(true);
     try {
-      await salvarTutor(
+      const idSalvo = await salvarTutor(
         {
           nome: formTutor.nome,
           matricula: formTutor.matricula || undefined,
@@ -763,13 +1075,16 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
           formacao: formTutor.formacao || undefined,
           registroConselho: formTutor.registroConselho || undefined,
           secretaria: formTutor.secretaria,
+          setor: formTutor.setor || undefined,
           email: formTutor.email || undefined,
           telefone: formTutor.telefone || undefined,
+          observacoes: formTutor.observacoes || undefined,
           ativo: formTutor.ativo,
         },
         editTutorId
       );
       setModalTutorAberto(false);
+      setTutorSelecionadoId(idSalvo);
       onNotify('sucesso', editTutorId ? 'Tutor atualizado.' : 'Tutor cadastrado com sucesso.');
       await carregarTudo();
     } catch (err) {
@@ -808,12 +1123,13 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
           </p>
         </div>
 
-        <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 self-start">
+        <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-1 self-start">
           {(
             [
               { id: 'folha', label: `Frequência & Folha (${folhas.length})` },
               { id: 'estagiarios', label: `Estagiários (${estagiarios.length})` },
               { id: 'tutores', label: `Tutores (${tutores.length})` },
+              { id: 'relatorios', label: 'Relatórios' },
             ] as const
           ).map((t) => (
             <button
@@ -821,7 +1137,7 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
               type="button"
               data-tip={`tab-estagios-${t.id}`}
               onClick={() => setSubtab(t.id)}
-              className={`px-3.5 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`px-3.5 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 subtab === t.id
                   ? 'bg-blue-900 text-white'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
@@ -833,188 +1149,318 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
         </div>
       </div>
 
-      {/* ABA 1: ESTAGIÁRIOS & CONTRATOS */}
+      {/* ABA 1: ESTAGIÁRIOS & CONTRATOS (MESTRE-DETALHE + FOTOS DO DRIVE) */}
       {subtab === 'estagiarios' && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-1 flex-wrap items-center gap-3">
-              <div className="relative flex-1 min-w-[220px] max-w-md">
+        <div className="space-y-4">
+          <PastaFotosBar compact />
+
+          {/* KPIs do Cadastro de Estagiários */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Estagiários Ativos
+              </p>
+              <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+                {kpisEstagiarios.ativos}
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {kpisEstagiarios.total} cadastrados no total
+              </p>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Regime (Ativos)
+              </p>
+              <p className="text-2xl font-bold text-blue-900 tabular-nums mt-1">
+                {kpisEstagiarios.remunerados}{' '}
+                <span className="text-sm font-normal text-slate-500">
+                  / {kpisEstagiarios.obrigatorios} obrig.
+                </span>
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5">Remunerados CIEE vs Obrigatórios</p>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Alerta Teto 24m
+              </p>
+              <p
+                className={`text-2xl font-bold tabular-nums mt-1 ${
+                  kpisEstagiarios.alertasTeto > 0 ? 'text-amber-700' : 'text-emerald-700'
+                }`}
+              >
+                {kpisEstagiarios.alertasTeto}
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5">Ativos ≥ 20 meses no CNPJ</p>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Sem Tutor / Com Foto
+              </p>
+              <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+                <span className={kpisEstagiarios.semTutor > 0 ? 'text-rose-700' : 'text-emerald-700'}>
+                  {kpisEstagiarios.semTutor}
+                </span>
+                <span className="text-sm font-normal text-slate-400"> · </span>
+                <span className="text-base font-semibold text-blue-900">
+                  {kpisEstagiarios.comFoto} fotos
+                </span>
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5">Ativos sem tutor · fotos vinculadas</p>
+            </div>
+          </div>
+
+          {/* Barra de filtros */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex flex-1 flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 min-w-[220px] max-w-sm">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={busca}
                   onChange={(e) => setBusca(e.target.value)}
-                  placeholder="Buscar por nome, secretaria, curso ou tutor..."
-                  className="w-full min-h-[40px] pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-900"
+                  placeholder="Nome, CPF, CIEE, curso, secretaria ou tutor..."
+                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-blue-900"
                 />
               </div>
               <select
                 value={filtroStatus}
                 onChange={(e) => setFiltroStatus(e.target.value as 'todos' | StatusEstagiario)}
                 aria-label="Filtrar por situação"
-                className="min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-700"
+                className="min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-700"
               >
-                <option value="todos">Todas as situações</option>
+                <option value="todos">Todas situações</option>
                 <option value="ativo">Ativos</option>
                 <option value="desligado">Desligados</option>
                 <option value="suspenso">Suspensos</option>
+              </select>
+              <select
+                value={filtroSecretaria}
+                onChange={(e) => setFiltroSecretaria(e.target.value)}
+                aria-label="Filtrar por secretaria"
+                className="min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-700 max-w-[210px]"
+              >
+                <option value="TODAS">Todas secretarias</option>
+                {secretariasEstagioDisponiveis.map((sec) => (
+                  <option key={sec} value={sec}>
+                    {sec}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={filtroRegime}
+                onChange={(e) =>
+                  setFiltroRegime(e.target.value as 'todos' | RegimeRemuneracaoEstagio)
+                }
+                aria-label="Filtrar por regime"
+                className="min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-700"
+              >
+                <option value="todos">Todos regimes</option>
+                <option value="remunerado">Remunerado (CIEE)</option>
+                <option value="nao_remunerado">Obrigatório</option>
+              </select>
+              <select
+                value={filtroAlerta}
+                onChange={(e) =>
+                  setFiltroAlerta(
+                    e.target.value as 'todos' | 'teto_alerta' | 'sem_tutor' | 'sem_foto'
+                  )
+                }
+                aria-label="Filtrar por pendência"
+                className="min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-700"
+              >
+                <option value="todos">Sem filtro de alerta</option>
+                <option value="teto_alerta">Alerta teto 24m</option>
+                <option value="sem_tutor">Sem tutor vinculado</option>
+                <option value="sem_foto">Sem foto vinculada</option>
               </select>
             </div>
 
             <button
               type="button"
               onClick={abrirModalNovoEstagiario}
-              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[38px] inline-flex items-center gap-2 px-4 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
               Novo Estagiário
             </button>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                  <th className="py-3 px-4">Estagiário / Curso</th>
-                  <th className="py-3 px-4">CPF (LGPD)</th>
-                  <th className="py-3 px-4">Secretaria / Tutor</th>
-                  <th className="py-3 px-4">Teto 24m CNPJ</th>
-                  <th className="py-3 px-4">Situação</th>
-                  <th className="py-3 px-4 text-right">Ações</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 text-sm">
-                {estagiariosFiltrados.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-12 text-center text-slate-500">
-                      Nenhum estagiário encontrado. Clique em &ldquo;Novo Estagiário&rdquo; ou use o
-                      Importador de Planilhas.
-                    </td>
-                  </tr>
-                ) : (
-                  estagiariosFiltrados.map((est) => {
-                    const teto = verificarTeto24Meses(
-                      est.mesesAcumuladosCnpj,
-                      est.pcd,
-                      tetoMesesCnpj
-                    );
-                    const revelado = Boolean(est.id && cpfsRevelados[est.id]);
-                    return (
-                      <tr key={est.id} className="hover:bg-slate-50/70">
-                        <td className="py-3.5 px-4">
-                          <p className="font-semibold text-slate-900">{est.nome}</p>
-                          <p className="text-xs text-slate-500 mt-0.5">
-                            {NIVEL_LABELS[est.nivel]}
-                            {est.curso ? ` · ${est.curso}` : ''}
-                            {est.pcd ? ' · PcD' : ''}
-                          </p>
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <div className="inline-flex items-center gap-2 font-mono text-xs text-slate-700 tabular-nums">
-                            <span>
-                              {revelado
-                                ? formatarCPF(est.cpf)
-                                : est.cpfMascarado || mascararCPF(est.cpf)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => void alternarRevelarCpf(est)}
-                              aria-label={revelado ? 'Ocultar CPF' : 'Revelar CPF completo'}
-                              className="p-1 text-slate-400 hover:text-blue-900 rounded"
-                            >
-                              {revelado ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                            </button>
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <p className="text-slate-900">{est.secretaria}</p>
-                          <p className="text-xs text-slate-500 mt-0.5">
-                            {est.tutorNome ? `Tutor: ${est.tutorNome}` : 'Sem tutor vinculado'} ·{' '}
-                            {est.tipoRemuneracao === 'remunerado' ? 'Remunerado' : 'Obrigatório'}
-                          </p>
-                        </td>
-                        <td className="py-3.5 px-4 tabular-nums">
-                          <p
-                            className={`text-xs font-semibold ${
-                              teto.nivel === 'excedido'
-                                ? 'text-red-700'
-                                : teto.nivel === 'atencao'
-                                  ? 'text-amber-700'
-                                  : teto.nivel === 'isento_pcd'
-                                    ? 'text-blue-900'
-                                    : 'text-emerald-700'
-                            }`}
-                          >
-                            {est.mesesAcumuladosCnpj}m / {teto.nivel === 'isento_pcd' ? 'Isento PcD' : `${tetoMesesCnpj}m`}
-                          </p>
-                          <p className="text-xs text-slate-500 mt-0.5">
-                            {teto.nivel === 'excedido'
-                              ? 'Limite excedido'
-                              : teto.nivel === 'atencao'
-                                ? `Restam ${teto.mesesRestantes}m`
-                                : teto.nivel === 'isento_pcd'
-                                  ? 'Art. 11 Lei 11.788'
-                                  : 'Regular'}
-                          </p>
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <span
-                            className={`text-xs font-semibold ${
-                              est.status === 'ativo'
-                                ? 'text-emerald-700'
-                                : est.status === 'suspenso'
-                                  ? 'text-amber-700'
-                                  : 'text-slate-500'
-                            }`}
-                          >
-                            {STATUS_EST_LABELS[est.status]}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4 text-right">
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => void abrirModalContratos(est)}
-                              className="px-2.5 py-1.5 text-xs font-medium text-blue-900 hover:bg-blue-50 border border-slate-200 rounded-md whitespace-nowrap"
-                            >
-                              Contratos
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleCartaApresentacaoPdf(est)}
-                              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
-                            >
-                              <FileText className="w-3.5 h-3.5" />
-                              Carta PDF
-                            </button>
-                            <button
-                              type="button"
-                              disabled={preparandoPmrcKey === `carta-${est.id || est.nome}`}
-                              onClick={() => void handleCartaApresentacaoDocsPmrc(est)}
-                              className="px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
-                            >
-                              {preparandoPmrcKey === `carta-${est.id || est.nome}` ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Send className="w-3.5 h-3.5" />
-                              )}
-                              Docs PMRC
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => abrirModalEditarEstagiario(est)}
-                              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-md whitespace-nowrap"
-                            >
-                              Editar
-                            </button>
-                          </div>
+          {/* Layout Mestre-Detalhe: Tabela com Fotos + Card Dossiê do Estagiário */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+            <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
+                <span className="font-semibold text-slate-700">
+                  Lista de Estagiários ({estagiariosFiltrados.length})
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  Clique em um estagiário para abrir a ficha completa
+                </span>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] uppercase tracking-wider font-semibold text-slate-500">
+                      <th className="py-2.5 px-4">Estagiário / Curso</th>
+                      <th className="py-2.5 px-3">Lotação / Tutor</th>
+                      <th className="py-2.5 px-3">Teto 24m</th>
+                      <th className="py-2.5 px-3 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 text-sm">
+                    {estagiariosFiltrados.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-12 text-center text-slate-500 text-xs">
+                          Nenhum estagiário encontrado com os filtros atuais.
                         </td>
                       </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                    ) : (
+                      estagiariosFiltrados.map((est) => {
+                        const teto = verificarTeto24Meses(
+                          est.mesesAcumuladosCnpj,
+                          est.pcd,
+                          tetoMesesCnpj
+                        );
+                        const selecionado = estagiarioSelecionado?.id === est.id;
+                        return (
+                          <tr
+                            key={est.id}
+                            onClick={() => est.id && setEstagiarioSelecionadoId(est.id)}
+                            className={`cursor-pointer transition-colors ${
+                              selecionado ? 'bg-blue-50/70' : 'hover:bg-slate-50/80'
+                            }`}
+                          >
+                            <td className="py-3 px-4">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div onClick={(ev) => ev.stopPropagation()}>
+                                  <CandidatePhotoAvatar
+                                    candidato={estagiarioToFotoRef(est)}
+                                    size="md"
+                                    onOpenViewer={() => setEstagiarioFotoLightbox(est)}
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-900 truncate">
+                                    {est.nome}
+                                  </p>
+                                  <p className="text-xs text-slate-500 truncate mt-0.5">
+                                    {est.curso || NIVEL_LABELS[est.nivel]}
+                                    {est.inscricaoCiee ? ` · CIEE ${est.inscricaoCiee}` : ''}
+                                    {est.pcd ? ' · PcD' : ''}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3 px-3">
+                              <p className="text-xs font-medium text-slate-900 truncate max-w-[180px]">
+                                {est.secretaria}
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate max-w-[180px] mt-0.5">
+                                {est.tutorNome || 'Sem tutor'} ·{' '}
+                                {est.tipoRemuneracao === 'remunerado' ? 'Remun.' : 'Obrig.'}
+                              </p>
+                            </td>
+                            <td className="py-3 px-3 tabular-nums whitespace-nowrap">
+                              <p
+                                className={`text-xs font-semibold ${
+                                  teto.nivel === 'excedido'
+                                    ? 'text-rose-700'
+                                    : teto.nivel === 'atencao'
+                                      ? 'text-amber-700'
+                                      : teto.nivel === 'isento_pcd'
+                                        ? 'text-blue-900'
+                                        : 'text-emerald-700'
+                                }`}
+                              >
+                                {est.mesesAcumuladosCnpj.toFixed(1)}m
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {teto.nivel === 'isento_pcd' ? 'Isento PcD' : `de ${tetoMesesCnpj}m`}
+                              </p>
+                            </td>
+                            <td className="py-3 px-3 text-right whitespace-nowrap">
+                              <span
+                                className={`text-xs font-semibold ${
+                                  est.status === 'ativo'
+                                    ? 'text-emerald-700'
+                                    : est.status === 'suspenso'
+                                      ? 'text-amber-700'
+                                      : 'text-slate-500'
+                                }`}
+                              >
+                                {STATUS_EST_LABELS[est.status]}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Card Dossiê Completo do Estagiário Selecionado */}
+            <div className="xl:col-span-5 xl:sticky xl:top-4">
+              {estagiarioSelecionado ? (
+                <EstagiarioDetailCard
+                  estagiario={estagiarioSelecionado}
+                  contratos={
+                    estagiarioSelecionado.id
+                      ? contratosPorEstagiario.get(estagiarioSelecionado.id) || []
+                      : []
+                  }
+                  tutorVinculado={
+                    tutores.find(
+                      (t) =>
+                        (estagiarioSelecionado.tutorId && t.id === estagiarioSelecionado.tutorId) ||
+                        (estagiarioSelecionado.tutorNome &&
+                          t.nome.trim().toLowerCase() ===
+                            estagiarioSelecionado.tutorNome.trim().toLowerCase())
+                    ) || null
+                  }
+                  cpfVisivel={Boolean(
+                    estagiarioSelecionado.id && cpfsRevelados[estagiarioSelecionado.id]
+                  )}
+                  indiceAtual={indiceEstagiarioSelecionado}
+                  totalLista={estagiariosFiltrados.length}
+                  onAnterior={() => {
+                    if (indiceEstagiarioSelecionado > 0) {
+                      const prev = estagiariosFiltrados[indiceEstagiarioSelecionado - 1];
+                      if (prev?.id) setEstagiarioSelecionadoId(prev.id);
+                    }
+                  }}
+                  onProximo={() => {
+                    if (indiceEstagiarioSelecionado < estagiariosFiltrados.length - 1) {
+                      const next = estagiariosFiltrados[indiceEstagiarioSelecionado + 1];
+                      if (next?.id) setEstagiarioSelecionadoId(next.id);
+                    }
+                  }}
+                  onAlternarCpf={(est) => void alternarRevelarCpf(est)}
+                  onAbrirFotoLightbox={(est) => setEstagiarioFotoLightbox(est)}
+                  onEditar={abrirModalEditarEstagiario}
+                  onGerenciarContratos={(est) => void abrirModalContratos(est)}
+                  onGerarFichaPdf={(est) => void handleFichaCadastralPdf(est)}
+                  onGerarCartaPdf={(est) => void handleCartaApresentacaoPdf(est)}
+                  onGerarDeclaracaoPdf={(est) => void handleDeclaracaoEstagioPdf(est)}
+                  onEnviarDocsPmrc={(est) => void handleCartaApresentacaoDocsPmrc(est)}
+                  onAbrirFolhaPontoPdf={(est) => void handleFolhaPontoIndividualPdf(est)}
+                  onCopiarTexto={(val, rotulo) => void handleCopiarTexto(val, rotulo)}
+                  onAbrirTutor={(tid) => {
+                    setTutorSelecionadoId(tid);
+                    setSubtab('tutores');
+                  }}
+                />
+              ) : (
+                <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
+                  Selecione um estagiário na lista ao lado para visualizar a ficha completa, foto do
+                  Google Drive, dados bancários e contratos.
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1049,110 +1495,88 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
         )
       )}
 
-      {/* ABA 3: TUTORES */}
+      {/* ABA 3: TUTORES (CAPACIDADE ART. 9º + IMPORTAÇÃO + CARD DETALHADO) */}
       {subtab === 'tutores' && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="p-4 sm:p-5 border-b border-slate-200 flex items-center justify-between gap-4">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">Supervisores / Tutores de Estágio</h3>
-              <p className="text-xs text-slate-500">
-                Servidores com formação ou experiência na área do curso (Art. 9º, III, Lei 11.788/2008).
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setEditTutorId(undefined);
-                setFormTutor(EMPTY_TUTOR);
-                setModalTutorAberto(true);
-              }}
-              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap"
-            >
-              <UserPlus className="w-4 h-4" />
-              Novo Tutor
-            </button>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                  <th className="py-3 px-4">Nome / Matrícula</th>
-                  <th className="py-3 px-4">Secretaria / Cargo</th>
-                  <th className="py-3 px-4">Formação / Conselho</th>
-                  <th className="py-3 px-4">Contato</th>
-                  <th className="py-3 px-4 text-right">Ação</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 text-sm">
-                {tutores.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="py-10 text-center text-slate-500">
-                      Nenhum tutor cadastrado ainda.
-                    </td>
-                  </tr>
-                ) : (
-                  tutores.map((t) => (
-                    <tr key={t.id} className="hover:bg-slate-50/70">
-                      <td className="py-3.5 px-4">
-                        <p className="font-semibold text-slate-900">{t.nome}</p>
-                        <p className="text-xs text-slate-500">
-                          {t.matricula ? `Matrícula ${t.matricula}` : 'Sem matrícula'} ·{' '}
-                          {t.ativo ? 'Ativo' : 'Inativo'}
-                        </p>
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <p className="text-slate-900">{t.secretaria}</p>
-                        <p className="text-xs text-slate-500">{t.cargo || '-'}</p>
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <p className="text-slate-800">{t.formacao || '-'}</p>
-                        <p className="text-xs text-slate-500">{t.registroConselho || '-'}</p>
-                      </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-600">
-                        <p>{t.email || '-'}</p>
-                        <p>{t.telefone || ''}</p>
-                      </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditTutorId(t.id);
-                            setFormTutor({
-                              nome: t.nome,
-                              matricula: t.matricula || '',
-                              cargo: t.cargo || '',
-                              formacao: t.formacao || '',
-                              registroConselho: t.registroConselho || '',
-                              secretaria: t.secretaria,
-                              email: t.email || '',
-                              telefone: t.telefone || '',
-                              ativo: t.ativo,
-                            });
-                            setModalTutorAberto(true);
-                          }}
-                          className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-md"
-                        >
-                          Editar
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <EstagioTutoresWorkspace
+          tutores={tutores}
+          estagiarios={estagiarios}
+          tutorSelecionadoId={tutorSelecionadoId}
+          onSelectTutor={setTutorSelecionadoId}
+          onAbrirNovoTutor={() => {
+            setEditTutorId(undefined);
+            setFormTutor(EMPTY_TUTOR);
+            setModalTutorAberto(true);
+          }}
+          onAbrirEditarTutor={(t) => {
+            setEditTutorId(t.id);
+            setFormTutor({
+              nome: t.nome,
+              matricula: t.matricula || '',
+              cargo: t.cargo || '',
+              formacao: t.formacao || '',
+              registroConselho: t.registroConselho || '',
+              secretaria: t.secretaria,
+              setor: t.setor || '',
+              email: t.email || '',
+              telefone: t.telefone || '',
+              observacoes: t.observacoes || '',
+              ativo: t.ativo,
+            });
+            setModalTutorAberto(true);
+          }}
+          onVincularEstagiario={handleVincularEstagiarioAoTutor}
+          onImportarTutoresDosEstagiarios={handleImportarTutoresDosEstagiarios}
+          onIrParaEstagiario={(estId) => {
+            setFiltroStatus('todos');
+            setFiltroSecretaria('TODAS');
+            setFiltroRegime('todos');
+            setFiltroAlerta('todos');
+            setBusca('');
+            setEstagiarioSelecionadoId(estId);
+            setSubtab('estagiarios');
+          }}
+          onNotify={onNotify}
+        />
       )}
 
-      {/* MODAL: NOVO / EDITAR ESTAGIÁRIO */}
+      {/* ABA 4: RELATÓRIOS, INDICADORES & AUDITORIA */}
+      {subtab === 'relatorios' && (
+        <EstagioRelatoriosPanel
+          estagiarios={estagiarios}
+          tutores={tutores}
+          contratos={todosContratos}
+          folhaAtual={folhaAtual}
+          lancamentos={lancamentos}
+          competencia={folhaAtual?.competencia || `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`}
+          exportandoZip={exportandoZip}
+          onExportarTransparenciaZip={handleExportarTransparenciaZip}
+          onIrParaEstagiario={(estId) => {
+            setFiltroStatus('todos');
+            setFiltroSecretaria('TODAS');
+            setFiltroRegime('todos');
+            setFiltroAlerta('todos');
+            setBusca('');
+            setEstagiarioSelecionadoId(estId);
+            setSubtab('estagiarios');
+          }}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* MODAL: NOVO / EDITAR ESTAGIÁRIO (COMPLETO COM FOTO DRIVE, CIEE E DADOS BANCÁRIOS) */}
       {modalEstAberto && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[92vh] flex flex-col">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">
-                {editEstId ? 'Editar Estagiário' : 'Cadastrar Estagiário'}
-              </h3>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {editEstId ? 'Editar Estagiário' : 'Cadastrar Estagiário'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Cadastro completo compatível com CIEE, Folha Bancária e pasta de fotos do Google
+                  Drive.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setModalEstAberto(false)}
@@ -1162,157 +1586,348 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
               </button>
             </div>
 
-            <form onSubmit={handleSalvarEstagiario} className="overflow-y-auto p-6 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Nome completo *</label>
-                  <input
-                    required
-                    type="text"
-                    value={formEst.nome}
-                    onChange={(e) => setFormEst({ ...formEst, nome: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
+            <form onSubmit={handleSalvarEstagiario} className="overflow-y-auto p-6 space-y-5">
+              {/* Bloco 1: Identificação e Foto */}
+              <div className="space-y-3">
+                <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  1. Identificação & Foto no Google Drive
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Nome completo *
+                    </label>
+                    <input
+                      required
+                      type="text"
+                      value={formEst.nome}
+                      onChange={(e) => setFormEst({ ...formEst, nome: e.target.value })}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Sexo</label>
+                    <select
+                      value={formEst.sexo}
+                      onChange={(e) => setFormEst({ ...formEst, sexo: e.target.value })}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="">Não informado</option>
+                      <option value="Feminino">Feminino</option>
+                      <option value="Masculino">Masculino</option>
+                      <option value="Outro">Outro</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">CPF *</label>
+                    <input
+                      required
+                      type="text"
+                      value={formEst.cpf}
+                      onChange={(e) => setFormEst({ ...formEst, cpf: e.target.value })}
+                      placeholder="000.000.000-00"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">RG</label>
+                    <input
+                      type="text"
+                      value={formEst.rg}
+                      onChange={(e) => setFormEst({ ...formEst, rg: e.target.value })}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Data de Nascimento
+                    </label>
+                    <input
+                      type="date"
+                      value={formEst.dataNascimento}
+                      onChange={(e) => setFormEst({ ...formEst, dataNascimento: e.target.value })}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Foto no Google Drive (variável <span className="font-mono">fotoEstagiario</span>)
+                    </label>
+                    <input
+                      type="text"
+                      value={formEst.fotoEstagiario}
+                      onChange={(e) => setFormEst({ ...formEst, fotoEstagiario: e.target.value })}
+                      placeholder="Ex.: 12345.jpg ou caminho/nome do arquivo na pasta de fotos do Drive"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">CPF *</label>
-                  <input
-                    required
-                    type="text"
-                    value={formEst.cpf}
-                    onChange={(e) => setFormEst({ ...formEst, cpf: e.target.value })}
-                    placeholder="000.000.000-00"
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
-                  />
+              </div>
+
+              {/* Bloco 2: Contato & Endereço */}
+              <div className="space-y-3 pt-3 border-t border-slate-100">
+                <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  2. Contato & Endereço
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Telefone / WhatsApp
+                    </label>
+                    <input
+                      type="text"
+                      value={formEst.telefone}
+                      onChange={(e) => setFormEst({ ...formEst, telefone: e.target.value })}
+                      placeholder="(24) 99999-0000"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">E-mail</label>
+                    <input
+                      type="email"
+                      value={formEst.email}
+                      onChange={(e) => setFormEst({ ...formEst, email: e.target.value })}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Endereço completo
+                    </label>
+                    <input
+                      type="text"
+                      value={formEst.endereco}
+                      onChange={(e) => setFormEst({ ...formEst, endereco: e.target.value })}
+                      placeholder="Rua, nº, bairro, cidade/UF, CEP"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">RG</label>
-                  <input
-                    type="text"
-                    value={formEst.rg}
-                    onChange={(e) => setFormEst({ ...formEst, rg: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
+              </div>
+
+              {/* Bloco 3: Formação Acadêmica */}
+              <div className="space-y-3 pt-3 border-t border-slate-100">
+                <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  3. Formação Acadêmica
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Instituição de Ensino / Polo
+                    </label>
+                    <input
+                      type="text"
+                      value={formEst.instituicaoEnsino}
+                      onChange={(e) =>
+                        setFormEst({ ...formEst, instituicaoEnsino: e.target.value })
+                      }
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Nível</label>
+                    <select
+                      value={formEst.nivel}
+                      onChange={(e) =>
+                        setFormEst({ ...formEst, nivel: e.target.value as NivelEstagio })
+                      }
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="medio">Ensino Médio</option>
+                      <option value="tecnico">Técnico</option>
+                      <option value="superior">Superior</option>
+                      <option value="pos_graduacao">Pós-Graduação</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Curso</label>
+                    <input
+                      type="text"
+                      value={formEst.curso}
+                      onChange={(e) => setFormEst({ ...formEst, curso: e.target.value })}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Período</label>
+                    <input
+                      type="text"
+                      value={formEst.periodo}
+                      onChange={(e) => setFormEst({ ...formEst, periodo: e.target.value })}
+                      placeholder="Ex.: 5º Período"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Turno</label>
+                    <input
+                      type="text"
+                      value={formEst.turno}
+                      onChange={(e) => setFormEst({ ...formEst, turno: e.target.value })}
+                      placeholder="Manhã / Tarde / Noite"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Secretaria de lotação *</label>
-                  <input
-                    required
-                    type="text"
-                    value={formEst.secretaria}
-                    onChange={(e) => setFormEst({ ...formEst, secretaria: e.target.value })}
-                    placeholder="Ex.: Secretaria Municipal de Educação"
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Setor / Unidade</label>
-                  <input
-                    type="text"
-                    value={formEst.setor}
-                    onChange={(e) => setFormEst({ ...formEst, setor: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Curso</label>
-                  <input
-                    type="text"
-                    value={formEst.curso}
-                    onChange={(e) => setFormEst({ ...formEst, curso: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Instituição de Ensino</label>
-                  <input
-                    type="text"
-                    value={formEst.instituicaoEnsino}
-                    onChange={(e) => setFormEst({ ...formEst, instituicaoEnsino: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Nível</label>
-                  <select
-                    value={formEst.nivel}
-                    onChange={(e) => setFormEst({ ...formEst, nivel: e.target.value as NivelEstagio })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  >
-                    <option value="medio">Ensino Médio</option>
-                    <option value="tecnico">Técnico</option>
-                    <option value="superior">Superior</option>
-                    <option value="pos_graduacao">Pós-Graduação</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Regime de Remuneração</label>
-                  <select
-                    value={formEst.tipoRemuneracao}
-                    onChange={(e) =>
-                      setFormEst({
-                        ...formEst,
-                        tipoRemuneracao: e.target.value as RegimeRemuneracaoEstagio,
-                      })
-                    }
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  >
-                    <option value="remunerado">Remunerado (Bolsa + Auxílio-Transporte)</option>
-                    <option value="nao_remunerado">Não remunerado (Estágio obrigatório)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Tutor / Supervisor</label>
-                  <select
-                    value={formEst.tutorId}
-                    onChange={(e) => setFormEst({ ...formEst, tutorId: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  >
-                    <option value="">Sem tutor vinculado</option>
-                    {tutores.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.nome} ({t.secretaria})
+              </div>
+
+              {/* Bloco 4: Lotação, Tutoria, CIEE & Dados Bancários */}
+              <div className="space-y-3 pt-3 border-t border-slate-100">
+                <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  4. Lotação, Supervisão & Dados CIEE / Bancários
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Secretaria de lotação *
+                    </label>
+                    <input
+                      required
+                      type="text"
+                      value={formEst.secretaria}
+                      onChange={(e) => setFormEst({ ...formEst, secretaria: e.target.value })}
+                      placeholder="Ex.: Secretaria Municipal de Educação"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Setor / Local de Estágio
+                    </label>
+                    <input
+                      type="text"
+                      value={formEst.setor}
+                      onChange={(e) => setFormEst({ ...formEst, setor: e.target.value })}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Tutor / Supervisor cadastrado
+                    </label>
+                    <select
+                      value={formEst.tutorId}
+                      onChange={(e) => setFormEst({ ...formEst, tutorId: e.target.value })}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="">
+                        {formEst.tutorNomeLivre
+                          ? `Manter texto importado: ${formEst.tutorNomeLivre}`
+                          : 'Sem tutor vinculado'}
                       </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Situação</label>
-                  <select
-                    value={formEst.status}
-                    onChange={(e) =>
-                      setFormEst({ ...formEst, status: e.target.value as StatusEstagiario })
-                    }
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  >
-                    <option value="ativo">Ativo</option>
-                    <option value="desligado">Desligado</option>
-                    <option value="suspenso">Suspenso</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Processo SEI</label>
-                  <input
-                    type="text"
-                    value={formEst.seiNup}
-                    onChange={(e) => setFormEst({ ...formEst, seiNup: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Meses acumulados no CNPJ (recalculado pelos contratos)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min={0}
-                    value={formEst.mesesAcumuladosCnpj}
-                    onChange={(e) =>
-                      setFormEst({ ...formEst, mesesAcumuladosCnpj: Number(e.target.value) })
-                    }
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-                  />
+                      {tutores.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.nome} ({t.secretaria})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Regime de Remuneração
+                    </label>
+                    <select
+                      value={formEst.tipoRemuneracao}
+                      onChange={(e) =>
+                        setFormEst({
+                          ...formEst,
+                          tipoRemuneracao: e.target.value as RegimeRemuneracaoEstagio,
+                        })
+                      }
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="remunerado">Remunerado (Bolsa + Auxílio-Transporte)</option>
+                      <option value="nao_remunerado">Não remunerado (Estágio obrigatório)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Situação</label>
+                    <select
+                      value={formEst.status}
+                      onChange={(e) =>
+                        setFormEst({ ...formEst, status: e.target.value as StatusEstagiario })
+                      }
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="ativo">Ativo</option>
+                      <option value="desligado">Desligado</option>
+                      <option value="suspenso">Suspenso</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Inscrição CIEE
+                    </label>
+                    <input
+                      type="text"
+                      value={formEst.inscricaoCiee}
+                      onChange={(e) => setFormEst({ ...formEst, inscricaoCiee: e.target.value })}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Conta Bancária (Banco / Ag. / Conta)
+                    </label>
+                    <input
+                      type="text"
+                      value={formEst.contaBanco}
+                      onChange={(e) => setFormEst({ ...formEst, contaBanco: e.target.value })}
+                      placeholder="Ex.: Banco do Brasil Ag 0000 C/C 00000-0"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Processo SEI / NUP
+                    </label>
+                    <input
+                      type="text"
+                      value={formEst.seiNup}
+                      onChange={(e) => setFormEst({ ...formEst, seiNup: e.target.value })}
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Meses acumulados no CNPJ
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min={0}
+                      value={formEst.mesesAcumuladosCnpj}
+                      onChange={(e) =>
+                        setFormEst({ ...formEst, mesesAcumuladosCnpj: Number(e.target.value) })
+                      }
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Última Folha de Ponto recebida
+                    </label>
+                    <input
+                      type="date"
+                      value={formEst.ultimaFolhaPonto}
+                      onChange={(e) =>
+                        setFormEst({ ...formEst, ultimaFolhaPonto: e.target.value })
+                      }
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Observações gerais
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={formEst.observacoes}
+                      onChange={(e) => setFormEst({ ...formEst, observacoes: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1323,7 +1938,8 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
                   onChange={(e) => setFormEst({ ...formEst, pcd: e.target.checked })}
                   className="w-4 h-4 rounded border-slate-300 text-blue-900"
                 />
-                Estagiário PcD (exceção legal ao limite de 24 meses no mesmo CNPJ — Art. 11, Lei 11.788/2008)
+                Estagiário PcD (exceção legal ao limite de 24 meses no mesmo CNPJ — Art. 11, Lei
+                11.788/2008)
               </label>
 
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-3">
@@ -1835,14 +2451,19 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
         </div>
       )}
 
-      {/* MODAL: NOVO / EDITAR TUTOR */}
+      {/* MODAL: NOVO / EDITAR TUTOR (COMPLETO) */}
       {modalTutorAberto && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">
-                {editTutorId ? 'Editar Tutor' : 'Cadastrar Tutor de Estágio'}
-              </h3>
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-xl max-h-[90vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {editTutorId ? 'Editar Tutor / Supervisor' : 'Cadastrar Tutor de Estágio'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Limite legal: até 10 estagiários simultâneos (Art. 9º, III, Lei 11.788/2008).
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setModalTutorAberto(false)}
@@ -1851,26 +2472,42 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleSalvarTutor} className="space-y-3">
+            <form onSubmit={handleSalvarTutor} className="overflow-y-auto p-6 space-y-4">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Nome completo *</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Nome completo *
+                </label>
                 <input
                   required
                   type="text"
                   value={formTutor.nome}
                   onChange={(e) => setFormTutor({ ...formTutor, nome: e.target.value })}
-                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Secretaria *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Secretaria *
+                  </label>
                   <input
                     required
                     type="text"
                     value={formTutor.secretaria}
                     onChange={(e) => setFormTutor({ ...formTutor, secretaria: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    placeholder="Ex.: Secretaria Municipal de Saúde"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Setor / Unidade
+                  </label>
+                  <input
+                    type="text"
+                    value={formTutor.setor}
+                    onChange={(e) => setFormTutor({ ...formTutor, setor: e.target.value })}
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
                 <div>
@@ -1879,7 +2516,7 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
                     type="text"
                     value={formTutor.matricula}
                     onChange={(e) => setFormTutor({ ...formTutor, matricula: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
                   />
                 </div>
                 <div>
@@ -1888,17 +2525,33 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
                     type="text"
                     value={formTutor.cargo}
                     onChange={(e) => setFormTutor({ ...formTutor, cargo: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Formação / Conselho</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Formação Acadêmica
+                  </label>
                   <input
                     type="text"
                     value={formTutor.formacao}
                     onChange={(e) => setFormTutor({ ...formTutor, formacao: e.target.value })}
-                    placeholder="Ex.: Administração / CRA-RJ"
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    placeholder="Ex.: Administração, Enfermagem, Direito"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Registro no Conselho
+                  </label>
+                  <input
+                    type="text"
+                    value={formTutor.registroConselho}
+                    onChange={(e) =>
+                      setFormTutor({ ...formTutor, registroConselho: e.target.value })
+                    }
+                    placeholder="Ex.: CRA-RJ 00000 / COREN-RJ"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
                   />
                 </div>
                 <div>
@@ -1907,7 +2560,7 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
                     type="email"
                     value={formTutor.email}
                     onChange={(e) => setFormTutor({ ...formTutor, email: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
                 <div>
@@ -1916,15 +2569,37 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
                     type="text"
                     value={formTutor.telefone}
                     onChange={(e) => setFormTutor({ ...formTutor, telefone: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Observações
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={formTutor.observacoes}
+                    onChange={(e) => setFormTutor({ ...formTutor, observacoes: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
               </div>
-              <div className="pt-3 flex justify-end gap-3">
+
+              <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={formTutor.ativo}
+                  onChange={(e) => setFormTutor({ ...formTutor, ativo: e.target.checked })}
+                  className="w-4 h-4 rounded border-slate-300 text-blue-900"
+                />
+                Tutor ativo (apto a supervisionar estagiários)
+              </label>
+
+              <div className="pt-3 border-t border-slate-200 flex justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setModalTutorAberto(false)}
-                  className="min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 rounded-lg"
+                  className="min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
                 >
                   Cancelar
                 </button>
@@ -1940,6 +2615,11 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
           </div>
         </div>
       )}
+
+      <EstagiarioPhotoLightbox
+        estagiario={estagiarioFotoLightbox}
+        onClose={() => setEstagiarioFotoLightbox(null)}
+      />
 
       <EstagioMemorandoModal
         aberto={modalMemorandoAberto}
