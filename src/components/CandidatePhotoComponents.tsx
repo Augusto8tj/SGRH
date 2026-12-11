@@ -153,7 +153,7 @@ export function PastaFotosBar({ compact = false }: { compact?: boolean }) {
               </span>
             ) : (
               <span className="text-slate-600">
-                Fotos no Google Drive — conecte sua conta para carregar automaticamente as fotos da tela
+                Fotos no Google Drive — clique em conectar para carregar as imagens via Apps Script
               </span>
             )}
           </div>
@@ -529,10 +529,14 @@ export function CandidatePhotoLightbox({
     }
 
     const cached = obterFotosEmCache(candidato);
-    if (cached) {
+    if (cached?.completo) {
       setResolvidas(cached);
       setBuscando(false);
       return;
+    }
+
+    if (cached) {
+      setResolvidas(cached);
     }
 
     setBuscando(true);

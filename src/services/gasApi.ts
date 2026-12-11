@@ -1060,6 +1060,7 @@ export interface GasPhotoFolderInfo {
   folderName: string;
   folderUrl: string;
   subpastasEncontradas: number;
+  amostraArquivos?: string[];
 }
 
 export interface GasDriveFotoEntry {
@@ -1084,6 +1085,7 @@ export interface GasCandidatePhotoQuery {
 
 export interface GasCandidatePhotoResult {
   retrato?: GasDriveFotoEntry;
+  retratoDataUrl?: string;
   docFrente?: GasDriveFotoEntry;
   docVerso?: GasDriveFotoEntry;
   completo?: boolean;
@@ -1104,6 +1106,7 @@ export async function salvarConfigDriveFotosGas(
     folderName: res.folderName || 'Pasta de Fotos (Google Drive)',
     folderUrl: res.folderUrl || '',
     subpastasEncontradas: Number(res.subpastasEncontradas || 0),
+    amostraArquivos: Array.isArray(res.amostraArquivos) ? res.amostraArquivos : [],
   };
 }
 
@@ -1124,12 +1127,14 @@ export async function verificarPastaFotosDriveGas(
     folderName: res.folderName || 'Pasta de Fotos (Google Drive)',
     folderUrl: res.folderUrl || '',
     subpastasEncontradas: Number(res.subpastasEncontradas || 0),
+    amostraArquivos: Array.isArray(res.amostraArquivos) ? res.amostraArquivos : [],
   };
 }
 
 export async function buscarFotosCandidatosDriveGas(params: {
   folderId?: string;
   queries: GasCandidatePhotoQuery[];
+  incluirRetratoBase64?: boolean;
 }): Promise<Record<string, GasCandidatePhotoResult>> {
   if (params.queries.length === 0) return {};
   const res = await postGasWithRetry<
@@ -1139,6 +1144,7 @@ export async function buscarFotosCandidatosDriveGas(params: {
       action: 'BUSCAR_FOTOS_CANDIDATOS_DRIVE',
       folderId: params.folderId || '',
       queries: params.queries,
+      incluirRetratoBase64: params.incluirRetratoBase64 !== false,
     },
     { timeoutMs: 25000, retries: 1 }
   );

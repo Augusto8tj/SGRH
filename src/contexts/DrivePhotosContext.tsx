@@ -75,20 +75,24 @@ function montarQueryFotoCandidato(
     if (exact) {
       exactSet.add(exact);
       const semExt = exact.replace(/\.[^.]+$/, '');
-      if (semExt.length >= 4) tokensSet.add(semExt);
+      if (semExt.length >= 3) tokensSet.add(semExt);
     }
   }
 
   const insc = (candidato.inscricao || '').trim();
-  if (insc.length >= 4) {
+  if (insc.length >= 3) {
     tokensSet.add(insc);
     const inscDigits = limparDigitos(insc);
-    if (inscDigits.length >= 4) tokensSet.add(inscDigits);
+    if (inscDigits.length >= 3) tokensSet.add(inscDigits);
+    const inscNoZero = inscDigits.replace(/^0+/, '');
+    if (inscNoZero.length >= 3 && inscNoZero !== inscDigits) tokensSet.add(inscNoZero);
   }
 
   const cpfDigits = limparDigitos(candidato.cpf);
   if (cpfDigits.length >= 8) {
     tokensSet.add(cpfDigits);
+    const cpfNoZero = cpfDigits.replace(/^0+/, '');
+    if (cpfNoZero.length >= 8 && cpfNoZero !== cpfDigits) tokensSet.add(cpfNoZero);
   }
 
   const rgDigits = limparDigitos(candidato.rg);
@@ -107,7 +111,7 @@ function montarQueryFotoCandidato(
 
   return {
     key,
-    tokens: Array.from(tokensSet).slice(0, 5),
+    tokens: Array.from(tokensSet).slice(0, 6),
     exactNames: Array.from(exactSet).slice(0, 4),
     nomeTokens,
     completo,
@@ -403,6 +407,7 @@ export function DrivePhotosProvider({ children }: { children: React.ReactNode })
           const resMap = await buscarFotosCandidatosDriveGas({
             folderId: infoAtual.folderId,
             queries,
+            incluirRetratoBase64: true,
           });
 
           const retratosParaBaixar: DriveFotoEntry[] = [];
@@ -417,7 +422,15 @@ export function DrivePhotosProvider({ children }: { children: React.ReactNode })
               completo: false,
             };
             salvarNoCacheCandidato(item.chave, resolvido);
-            if (
+
+            if (resolvido.retrato && found?.retratoDataUrl) {
+              if (imageDataUrlCacheRef.current.size >= MAX_IMAGE_CACHE) {
+                const oldest = imageDataUrlCacheRef.current.keys().next().value;
+                if (oldest) imageDataUrlCacheRef.current.delete(oldest);
+              }
+              imageDataUrlCacheRef.current.set(resolvido.retrato.key, found.retratoDataUrl);
+              failedImageKeysRef.current.delete(resolvido.retrato.key);
+            } else if (
               resolvido.retrato &&
               !imageDataUrlCacheRef.current.has(resolvido.retrato.key) &&
               (viewportVisibleCountRef.current.get(item.chave) ?? 0) > 0
@@ -430,8 +443,22 @@ export function DrivePhotosProvider({ children }: { children: React.ReactNode })
           for (const entry of retratosParaBaixar) {
             void obterUrlFoto(entry);
           }
-        } catch {
-          // falhas pontuais não quebram a listagem
+        } catch (err) {
+          // Expõe erro real do Apps Script (ex.: code.gs desatualizado ou permissão DriveApp pendente)
+          setErroConexao(
+            extrairMensagemErroAmigavel(
+              err,
+              'Falha ao consultar fotos no Google Drive via Apps Script. Confirme se o code.gs v2.2 está publicado como Nova versão.'
+            )
+          );
+          for (const item of lote) {
+            salvarNoCacheCandidato(item.chave, {
+              chavesBuscadas: listarChavesBuscadasCandidato(item.candidato),
+              buscadoEm: Date.now(),
+              completo: false,
+            });
+          }
+          setCacheVersion((v) => v + 1);
         } finally {
           for (const item of lote) {
             viewportInFlightKeysRef.current.delete(item.chave);
@@ -522,8 +549,17 @@ export function DrivePhotosProvider({ children }: { children: React.ReactNode })
           const resMap = await buscarFotosCandidatosDriveGas({
             folderId: infoAtual.folderId,
             queries: [queryObj],
+            incluirRetratoBase64: true,
           });
           const found = resMap[chaveCache];
+          if (found?.retrato && found?.retratoDataUrl) {
+            if (imageDataUrlCacheRef.current.size >= MAX_IMAGE_CACHE) {
+              const oldest = imageDataUrlCacheRef.current.keys().next().value;
+              if (oldest) imageDataUrlCacheRef.current.delete(oldest);
+            }
+            imageDataUrlCacheRef.current.set(found.retrato.key, found.retratoDataUrl);
+            failedImageKeysRef.current.delete(found.retrato.key);
+          }
           const resultado: FotosCandidatoDriveResolvidas = {
             retrato: found?.retrato,
             docFrente: found?.docFrente,

@@ -22,6 +22,7 @@ import {
   setGasWebAppUrl,
   testarConexaoGas,
   validarUrlGasWebApp,
+  verificarPastaFotosDriveGas,
   type GasPingResult,
 } from '../services/gasApi.ts';
 
@@ -51,9 +52,13 @@ export function AppsScriptConfigPanel({
   const [driveFeedback, setDriveFeedback] = useState<string | null>(null);
 
   // Configuração da pasta de Fotos de Candidatos/Servidores (SERVER_PHOTOS_FOLDER_ID)
-  const [photosFolderInput, setPhotosFolderInput] = useState('');
+  const [photosFolderInput, setPhotosFolderInput] = useState(
+    'https://drive.google.com/drive/folders/1EDL0aU0WbRnc5J1XQ655Tw3UMVOoYVnA'
+  );
   const [salvandoPhotos, setSalvandoPhotos] = useState(false);
+  const [testandoPhotos, setTestandoPhotos] = useState(false);
   const [photosFeedback, setPhotosFeedback] = useState<string | null>(null);
+  const [photosErro, setPhotosErro] = useState(false);
 
   async function handleCopiarCodigo() {
     try {
@@ -132,19 +137,51 @@ export function AppsScriptConfigPanel({
     if (!photosFolderInput.trim()) return;
     setSalvandoPhotos(true);
     setPhotosFeedback(null);
+    setPhotosErro(false);
     try {
       const res = await salvarConfigDriveFotosGas(photosFolderInput);
+      const amostraTxt =
+        res.amostraArquivos && res.amostraArquivos.length > 0
+          ? ` · Amostra encontrada: ${res.amostraArquivos.join(', ')}`
+          : '';
       setPhotosFeedback(
-        `Pasta de fotos vinculada: "${res.folderName}" (ID: ${res.folderId} · +${res.subpastasEncontradas} subpasta(s)). Todos os servidores do RH já podem ver as fotos automaticamente.`
+        `Pasta de fotos vinculada: "${res.folderName}" (+${res.subpastasEncontradas} subpasta(s)${amostraTxt}). Todos os servidores do RH já podem ver as fotos automaticamente.`
       );
       onNotify?.('sucesso', `Pasta de Fotos do Google Drive configurada: ${res.folderName}`);
-      setPhotosFolderInput('');
     } catch (err) {
       const msg = extrairMensagemErroAmigavel(err, 'Erro ao configurar pasta de fotos do Google Drive.');
+      setPhotosErro(true);
       setPhotosFeedback(msg);
       onNotify?.('erro', msg);
     } finally {
       setSalvandoPhotos(false);
+    }
+  }
+
+  async function handleTestarDriveFotos() {
+    setTestandoPhotos(true);
+    setPhotosFeedback(null);
+    setPhotosErro(false);
+    try {
+      const res = await verificarPastaFotosDriveGas(photosFolderInput.trim() || undefined, true);
+      const amostraTxt =
+        res.amostraArquivos && res.amostraArquivos.length > 0
+          ? ` Imagens detectadas (amostra): ${res.amostraArquivos.join(', ')}.`
+          : ' Nenhuma imagem visível na raiz/1ª subpasta (verifique se os arquivos estão dentro da pasta).';
+      setPhotosFeedback(
+        `Acesso OK à pasta "${res.folderName}" (+${res.subpastasEncontradas} subpasta(s)).${amostraTxt}`
+      );
+      onNotify?.('sucesso', `Leitura da pasta "${res.folderName}" validada com sucesso.`);
+    } catch (err) {
+      const msg = extrairMensagemErroAmigavel(
+        err,
+        'Falha ao acessar a pasta de fotos pelo Apps Script. Atualize o code.gs v2.2 e autorize o DriveApp.'
+      );
+      setPhotosErro(true);
+      setPhotosFeedback(msg);
+      onNotify?.('erro', msg);
+    } finally {
+      setTestandoPhotos(false);
     }
   }
 
@@ -344,8 +381,21 @@ export function AppsScriptConfigPanel({
                 className="flex-1 min-h-[40px] px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white"
               />
               <button
+                type="button"
+                disabled={testandoPhotos || salvandoPhotos}
+                onClick={() => void handleTestarDriveFotos()}
+                className="min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg whitespace-nowrap"
+              >
+                {testandoPhotos ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-4 h-4" />
+                )}
+                Testar Pasta
+              </button>
+              <button
                 type="submit"
-                disabled={salvandoPhotos || !photosFolderInput.trim()}
+                disabled={salvandoPhotos || testandoPhotos || !photosFolderInput.trim()}
                 className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-lg whitespace-nowrap"
               >
                 {salvandoPhotos ? <Loader2 className="w-4 h-4 animate-spin" /> : <Image className="w-4 h-4" />}
@@ -354,7 +404,13 @@ export function AppsScriptConfigPanel({
             </div>
 
             {photosFeedback && (
-              <p className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+              <p
+                className={`text-xs rounded-lg px-3 py-2 border ${
+                  photosErro
+                    ? 'text-rose-900 bg-rose-50 border-rose-200'
+                    : 'text-emerald-900 bg-emerald-50 border-emerald-200'
+                }`}
+              >
                 {photosFeedback}
               </p>
             )}
