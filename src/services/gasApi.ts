@@ -63,6 +63,8 @@ export interface GasPingResult {
   timezone?: string;
   driveDossiesConfigurado?: boolean;
   driveDossiesFolderId?: string;
+  driveFotosConfigurado?: boolean;
+  driveFotosFolderId?: string;
   error?: string;
 }
 
@@ -1048,3 +1050,113 @@ export async function listarPdfsDossieDriveGas(params: {
     files: Array.isArray(res.files) ? res.files : [],
   };
 }
+
+// =============================================================================
+// 9. PASTA DE FOTOS DE CANDIDATOS/SERVIDORES NO GOOGLE DRIVE (VIA APPS SCRIPT)
+// =============================================================================
+
+export interface GasPhotoFolderInfo {
+  folderId: string;
+  folderName: string;
+  folderUrl: string;
+  subpastasEncontradas: number;
+}
+
+export interface GasDriveFotoEntry {
+  id: string;
+  key: string;
+  fileName: string;
+  mimeType: string;
+  size?: string;
+  webViewLink?: string;
+}
+
+export interface GasCandidatePhotoQuery {
+  key: string;
+  tokens: string[];
+  exactNames: string[];
+  nomeTokens: string[];
+  completo?: boolean;
+  fotoArquivoName?: string;
+  fotoDocFrenteName?: string;
+  fotoDocVersoName?: string;
+}
+
+export interface GasCandidatePhotoResult {
+  retrato?: GasDriveFotoEntry;
+  docFrente?: GasDriveFotoEntry;
+  docVerso?: GasDriveFotoEntry;
+  completo?: boolean;
+}
+
+export async function salvarConfigDriveFotosGas(
+  folderIdOuUrl: string
+): Promise<GasPhotoFolderInfo> {
+  const res = await postGasWithRetry<GasResponseBase & Partial<GasPhotoFolderInfo>>(
+    {
+      action: 'SALVAR_CONFIG_DRIVE_FOTOS',
+      folderId: folderIdOuUrl.trim(),
+    },
+    { timeoutMs: 20000, retries: 0 }
+  );
+  return {
+    folderId: res.folderId || folderIdOuUrl.trim(),
+    folderName: res.folderName || 'Pasta de Fotos (Google Drive)',
+    folderUrl: res.folderUrl || '',
+    subpastasEncontradas: Number(res.subpastasEncontradas || 0),
+  };
+}
+
+export async function verificarPastaFotosDriveGas(
+  folderId?: string,
+  forceRefresh = false
+): Promise<GasPhotoFolderInfo> {
+  const res = await postGasWithRetry<GasResponseBase & Partial<GasPhotoFolderInfo>>(
+    {
+      action: 'VERIFICAR_PASTA_FOTOS_DRIVE',
+      folderId: folderId || '',
+      forceRefresh,
+    },
+    { timeoutMs: 20000, retries: 1 }
+  );
+  return {
+    folderId: res.folderId || folderId || '',
+    folderName: res.folderName || 'Pasta de Fotos (Google Drive)',
+    folderUrl: res.folderUrl || '',
+    subpastasEncontradas: Number(res.subpastasEncontradas || 0),
+  };
+}
+
+export async function buscarFotosCandidatosDriveGas(params: {
+  folderId?: string;
+  queries: GasCandidatePhotoQuery[];
+}): Promise<Record<string, GasCandidatePhotoResult>> {
+  if (params.queries.length === 0) return {};
+  const res = await postGasWithRetry<
+    GasResponseBase & { results?: Record<string, GasCandidatePhotoResult> }
+  >(
+    {
+      action: 'BUSCAR_FOTOS_CANDIDATOS_DRIVE',
+      folderId: params.folderId || '',
+      queries: params.queries,
+    },
+    { timeoutMs: 25000, retries: 1 }
+  );
+  return res.results || {};
+}
+
+export async function baixarFotoDriveDataUrlGas(
+  fileId: string,
+  folderId?: string
+): Promise<string | null> {
+  const res = await postGasWithRetry<GasResponseBase & { dataUrl?: string }>(
+    {
+      action: 'BAIXAR_FOTO_DRIVE_BASE64',
+      fileId,
+      folderId: folderId || '',
+    },
+    { timeoutMs: 25000, retries: 1 }
+  );
+  return res.dataUrl || null;
+}
+

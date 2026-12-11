@@ -6,6 +6,7 @@ import {
   Copy,
   Database,
   FolderArchive,
+  Image,
   Link2,
   Loader2,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
   extrairMensagemErroAmigavel,
   getGasWebAppUrl,
   salvarConfigDriveDossiesGas,
+  salvarConfigDriveFotosGas,
   setGasWebAppUrl,
   testarConexaoGas,
   validarUrlGasWebApp,
@@ -47,6 +49,11 @@ export function AppsScriptConfigPanel({
   const [driveFolderInput, setDriveFolderInput] = useState('');
   const [salvandoDrive, setSalvandoDrive] = useState(false);
   const [driveFeedback, setDriveFeedback] = useState<string | null>(null);
+
+  // Configuração da pasta de Fotos de Candidatos/Servidores (SERVER_PHOTOS_FOLDER_ID)
+  const [photosFolderInput, setPhotosFolderInput] = useState('');
+  const [salvandoPhotos, setSalvandoPhotos] = useState(false);
+  const [photosFeedback, setPhotosFeedback] = useState<string | null>(null);
 
   async function handleCopiarCodigo() {
     try {
@@ -117,6 +124,27 @@ export function AppsScriptConfigPanel({
       onNotify?.('erro', msg);
     } finally {
       setSalvandoDrive(false);
+    }
+  }
+
+  async function handleSalvarDriveFotos(e: React.FormEvent) {
+    e.preventDefault();
+    if (!photosFolderInput.trim()) return;
+    setSalvandoPhotos(true);
+    setPhotosFeedback(null);
+    try {
+      const res = await salvarConfigDriveFotosGas(photosFolderInput);
+      setPhotosFeedback(
+        `Pasta de fotos vinculada: "${res.folderName}" (ID: ${res.folderId} · +${res.subpastasEncontradas} subpasta(s)). Todos os servidores do RH já podem ver as fotos automaticamente.`
+      );
+      onNotify?.('sucesso', `Pasta de Fotos do Google Drive configurada: ${res.folderName}`);
+      setPhotosFolderInput('');
+    } catch (err) {
+      const msg = extrairMensagemErroAmigavel(err, 'Erro ao configurar pasta de fotos do Google Drive.');
+      setPhotosFeedback(msg);
+      onNotify?.('erro', msg);
+    } finally {
+      setSalvandoPhotos(false);
     }
   }
 
@@ -285,50 +313,96 @@ export function AppsScriptConfigPanel({
         )}
       </div>
 
-      {/* Configuração Google Drive Dossiês (Admin autenticado) */}
+      {/* Configurações de Pastas no Google Drive (Admin autenticado) */}
       {isAdmin && isAuthenticated && (
-        <form
-          onSubmit={(e) => void handleSalvarDriveDossies(e)}
-          className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3"
-        >
-          <div className="flex items-start gap-2.5">
-            <FolderArchive className="w-5 h-5 text-blue-900 shrink-0 mt-0.5" />
-            <div>
-              <h4 className="text-sm font-bold text-slate-900">
-                Pasta Raiz de Dossiês no Google Drive (Padrão SGEP e Docs PMRC)
-              </h4>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Define a Script Property <span className="font-mono">SERVER_DOSSIERS_FOLDER_ID</span>{' '}
-                no Apps Script. Os PDFs arquivados são compactados em <span className="font-mono">.zip</span>{' '}
-                na subpasta <span className="font-mono">{'{Nome} - {Matrícula}'}</span>.
-              </p>
+        <div className="space-y-4">
+          <form
+            onSubmit={(e) => void handleSalvarDriveFotos(e)}
+            className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <Image className="w-5 h-5 text-blue-900 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">
+                  Pasta de Fotos dos Candidatos e Servidores no Google Drive
+                </h4>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Define a Script Property <span className="font-mono">SERVER_PHOTOS_FOLDER_ID</span>{' '}
+                  no Apps Script. O <span className="font-mono">code.gs</span> lê as imagens
+                  diretamente pela conta proprietária da planilha, exibindo retratos e RG frente/verso
+                  para toda a equipe do RH sem precisar de login Google individual.
+                </p>
+              </div>
             </div>
-          </div>
 
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={driveFolderInput}
-              onChange={(e) => setDriveFolderInput(e.target.value)}
-              placeholder="Cole o link da pasta do Drive (https://drive.google.com/drive/folders/...) ou o ID"
-              className="flex-1 min-h-[40px] px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white"
-            />
-            <button
-              type="submit"
-              disabled={salvandoDrive || !driveFolderInput.trim()}
-              className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-lg whitespace-nowrap"
-            >
-              {salvandoDrive ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-              Vincular Pasta de Dossiês
-            </button>
-          </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={photosFolderInput}
+                onChange={(e) => setPhotosFolderInput(e.target.value)}
+                placeholder="Cole o link da pasta de fotos no Drive (https://drive.google.com/drive/folders/...) ou o ID"
+                className="flex-1 min-h-[40px] px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white"
+              />
+              <button
+                type="submit"
+                disabled={salvandoPhotos || !photosFolderInput.trim()}
+                className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-lg whitespace-nowrap"
+              >
+                {salvandoPhotos ? <Loader2 className="w-4 h-4 animate-spin" /> : <Image className="w-4 h-4" />}
+                Vincular Pasta de Fotos
+              </button>
+            </div>
 
-          {driveFeedback && (
-            <p className="text-xs text-blue-900 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">
-              {driveFeedback}
-            </p>
-          )}
-        </form>
+            {photosFeedback && (
+              <p className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                {photosFeedback}
+              </p>
+            )}
+          </form>
+
+          <form
+            onSubmit={(e) => void handleSalvarDriveDossies(e)}
+            className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <FolderArchive className="w-5 h-5 text-blue-900 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">
+                  Pasta Raiz de Dossiês no Google Drive (Padrão SGEP e Docs PMRC)
+                </h4>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Define a Script Property <span className="font-mono">SERVER_DOSSIERS_FOLDER_ID</span>{' '}
+                  no Apps Script. Os PDFs arquivados são compactados em <span className="font-mono">.zip</span>{' '}
+                  na subpasta <span className="font-mono">{'{Nome} - {Matrícula}'}</span>.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={driveFolderInput}
+                onChange={(e) => setDriveFolderInput(e.target.value)}
+                placeholder="Cole o link da pasta do Drive (https://drive.google.com/drive/folders/...) ou o ID"
+                className="flex-1 min-h-[40px] px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white"
+              />
+              <button
+                type="submit"
+                disabled={salvandoDrive || !driveFolderInput.trim()}
+                className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-lg whitespace-nowrap"
+              >
+                {salvandoDrive ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+                Vincular Pasta de Dossiês
+              </button>
+            </div>
+
+            {driveFeedback && (
+              <p className="text-xs text-blue-900 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">
+                {driveFeedback}
+              </p>
+            )}
+          </form>
+        </div>
       )}
     </div>
   );

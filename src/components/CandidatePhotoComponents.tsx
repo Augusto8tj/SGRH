@@ -235,17 +235,16 @@ export function PastaFotosBar({ compact = false }: { compact?: boolean }) {
                 )}{' '}
                 ·{' '}
                 <span className="font-semibold text-emerald-800">
-                  Busca direta sob demanda ativa
+                  Conectado via Apps Script (sem login Google individual)
                 </span>{' '}
-                — carrega automaticamente em micro-lotes apenas as fotos dos candidatos visíveis na
-                tela (sem varrer a pasta inteira).
+                — carrega automaticamente em micro-lotes apenas as fotos visíveis na tela.
               </p>
             ) : (
               <p className="text-xs text-slate-600 mt-0.5">
-                Leitura direta na pasta privada do Google Drive (
-                <span className="font-mono text-slate-700">{pastaId}</span>). Conecte sua conta
-                Google autorizada para exibir automaticamente as fotos visíveis na tela e documentos
-                frente/verso sob demanda.
+                Leitura direta na pasta do Google Drive (
+                <span className="font-mono text-slate-700">{pastaId}</span>) através do{' '}
+                <span className="font-mono">code.gs</span> da planilha. Clique em{' '}
+                <strong>Pasta</strong> para informar o link/ID ou reconecte abaixo.
               </p>
             )}
           </div>
@@ -279,7 +278,7 @@ export function PastaFotosBar({ compact = false }: { compact?: boolean }) {
               className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 shadow-xs rounded-lg inline-flex items-center gap-2"
             >
               <GoogleMarkIcon className="w-4 h-4" />
-              Conectar Google Drive
+              Conectar Pasta de Fotos
             </button>
           ) : (
             <button
@@ -288,7 +287,7 @@ export function PastaFotosBar({ compact = false }: { compact?: boolean }) {
               className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg inline-flex items-center gap-1.5"
             >
               <Unlink className="w-3.5 h-3.5" />
-              Desconectar
+              Pausar Fotos
             </button>
           )}
         </div>
