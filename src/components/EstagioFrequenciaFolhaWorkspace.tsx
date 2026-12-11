@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Timestamp } from 'firebase/firestore';
 import {
   AlertTriangle,
   Archive,
@@ -744,8 +743,8 @@ export function EstagioFrequenciaFolhaWorkspace({
       status: 'ativo',
       mesesAcumuladosCnpj: 0,
       createdBy: '',
-      createdAt: Timestamp.now(),
-      updatedAt: Timestamp.now(),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
     };
   }, [linhaDrawer]);
 

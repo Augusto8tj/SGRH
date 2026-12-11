@@ -1,4 +1,4 @@
-import { auth } from '../lib/firebase.ts';
+import { getSessionToken } from './gasApi.ts';
 import {
   analyzeAndMaskLGPD,
   maskPIIReversible,
@@ -38,12 +38,11 @@ export interface RespostaAjudaSistema {
 }
 
 export async function buscarModeloAtivoIA(): Promise<ModeloAtivoIA> {
-  const user = auth.currentUser;
-  if (!user) {
+  const token = getSessionToken();
+  if (!token) {
     return { success: false, provedor: 'Sessão expirada', modelo: 'indisponível' };
   }
   try {
-    const token = await user.getIdToken();
     const res = await fetch('/api/ai/modelo-ativo', {
       method: 'GET',
       headers: {
@@ -67,8 +66,8 @@ export async function enviarPerguntaAjudaSistema(params: {
   termosSigilosos?: string[];
   imageBase64?: string | null;
 }): Promise<RespostaAjudaSistema> {
-  const user = auth.currentUser;
-  if (!user) {
+  const token = getSessionToken();
+  if (!token) {
     throw new Error('Sessão expirada. Faça login novamente para usar a Ajuda IA.');
   }
 
@@ -114,7 +113,6 @@ export async function enviarPerguntaAjudaSistema(params: {
     content: maskPIIReversible(item.content, termos).masked,
   }));
 
-  const token = await user.getIdToken();
   const response = await fetch('/api/ai/ajuda-sistema', {
     method: 'POST',
     headers: {

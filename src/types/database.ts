@@ -1,9 +1,13 @@
-import type { FieldValue, Timestamp } from 'firebase/firestore';
-
-export type FirestoreDate = Timestamp | FieldValue;
+export type FirestoreDate =
+  | string
+  | {
+      seconds?: number;
+      nanoseconds?: number;
+      toDate?: () => Date;
+    };
 
 /**
- * Constantes de validação sincronizadas 1:1 com firebase-blueprint.json e firestore.rules
+ * Constantes de validação do banco de dados SGRH (Google Sheets + Apps Script)
  */
 export const SCHEMA_LIMITS = {
   ID_REGEX: /^[a-zA-Z0-9_-]+$/,
@@ -22,6 +26,42 @@ export const SCHEMA_LIMITS = {
   RESUMO_AUDIT_MAX: 500,
 } as const;
 
+export type SiglaSecretariaPMRC =
+  | 'SMA'
+  | 'SMS'
+  | 'SME'
+  | 'SMF'
+  | 'SMAS'
+  | 'SMOSP'
+  | 'SMMA'
+  | 'SMDEC'
+  | 'SMOP'
+  | 'IPRC'
+  | 'PGM'
+  | 'CGM'
+  | 'GP';
+
+export const SECRETARIAS_PMRC_PADRAO: Array<{
+  sigla: SiglaSecretariaPMRC;
+  nome: string;
+}> = [
+  { sigla: 'SMA', nome: 'Secretaria Municipal de Administração (SMA)' },
+  { sigla: 'SMS', nome: 'Secretaria Municipal de Saúde (SMS)' },
+  { sigla: 'SME', nome: 'Secretaria Municipal de Educação (SME)' },
+  { sigla: 'SMF', nome: 'Secretaria Municipal de Fazenda (SMF)' },
+  { sigla: 'SMAS', nome: 'Secretaria Municipal de Assistência Social (SMAS)' },
+  { sigla: 'SMOSP', nome: 'Secretaria Municipal de Obras e Serviços Públicos (SMOSP)' },
+  { sigla: 'SMMA', nome: 'Secretaria Municipal de Meio Ambiente (SMMA)' },
+  { sigla: 'SMDEC', nome: 'Secretaria Municipal de Desenvolvimento Econômico e Cultura (SMDEC)' },
+  { sigla: 'SMOP', nome: 'Secretaria Municipal de Ordem Pública (SMOP)' },
+  { sigla: 'IPRC', nome: 'Instituto de Previdência de Rio Claro (IPRC)' },
+  { sigla: 'PGM', nome: 'Procuradoria Geral do Município (PGM)' },
+  { sigla: 'CGM', nome: 'Controladoria Geral do Município (CGM)' },
+  { sigla: 'GP', nome: 'Gabinete do Prefeito (GP)' },
+];
+
+export type NivelUsuarioGas = 'ADMIN' | 'RH' | 'PADRAO';
+
 export type PerfilUsuario =
   | 'admin_rh'
   | 'operador_concursos'
@@ -29,14 +69,32 @@ export type PerfilUsuario =
   | 'operador_comunitario'
   | 'consulta_secretaria';
 
+export interface UsuarioPreferencias {
+  perfilSgrh?: PerfilUsuario;
+  email?: string;
+  tempoBloqueioMin?: 10 | 15 | 20 | 30;
+  solicitacaoResetSenha?: boolean;
+  solicitacaoEm?: string;
+  [chave: string]: unknown;
+}
+
 export interface UsuarioPerfil {
   id?: string;
   uid: string;
+  matricula: string;
   nome: string;
   email: string;
+  nivel: NivelUsuarioGas;
   perfil: PerfilUsuario;
   secretaria?: string;
+  departamento?: string;
+  cargo?: string;
+  funcaoGratificada?: string;
   ativo: boolean;
+  senhaProvisoria?: boolean;
+  falhasLogin?: number;
+  bloqueadoAte?: string;
+  preferencias?: UsuarioPreferencias;
   createdAt: FirestoreDate;
   updatedAt: FirestoreDate;
 }

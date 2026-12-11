@@ -18,7 +18,6 @@ import {
   RefreshCw,
   RotateCcw,
 } from 'lucide-react';
-import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import type {
   Candidato,
   CargoVaga,
@@ -155,8 +154,7 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
   const [admissoes, setAdmissoes] = useState<ServidorAdmissao[]>([]);
   const [configs, setConfigs] = useState<Record<string, ConfiguracaoRH>>({});
   const [indiceConcursos, setIndiceConcursos] = useState<IndiceConcursosResumo | null>(null);
-  const [cursorServidor, setCursorServidor] =
-    useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [cursorServidor, setCursorServidor] = useState<number | null>(null);
   const [temMaisServidor, setTemMaisServidor] = useState(false);
   const [carregandoMais, setCarregandoMais] = useState(false);
   const [carregandoEscopo, setCarregandoEscopo] = useState(false);

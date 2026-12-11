@@ -1,5 +1,10 @@
-import { doc, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import {
+  gasBatchUpsert,
+  gasUpsertRecord,
+  getCurrentUser,
+  getSessionToken,
+  type GasBatchOperation,
+} from './gasApi.ts';
 import type {
   Candidato,
   CargoVaga,
@@ -1104,11 +1109,10 @@ export async function consultarParecerIAConvocacao(params: {
   secretariaSolicitante?: string;
   analise: AnaliseDeterministicaCargo;
 }): Promise<ParecerIAConvocacao> {
-  const user = auth.currentUser;
-  if (!user) {
+  const token = getSessionToken();
+  if (!token) {
     throw new Error('Sessão expirada. Faça login novamente para consultar a IA.');
   }
-  const token = await user.getIdToken();
   const {
     editalCodigo,
     cargoNome,
@@ -1335,7 +1339,7 @@ export async function efetivarLoteConvocacaoNoSgrh(params: {
   numeroPublicacao?: string;
   solicitacoesAtuais?: SolicitacaoComItens[];
 }): Promise<{ documentoId: string; totalEfetivados: number; processosAtualizados: number }> {
-  const user = auth.currentUser;
+  const user = getCurrentUser();
   if (!user) {
     throw new Error('Usuário não autenticado. Faça login para registrar a convocação.');
   }
@@ -1345,7 +1349,7 @@ export async function efetivarLoteConvocacaoNoSgrh(params: {
 
   const ano = Number(params.dataPublicacaoIso.slice(0, 4)) || new Date().getFullYear();
   const docId = gerarIdSeguro('docrh');
-  const path = `documentos_rh/${docId}`;
+  const nowIso = new Date().toISOString();
 
   const linhasResumo = params.itens
     .map((it) => {
@@ -1366,181 +1370,188 @@ export async function efetivarLoteConvocacaoNoSgrh(params: {
     `<ul>${linhasResumo}</ul>`,
   ].join('\n');
 
-  try {
-    const batch = writeBatch(db);
-    const primeiroSei = params.itens.find((i) => i.seiNup.trim())?.seiNup.trim();
-    const primeiraSecretaria = params.itens
-      .find((i) => i.secretariaDestino.trim())
-      ?.secretariaDestino.trim();
-    const primeiraSolicitacaoId = params.itens.find((i) => i.solicitacaoId)?.solicitacaoId;
+  const ops: GasBatchOperation[] = [];
+  const primeiroSei = params.itens.find((i) => i.seiNup.trim())?.seiNup.trim();
+  const primeiraSecretaria = params.itens
+    .find((i) => i.secretariaDestino.trim())
+    ?.secretariaDestino.trim();
+  const primeiraSolicitacaoId = params.itens.find((i) => i.solicitacaoId)?.solicitacaoId;
 
-    const docPayload: Record<string, unknown> = {
-      modulo: 'concursos',
-      tipoDocumento: 'Publicidade de Convocação',
-      ano,
-      assunto: `Publicidade de Convocação — ${params.editalParams.tituloPublicacao} (${params.itens.length} candidato${params.itens.length > 1 ? 's' : ''})`.slice(
-        0,
-        180
-      ),
-      textoHtml: textoHtml.slice(0, 39000),
-      editalCodigo: params.editalCodigo.slice(0, 160),
-      eventoComparecimento: params.itens[0]?.situacaoTexto.slice(0, 120),
-      dataEmissao: params.dataPublicacaoIso || hojeISO(),
-      status: 'emitido',
-      createdBy: user.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    if (params.numeroPublicacao?.trim()) {
-      docPayload.numero = params.numeroPublicacao.trim().slice(0, 40);
-    }
-    if (primeiroSei) {
-      docPayload.seiNup = primeiroSei.slice(0, 60);
-      docPayload.processoSolicitacao = primeiroSei.slice(0, 80);
-    }
-    if (primeiraSecretaria) {
-      docPayload.secretaria = primeiraSecretaria.slice(0, 160);
-    }
-    if (primeiraSolicitacaoId) {
-      docPayload.solicitacaoId = primeiraSolicitacaoId.slice(0, 128);
-    }
-    if (params.itens.length === 1 && params.itens[0].candidato.id) {
-      docPayload.candidatoId = params.itens[0].candidato.id;
-      docPayload.candidatoNome = params.itens[0].candidato.nome.slice(0, 180);
-    }
-
-    batch.set(doc(db, 'documentos_rh', docId), docPayload);
-
-    // Contabiliza baixas por item de processo de secretaria
-    const baixasPorItem = new Map<string, { solId: string; itemId: string; qtd: number }>();
-
-    let totalEfetivados = 0;
-    const dataLog = formatarDataBR(params.dataPublicacaoIso || hojeISO());
-    for (const item of params.itens) {
-      if (!item.candidato.id) continue;
-      const linhaHist = `[${dataLog}] Convocado [lista:${item.listaUsada}] para ${item.situacaoTexto}${
-        item.secretariaDestino ? ` (${item.secretariaDestino})` : ''
-      }${item.seiNup ? ` · Proc. ${item.seiNup}` : ''}`;
-      const obsAtual = (item.candidato.observacoes || '').trim();
-      const novaObs = (obsAtual ? `${obsAtual}\n${linhaHist}` : linhaHist).slice(0, 1980);
-
-      const updatePayload: Record<string, unknown> = {
-        convocado: true,
-        status: 'convocado',
-        compareceu: false,
-        naoCompareceu: false,
-        tipoConvocacao: item.tipoConvocacao,
-        eventoComparecimento: item.situacaoTexto.slice(0, 120),
-        observacoes: novaObs,
-        updatedAt: serverTimestamp(),
-      };
-      if (item.secretariaDestino.trim()) {
-        updatePayload.secretariaDestino = item.secretariaDestino.trim().slice(0, 160);
-      }
-      if (item.seiNup.trim()) {
-        updatePayload.seiNup = item.seiNup.trim().slice(0, 60);
-        updatePayload.processoSolicitacao = item.seiNup.trim().slice(0, 80);
-      }
-      if (params.numeroPublicacao?.trim()) {
-        updatePayload.numeracaoConvocacao = `${params.numeroPublicacao.trim()}/${ano}`.slice(0, 60);
-      }
-      batch.update(doc(db, 'candidatos', item.candidato.id), updatePayload);
-      totalEfetivados++;
-
-      if (item.solicitacaoId && item.itemSolicitacaoId) {
-        const key = `${item.solicitacaoId}::${item.itemSolicitacaoId}`;
-        const cur = baixasPorItem.get(key) ?? {
-          solId: item.solicitacaoId,
-          itemId: item.itemSolicitacaoId,
-          qtd: 0,
-        };
-        cur.qtd++;
-        baixasPorItem.set(key, cur);
-      }
-    }
-
-    // Dá baixa automática nas vagas dos Processos de Secretarias vinculados
-    const solicitacoesTocadas = new Set<string>();
-    const mapaSols = new Map<string, SolicitacaoComItens>();
-    for (const s of params.solicitacoesAtuais ?? []) {
-      if (s.id) mapaSols.set(s.id, s);
-    }
-
-    const itensSimuladosPorSol = new Map<string, ItemSolicitacao[]>();
-    for (const { solId, itemId, qtd } of baixasPorItem.values()) {
-      const sol = mapaSols.get(solId);
-      if (!sol) continue;
-      const itensClone =
-        itensSimuladosPorSol.get(solId) ?? sol.itens.map((it) => ({ ...it }));
-      const alvo = itensClone.find((it) => it.id === itemId);
-      if (!alvo) continue;
-      const novaQtd = Math.min(5000, Math.max(0, alvo.quantidadeAtendida + qtd));
-      alvo.quantidadeAtendida = novaQtd;
-      itensSimuladosPorSol.set(solId, itensClone);
-      solicitacoesTocadas.add(solId);
-
-      batch.update(doc(db, 'solicitacoes', solId, 'itens', itemId), {
-        quantidadeAtendida: novaQtd,
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    for (const solId of solicitacoesTocadas) {
-      const itensAtualizados = itensSimuladosPorSol.get(solId);
-      if (!itensAtualizados) continue;
-      const novoStatus = calcularStatusSolicitacaoAposAtendimento(itensAtualizados);
-      batch.update(doc(db, 'solicitacoes', solId), {
-        status: novoStatus,
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    await batch.commit();
-    invalidateRepoCache('documentos_rh', 'solicitacoes', 'solicitacoes_itens');
-    for (const item of params.itens) {
-      if (!item.candidato.id) continue;
-      const linhaHist = `[${dataLog}] Convocado [lista:${item.listaUsada}] para ${item.situacaoTexto}${
-        item.secretariaDestino ? ` (${item.secretariaDestino})` : ''
-      }${item.seiNup ? ` · Proc. ${item.seiNup}` : ''}`;
-      const obsAtual = (item.candidato.observacoes || '').trim();
-      const novaObs = (obsAtual ? `${obsAtual}\n${linhaHist}` : linhaHist).slice(0, 1980);
-      patchCandidatoInCache(item.candidato.id, {
-        convocado: true,
-        status: 'convocado',
-        compareceu: false,
-        naoCompareceu: false,
-        tipoConvocacao: item.tipoConvocacao,
-        eventoComparecimento: item.situacaoTexto.slice(0, 120),
-        observacoes: novaObs,
-        ...(item.secretariaDestino.trim()
-          ? { secretariaDestino: item.secretariaDestino.trim().slice(0, 160) }
-          : {}),
-        ...(item.seiNup.trim()
-          ? {
-              seiNup: item.seiNup.trim().slice(0, 60),
-              processoSolicitacao: item.seiNup.trim().slice(0, 80),
-            }
-          : {}),
-        ...(params.numeroPublicacao?.trim()
-          ? { numeracaoConvocacao: `${params.numeroPublicacao.trim()}/${ano}`.slice(0, 60) }
-          : {}),
-      });
-    }
-    await registrarAuditoriaLGPD({
-      acao: 'criar',
-      entidade: 'documentos_rh',
-      entidadeId: docId,
-      resumo: `Lote de convocação efetivado (${totalEfetivados} candidato(s), ${solicitacoesTocadas.size} processo(s) atualizado(s) — ${params.editalParams.tituloPublicacao})`,
-    });
-
-    return {
-      documentoId: docId,
-      totalEfetivados,
-      processosAtualizados: solicitacoesTocadas.size,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  const docPayload: Record<string, unknown> = {
+    modulo: 'concursos',
+    tipoDocumento: 'Publicidade de Convocação',
+    ano,
+    assunto: `Publicidade de Convocação — ${params.editalParams.tituloPublicacao} (${params.itens.length} candidato${params.itens.length > 1 ? 's' : ''})`.slice(
+      0,
+      180
+    ),
+    textoHtml: textoHtml.slice(0, 39000),
+    editalCodigo: params.editalCodigo.slice(0, 160),
+    eventoComparecimento: params.itens[0]?.situacaoTexto.slice(0, 120),
+    dataEmissao: params.dataPublicacaoIso || hojeISO(),
+    status: 'emitido',
+    createdBy: user.uid,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  if (params.numeroPublicacao?.trim()) {
+    docPayload.numero = params.numeroPublicacao.trim().slice(0, 40);
   }
+  if (primeiroSei) {
+    docPayload.seiNup = primeiroSei.slice(0, 60);
+    docPayload.processoSolicitacao = primeiroSei.slice(0, 80);
+  }
+  if (primeiraSecretaria) {
+    docPayload.secretaria = primeiraSecretaria.slice(0, 160);
+  }
+  if (primeiraSolicitacaoId) {
+    docPayload.solicitacaoId = primeiraSolicitacaoId.slice(0, 128);
+  }
+  if (params.itens.length === 1 && params.itens[0].candidato.id) {
+    docPayload.candidatoId = params.itens[0].candidato.id;
+    docPayload.candidatoNome = params.itens[0].candidato.nome.slice(0, 180);
+  }
+
+  ops.push({ colecao: 'documentos_rh', id: docId, record: docPayload, merge: false });
+
+  // Contabiliza baixas por item de processo de secretaria
+  const baixasPorItem = new Map<string, { solId: string; itemId: string; qtd: number }>();
+
+  let totalEfetivados = 0;
+  const dataLog = formatarDataBR(params.dataPublicacaoIso || hojeISO());
+  for (const item of params.itens) {
+    if (!item.candidato.id) continue;
+    const linhaHist = `[${dataLog}] Convocado [lista:${item.listaUsada}] para ${item.situacaoTexto}${
+      item.secretariaDestino ? ` (${item.secretariaDestino})` : ''
+    }${item.seiNup ? ` · Proc. ${item.seiNup}` : ''}`;
+    const obsAtual = (item.candidato.observacoes || '').trim();
+    const novaObs = (obsAtual ? `${obsAtual}\n${linhaHist}` : linhaHist).slice(0, 1980);
+
+    const updatePayload: Record<string, unknown> = {
+      convocado: true,
+      status: 'convocado',
+      compareceu: false,
+      naoCompareceu: false,
+      tipoConvocacao: item.tipoConvocacao,
+      eventoComparecimento: item.situacaoTexto.slice(0, 120),
+      observacoes: novaObs,
+      updatedAt: nowIso,
+    };
+    if (item.secretariaDestino.trim()) {
+      updatePayload.secretariaDestino = item.secretariaDestino.trim().slice(0, 160);
+    }
+    if (item.seiNup.trim()) {
+      updatePayload.seiNup = item.seiNup.trim().slice(0, 60);
+      updatePayload.processoSolicitacao = item.seiNup.trim().slice(0, 80);
+    }
+    if (params.numeroPublicacao?.trim()) {
+      updatePayload.numeracaoConvocacao = `${params.numeroPublicacao.trim()}/${ano}`.slice(0, 60);
+    }
+    ops.push({ colecao: 'candidatos', id: item.candidato.id, record: updatePayload, merge: true });
+    totalEfetivados++;
+
+    if (item.solicitacaoId && item.itemSolicitacaoId) {
+      const key = `${item.solicitacaoId}::${item.itemSolicitacaoId}`;
+      const cur = baixasPorItem.get(key) ?? {
+        solId: item.solicitacaoId,
+        itemId: item.itemSolicitacaoId,
+        qtd: 0,
+      };
+      cur.qtd++;
+      baixasPorItem.set(key, cur);
+    }
+  }
+
+  // Dá baixa automática nas vagas dos Processos de Secretarias vinculados
+  const solicitacoesTocadas = new Set<string>();
+  const mapaSols = new Map<string, SolicitacaoComItens>();
+  for (const s of params.solicitacoesAtuais ?? []) {
+    if (s.id) mapaSols.set(s.id, s);
+  }
+
+  const itensSimuladosPorSol = new Map<string, ItemSolicitacao[]>();
+  for (const { solId, itemId, qtd } of baixasPorItem.values()) {
+    const sol = mapaSols.get(solId);
+    if (!sol) continue;
+    const itensClone =
+      itensSimuladosPorSol.get(solId) ?? sol.itens.map((it) => ({ ...it }));
+    const alvo = itensClone.find((it) => it.id === itemId);
+    if (!alvo) continue;
+    const novaQtd = Math.min(5000, Math.max(0, alvo.quantidadeAtendida + qtd));
+    alvo.quantidadeAtendida = novaQtd;
+    itensSimuladosPorSol.set(solId, itensClone);
+    solicitacoesTocadas.add(solId);
+
+    ops.push({
+      colecao: 'solicitacoes_itens',
+      id: itemId,
+      record: {
+        solicitacaoId: solId,
+        quantidadeAtendida: novaQtd,
+        updatedAt: nowIso,
+      },
+      merge: true,
+    });
+  }
+
+  for (const solId of solicitacoesTocadas) {
+    const itensAtualizados = itensSimuladosPorSol.get(solId);
+    if (!itensAtualizados) continue;
+    const novoStatus = calcularStatusSolicitacaoAposAtendimento(itensAtualizados);
+    ops.push({
+      colecao: 'solicitacoes',
+      id: solId,
+      record: {
+        status: novoStatus,
+        updatedAt: nowIso,
+      },
+      merge: true,
+    });
+  }
+
+  await gasBatchUpsert(ops);
+  invalidateRepoCache('documentos_rh', 'solicitacoes', 'solicitacoes_itens');
+  for (const item of params.itens) {
+    if (!item.candidato.id) continue;
+    const linhaHist = `[${dataLog}] Convocado [lista:${item.listaUsada}] para ${item.situacaoTexto}${
+      item.secretariaDestino ? ` (${item.secretariaDestino})` : ''
+    }${item.seiNup ? ` · Proc. ${item.seiNup}` : ''}`;
+    const obsAtual = (item.candidato.observacoes || '').trim();
+    const novaObs = (obsAtual ? `${obsAtual}\n${linhaHist}` : linhaHist).slice(0, 1980);
+    patchCandidatoInCache(item.candidato.id, {
+      convocado: true,
+      status: 'convocado',
+      compareceu: false,
+      naoCompareceu: false,
+      tipoConvocacao: item.tipoConvocacao,
+      eventoComparecimento: item.situacaoTexto.slice(0, 120),
+      observacoes: novaObs,
+      ...(item.secretariaDestino.trim()
+        ? { secretariaDestino: item.secretariaDestino.trim().slice(0, 160) }
+        : {}),
+      ...(item.seiNup.trim()
+        ? {
+            seiNup: item.seiNup.trim().slice(0, 60),
+            processoSolicitacao: item.seiNup.trim().slice(0, 80),
+          }
+        : {}),
+      ...(params.numeroPublicacao?.trim()
+        ? { numeracaoConvocacao: `${params.numeroPublicacao.trim()}/${ano}`.slice(0, 60) }
+        : {}),
+    });
+  }
+  await registrarAuditoriaLGPD({
+    acao: 'criar',
+    entidade: 'documentos_rh',
+    entidadeId: docId,
+    resumo: `Lote de convocação efetivado (${totalEfetivados} candidato(s), ${solicitacoesTocadas.size} processo(s) atualizado(s) — ${params.editalParams.tituloPublicacao})`,
+  });
+
+  return {
+    documentoId: docId,
+    totalEfetivados,
+    processosAtualizados: solicitacoesTocadas.size,
+  };
 }
 
 export async function registrarRetornoConvocacao(params: {
@@ -1592,58 +1603,76 @@ export async function registrarRetornoConvocacao(params: {
   const obsAtual = (params.candidato.observacoes || '').trim();
   const novaObs = (obsAtual ? `${obsAtual}\n${linha}` : linha).slice(0, 1980);
 
-  const path = `candidatos/${params.candidato.id}`;
-  try {
-    await updateDoc(doc(db, 'candidatos', params.candidato.id), {
-      status: params.novoStatus,
-      compareceu,
-      naoCompareceu,
-      documentacaoOk,
-      observacoes: novaObs,
-      updatedAt: serverTimestamp(),
-    });
+  const nowIso = new Date().toISOString();
+  const ops: GasBatchOperation[] = [
+    {
+      colecao: 'candidatos',
+      id: params.candidato.id,
+      record: {
+        status: params.novoStatus,
+        compareceu,
+        naoCompareceu,
+        documentacaoOk,
+        observacoes: novaObs,
+        updatedAt: nowIso,
+      },
+      merge: true,
+    },
+  ];
 
-    const solDev = params.devolverVagaSolicitacao?.solicitacao;
-    const itemDev = params.devolverVagaSolicitacao?.item;
-    if (solDev?.id && itemDev?.id) {
-      const solId = solDev.id;
-      const itemId = itemDev.id;
-      const novaQtd = Math.max(0, itemDev.quantidadeAtendida - 1);
-      const itensAtualizados = solDev.itens.map((it) =>
-        it.id === itemId ? { ...it, quantidadeAtendida: novaQtd } : it
-      );
-      const novoStatusSol = calcularStatusSolicitacaoAposAtendimento(itensAtualizados);
+  const solDev = params.devolverVagaSolicitacao?.solicitacao;
+  const itemDev = params.devolverVagaSolicitacao?.item;
+  if (solDev?.id && itemDev?.id) {
+    const solId = solDev.id;
+    const itemId = itemDev.id;
+    const novaQtd = Math.max(0, itemDev.quantidadeAtendida - 1);
+    const itensAtualizados = solDev.itens.map((it) =>
+      it.id === itemId ? { ...it, quantidadeAtendida: novaQtd } : it
+    );
+    const novoStatusSol = calcularStatusSolicitacaoAposAtendimento(itensAtualizados);
 
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'solicitacoes', solId, 'itens', itemId), {
-        quantidadeAtendida: novaQtd,
-        updatedAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'solicitacoes', solId), {
-        status: novoStatusSol,
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
-      invalidateRepoCache('solicitacoes', 'solicitacoes_itens');
-    }
-
-    patchCandidatoInCache(params.candidato.id, {
-      status: params.novoStatus,
-      compareceu,
-      naoCompareceu,
-      documentacaoOk,
-      observacoes: novaObs,
-    });
-
-    await registrarAuditoriaLGPD({
-      acao: 'atualizar',
-      entidade: 'candidatos',
-      entidadeId: params.candidato.id,
-      resumo: `Retorno de convocação: ${params.candidato.nome} -> ${rotuloMap[params.novoStatus]}${sufixoDev}`,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    ops.push(
+      {
+        colecao: 'solicitacoes_itens',
+        id: itemId,
+        record: {
+          solicitacaoId: solId,
+          quantidadeAtendida: novaQtd,
+          updatedAt: nowIso,
+        },
+        merge: true,
+      },
+      {
+        colecao: 'solicitacoes',
+        id: solId,
+        record: {
+          status: novoStatusSol,
+          updatedAt: nowIso,
+        },
+        merge: true,
+      }
+    );
   }
+
+  await gasBatchUpsert(ops);
+  if (solDev?.id && itemDev?.id) {
+    invalidateRepoCache('solicitacoes', 'solicitacoes_itens');
+  }
+
+  patchCandidatoInCache(params.candidato.id, {
+    status: params.novoStatus,
+    compareceu,
+    naoCompareceu,
+    documentacaoOk,
+    observacoes: novaObs,
+  });
+
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'candidatos',
+    entidadeId: params.candidato.id,
+    resumo: `Retorno de convocação: ${params.candidato.nome} -> ${rotuloMap[params.novoStatus]}${sufixoDev}`,
+  });
 }
 
 // =============================================================================
@@ -1719,7 +1748,7 @@ export async function efetivarDesclassificacaoEmLote(params: {
   dataAtoIso?: string;
   observacao?: string;
 }): Promise<{ documentoId: string; totalDesclassificados: number; vagasDevolvidas: number }> {
-  const user = auth.currentUser;
+  const user = getCurrentUser();
   if (!user) {
     throw new Error('Usuário não autenticado. Faça login para efetivar a desclassificação.');
   }
@@ -1731,7 +1760,7 @@ export async function efetivarDesclassificacaoEmLote(params: {
   const dataLog = formatarDataBR(dataIso);
   const ano = Number(dataIso.slice(0, 4)) || new Date().getFullYear();
   const docId = gerarIdSeguro('docrh');
-  const path = `documentos_rh/${docId}`;
+  const nowIso = new Date().toISOString();
 
   const linhasHtml = params.itens
     .map(({ candidato, radar }) => {
@@ -1746,124 +1775,136 @@ export async function efetivarDesclassificacaoEmLote(params: {
     `<ul>${linhasHtml}</ul>`,
   ].join('\n');
 
-  try {
-    const batch = writeBatch(db);
-    const primeiro = params.itens[0].candidato;
+  const ops: GasBatchOperation[] = [];
+  const primeiro = params.itens[0].candidato;
 
-    const docPayload: Record<string, unknown> = {
-      modulo: 'concursos',
-      tipoDocumento: 'Relatório de Desclassificação por Não Comparecimento',
-      ano,
-      assunto: `Desclassificação por Não Comparecimento (${params.itens.length} candidato(s)) — ${params.editalParams.numeroEditalCurto}`.slice(
-        0,
-        240
-      ),
-      textoHtml: textoHtml.slice(0, 39000),
-      editalCodigo: primeiro.editalCodigo.slice(0, 160),
-      dataEmissao: dataIso,
-      status: 'emitido',
-      createdBy: user.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    if (primeiro.seiNup) docPayload.seiNup = primeiro.seiNup.slice(0, 60);
-    if (primeiro.secretariaDestino) docPayload.secretaria = primeiro.secretariaDestino.slice(0, 160);
+  const docPayload: Record<string, unknown> = {
+    modulo: 'concursos',
+    tipoDocumento: 'Relatório de Desclassificação por Não Comparecimento',
+    ano,
+    assunto: `Desclassificação por Não Comparecimento (${params.itens.length} candidato(s)) — ${params.editalParams.numeroEditalCurto}`.slice(
+      0,
+      240
+    ),
+    textoHtml: textoHtml.slice(0, 39000),
+    editalCodigo: primeiro.editalCodigo.slice(0, 160),
+    dataEmissao: dataIso,
+    status: 'emitido',
+    createdBy: user.uid,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  if (primeiro.seiNup) docPayload.seiNup = primeiro.seiNup.slice(0, 60);
+  if (primeiro.secretariaDestino) docPayload.secretaria = primeiro.secretariaDestino.slice(0, 160);
 
-    batch.set(doc(db, 'documentos_rh', docId), docPayload);
+  ops.push({ colecao: 'documentos_rh', id: docId, record: docPayload, merge: false });
 
-    const devolucoesPorItem = new Map<
-      string,
-      { solicitacao: SolicitacaoComItens; item: ItemSolicitacao; qtd: number }
-    >();
+  const devolucoesPorItem = new Map<
+    string,
+    { solicitacao: SolicitacaoComItens; item: ItemSolicitacao; qtd: number }
+  >();
 
-    let totalDesclassificados = 0;
-    for (const { candidato, radar, vinculoProcesso } of params.itens) {
-      if (!candidato.id) continue;
-      const obsExtra = params.observacao?.trim() ? ` — ${params.observacao.trim()}` : '';
-      const linha = `[${dataLog}] Desclassificado (Não Compareceu — prazo de ${params.editalParams.prazoComparecimentoDias ?? 10} dias vencido em ${
-        radar.dataLimiteIso ? formatarDataBR(radar.dataLimiteIso) : dataLog
-      })${vinculoProcesso ? ` · 1 vaga devolvida ao proc. ${vinculoProcesso.solicitacao.protocolo}` : ''}${obsExtra}`;
-      const obsAtual = (candidato.observacoes || '').trim();
-      const novaObs = (obsAtual ? `${obsAtual}\n${linha}` : linha).slice(0, 1980);
+  let totalDesclassificados = 0;
+  for (const { candidato, radar, vinculoProcesso } of params.itens) {
+    if (!candidato.id) continue;
+    const obsExtra = params.observacao?.trim() ? ` — ${params.observacao.trim()}` : '';
+    const linha = `[${dataLog}] Desclassificado (Não Compareceu — prazo de ${params.editalParams.prazoComparecimentoDias ?? 10} dias vencido em ${
+      radar.dataLimiteIso ? formatarDataBR(radar.dataLimiteIso) : dataLog
+    })${vinculoProcesso ? ` · 1 vaga devolvida ao proc. ${vinculoProcesso.solicitacao.protocolo}` : ''}${obsExtra}`;
+    const obsAtual = (candidato.observacoes || '').trim();
+    const novaObs = (obsAtual ? `${obsAtual}\n${linha}` : linha).slice(0, 1980);
 
-      batch.update(doc(db, 'candidatos', candidato.id), {
+    ops.push({
+      colecao: 'candidatos',
+      id: candidato.id,
+      record: {
         status: 'nao_compareceu',
         compareceu: false,
         naoCompareceu: true,
         documentacaoOk: false,
         observacoes: novaObs,
-        updatedAt: serverTimestamp(),
-      });
-      totalDesclassificados++;
-
-      if (vinculoProcesso?.solicitacao.id && vinculoProcesso.item.id) {
-        const key = `${vinculoProcesso.solicitacao.id}::${vinculoProcesso.item.id}`;
-        const cur = devolucoesPorItem.get(key) ?? {
-          solicitacao: vinculoProcesso.solicitacao,
-          item: vinculoProcesso.item,
-          qtd: 0,
-        };
-        cur.qtd++;
-        devolucoesPorItem.set(key, cur);
-      }
-    }
-
-    const itensPorSol = new Map<string, ItemSolicitacao[]>();
-    let vagasDevolvidas = 0;
-    for (const { solicitacao, item, qtd } of devolucoesPorItem.values()) {
-      if (!solicitacao.id || !item.id) continue;
-      const solId = solicitacao.id;
-      const itemId = item.id;
-      const itensClone = itensPorSol.get(solId) ?? solicitacao.itens.map((it) => ({ ...it }));
-      const alvo = itensClone.find((it) => it.id === itemId);
-      if (!alvo) continue;
-      const novaQtd = Math.max(0, alvo.quantidadeAtendida - qtd);
-      vagasDevolvidas += alvo.quantidadeAtendida - novaQtd;
-      alvo.quantidadeAtendida = novaQtd;
-      itensPorSol.set(solId, itensClone);
-
-      batch.update(doc(db, 'solicitacoes', solId, 'itens', itemId), {
-        quantidadeAtendida: novaQtd,
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    for (const [solId, itensAtualizados] of itensPorSol.entries()) {
-      batch.update(doc(db, 'solicitacoes', solId), {
-        status: calcularStatusSolicitacaoAposAtendimento(itensAtualizados),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    await batch.commit();
-    invalidateRepoCache('documentos_rh', 'solicitacoes', 'solicitacoes_itens');
-    for (const { candidato, radar, vinculoProcesso } of params.itens) {
-      if (!candidato.id) continue;
-      const obsExtra = params.observacao?.trim() ? ` — ${params.observacao.trim()}` : '';
-      const linha = `[${dataLog}] Desclassificado (Não Compareceu — prazo de ${params.editalParams.prazoComparecimentoDias ?? 10} dias vencido em ${
-        radar.dataLimiteIso ? formatarDataBR(radar.dataLimiteIso) : dataLog
-      })${vinculoProcesso ? ` · 1 vaga devolvida ao proc. ${vinculoProcesso.solicitacao.protocolo}` : ''}${obsExtra}`;
-      const obsAtual = (candidato.observacoes || '').trim();
-      const novaObs = (obsAtual ? `${obsAtual}\n${linha}` : linha).slice(0, 1980);
-      patchCandidatoInCache(candidato.id, {
-        status: 'nao_compareceu',
-        compareceu: false,
-        naoCompareceu: true,
-        documentacaoOk: false,
-        observacoes: novaObs,
-      });
-    }
-    await registrarAuditoriaLGPD({
-      acao: 'atualizar',
-      entidade: 'candidatos',
-      entidadeId: docId,
-      resumo: `Desclassificação por decurso de prazo: ${totalDesclassificados} candidato(s), ${vagasDevolvidas} vaga(s) devolvida(s) aos processos`,
+        updatedAt: nowIso,
+      },
+      merge: true,
     });
+    totalDesclassificados++;
 
-    return { documentoId: docId, totalDesclassificados, vagasDevolvidas };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    if (vinculoProcesso?.solicitacao.id && vinculoProcesso.item.id) {
+      const key = `${vinculoProcesso.solicitacao.id}::${vinculoProcesso.item.id}`;
+      const cur = devolucoesPorItem.get(key) ?? {
+        solicitacao: vinculoProcesso.solicitacao,
+        item: vinculoProcesso.item,
+        qtd: 0,
+      };
+      cur.qtd++;
+      devolucoesPorItem.set(key, cur);
+    }
   }
+
+  const itensPorSol = new Map<string, ItemSolicitacao[]>();
+  let vagasDevolvidas = 0;
+  for (const { solicitacao, item, qtd } of devolucoesPorItem.values()) {
+    if (!solicitacao.id || !item.id) continue;
+    const solId = solicitacao.id;
+    const itemId = item.id;
+    const itensClone = itensPorSol.get(solId) ?? solicitacao.itens.map((it) => ({ ...it }));
+    const alvo = itensClone.find((it) => it.id === itemId);
+    if (!alvo) continue;
+    const novaQtd = Math.max(0, alvo.quantidadeAtendida - qtd);
+    vagasDevolvidas += alvo.quantidadeAtendida - novaQtd;
+    alvo.quantidadeAtendida = novaQtd;
+    itensPorSol.set(solId, itensClone);
+
+    ops.push({
+      colecao: 'solicitacoes_itens',
+      id: itemId,
+      record: {
+        solicitacaoId: solId,
+        quantidadeAtendida: novaQtd,
+        updatedAt: nowIso,
+      },
+      merge: true,
+    });
+  }
+
+  for (const [solId, itensAtualizados] of itensPorSol.entries()) {
+    ops.push({
+      colecao: 'solicitacoes',
+      id: solId,
+      record: {
+        status: calcularStatusSolicitacaoAposAtendimento(itensAtualizados),
+        updatedAt: nowIso,
+      },
+      merge: true,
+    });
+  }
+
+  await gasBatchUpsert(ops);
+  invalidateRepoCache('documentos_rh', 'solicitacoes', 'solicitacoes_itens');
+  for (const { candidato, radar, vinculoProcesso } of params.itens) {
+    if (!candidato.id) continue;
+    const obsExtra = params.observacao?.trim() ? ` — ${params.observacao.trim()}` : '';
+    const linha = `[${dataLog}] Desclassificado (Não Compareceu — prazo de ${params.editalParams.prazoComparecimentoDias ?? 10} dias vencido em ${
+      radar.dataLimiteIso ? formatarDataBR(radar.dataLimiteIso) : dataLog
+    })${vinculoProcesso ? ` · 1 vaga devolvida ao proc. ${vinculoProcesso.solicitacao.protocolo}` : ''}${obsExtra}`;
+    const obsAtual = (candidato.observacoes || '').trim();
+    const novaObs = (obsAtual ? `${obsAtual}\n${linha}` : linha).slice(0, 1980);
+    patchCandidatoInCache(candidato.id, {
+      status: 'nao_compareceu',
+      compareceu: false,
+      naoCompareceu: true,
+      documentacaoOk: false,
+      observacoes: novaObs,
+    });
+  }
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'candidatos',
+    entidadeId: docId,
+    resumo: `Desclassificação por decurso de prazo: ${totalDesclassificados} candidato(s), ${vagasDevolvidas} vaga(s) devolvida(s) aos processos`,
+  });
+
+  return { documentoId: docId, totalDesclassificados, vagasDevolvidas };
 }
 
 // =============================================================================
@@ -1986,6 +2027,7 @@ export async function registrarFinalDeFilaCandidato(params: {
   const obsAtual = (candidato.observacoes || '').trim();
   const novaObs = (obsAtual ? `${obsAtual}\n${linha}` : linha).slice(0, 1980);
 
+  const nowIso = new Date().toISOString();
   const patch: Record<string, unknown> = {
     status: 'reclassificado',
     convocado: false,
@@ -1993,63 +2035,72 @@ export async function registrarFinalDeFilaCandidato(params: {
     naoCompareceu: false,
     documentacaoOk: false,
     observacoes: novaObs,
-    updatedAt: serverTimestamp(),
+    updatedAt: nowIso,
   };
   if (lista === 'cota_racial') patch.posicaoCotaRacial = novaPosicao;
   else if (lista === 'pcd') patch.posicaoPcd = novaPosicao;
   else patch.posicaoAmpla = novaPosicao;
 
-  const path = `candidatos/${candidato.id}`;
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'candidatos', candidato.id), patch);
+  const ops: GasBatchOperation[] = [
+    { colecao: 'candidatos', id: candidato.id, record: patch, merge: true },
+  ];
 
-    const solDev = params.devolverVagaSolicitacao?.solicitacao;
-    const itemDev = params.devolverVagaSolicitacao?.item;
-    if (solDev?.id && itemDev?.id) {
-      const solId = solDev.id;
-      const itemId = itemDev.id;
-      const novaQtd = Math.max(0, itemDev.quantidadeAtendida - 1);
-      const itensAtualizados = solDev.itens.map((it) =>
-        it.id === itemId ? { ...it, quantidadeAtendida: novaQtd } : it
-      );
-      batch.update(doc(db, 'solicitacoes', solId, 'itens', itemId), {
-        quantidadeAtendida: novaQtd,
-        updatedAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'solicitacoes', solId), {
-        status: calcularStatusSolicitacaoAposAtendimento(itensAtualizados),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    await batch.commit();
-    patchCandidatoInCache(candidato.id, {
-      status: 'reclassificado',
-      convocado: false,
-      compareceu: true,
-      naoCompareceu: false,
-      documentacaoOk: false,
-      observacoes: novaObs,
-      ...(lista === 'cota_racial'
-        ? { posicaoCotaRacial: novaPosicao }
-        : lista === 'pcd'
-          ? { posicaoPcd: novaPosicao }
-          : { posicaoAmpla: novaPosicao }),
-    });
-    if (solDev?.id && itemDev?.id) {
-      invalidateRepoCache('solicitacoes', 'solicitacoes_itens');
-    }
-    await registrarAuditoriaLGPD({
-      acao: 'atualizar',
-      entidade: 'candidatos',
-      entidadeId: candidato.id,
-      resumo: `Pedido de Final de Fila: ${candidato.nome} reclassificado para ${novaPosicao}º (${SIGLA_LISTA_CONVOCACAO[lista]})${sufixoDev}`,
-    });
-    return { novaPosicao, lista };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const solDev = params.devolverVagaSolicitacao?.solicitacao;
+  const itemDev = params.devolverVagaSolicitacao?.item;
+  if (solDev?.id && itemDev?.id) {
+    const solId = solDev.id;
+    const itemId = itemDev.id;
+    const novaQtd = Math.max(0, itemDev.quantidadeAtendida - 1);
+    const itensAtualizados = solDev.itens.map((it) =>
+      it.id === itemId ? { ...it, quantidadeAtendida: novaQtd } : it
+    );
+    ops.push(
+      {
+        colecao: 'solicitacoes_itens',
+        id: itemId,
+        record: {
+          solicitacaoId: solId,
+          quantidadeAtendida: novaQtd,
+          updatedAt: nowIso,
+        },
+        merge: true,
+      },
+      {
+        colecao: 'solicitacoes',
+        id: solId,
+        record: {
+          status: calcularStatusSolicitacaoAposAtendimento(itensAtualizados),
+          updatedAt: nowIso,
+        },
+        merge: true,
+      }
+    );
   }
+
+  await gasBatchUpsert(ops);
+  patchCandidatoInCache(candidato.id, {
+    status: 'reclassificado',
+    convocado: false,
+    compareceu: true,
+    naoCompareceu: false,
+    documentacaoOk: false,
+    observacoes: novaObs,
+    ...(lista === 'cota_racial'
+      ? { posicaoCotaRacial: novaPosicao }
+      : lista === 'pcd'
+        ? { posicaoPcd: novaPosicao }
+        : { posicaoAmpla: novaPosicao }),
+  });
+  if (solDev?.id && itemDev?.id) {
+    invalidateRepoCache('solicitacoes', 'solicitacoes_itens');
+  }
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'candidatos',
+    entidadeId: candidato.id,
+    resumo: `Pedido de Final de Fila: ${candidato.nome} reclassificado para ${novaPosicao}º (${SIGLA_LISTA_CONVOCACAO[lista]})${sufixoDev}`,
+  });
+  return { novaPosicao, lista };
 }
 
 // =============================================================================
@@ -2146,24 +2197,24 @@ export async function salvarControleARCandidato(
     .trim();
 
   const novaObs = (semTagAntiga ? `${semTagAntiga}\n${tag}` : tag).slice(0, 1980);
-  const path = `candidatos/${candidato.id}`;
-  try {
-    await updateDoc(doc(db, 'candidatos', candidato.id), {
+  await gasUpsertRecord(
+    'candidatos',
+    candidato.id,
+    {
       observacoes: novaObs,
-      updatedAt: serverTimestamp(),
-    });
-    patchCandidatoInCache(candidato.id, { observacoes: novaObs });
-    await registrarAuditoriaLGPD({
-      acao: 'atualizar',
-      entidade: 'candidatos',
-      entidadeId: candidato.id,
-      resumo: `Controle de AR Correios (${candidato.nome}): ${LABEL_STATUS_AR[dadosAR.status]}${
-        dadosAR.codigoObjeto ? ` · Cód. ${dadosAR.codigoObjeto}` : ''
-      }`,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+      updatedAt: new Date().toISOString(),
+    },
+    true
+  );
+  patchCandidatoInCache(candidato.id, { observacoes: novaObs });
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'candidatos',
+    entidadeId: candidato.id,
+    resumo: `Controle de AR Correios (${candidato.nome}): ${LABEL_STATUS_AR[dadosAR.status]}${
+      dadosAR.codigoObjeto ? ` · Cód. ${dadosAR.codigoObjeto}` : ''
+    }`,
+  });
 }
 
 export async function registrarProvaNotificacaoCandidato(
@@ -2185,24 +2236,24 @@ export async function registrarProvaNotificacaoCandidato(
   const obsAtual = (candidato.observacoes || '').trim();
   const novaObs = (obsAtual ? `${obsAtual}\n${tag}` : tag).slice(0, 1980);
 
-  const path = `candidatos/${candidato.id}`;
-  try {
-    await updateDoc(doc(db, 'candidatos', candidato.id), {
+  await gasUpsertRecord(
+    'candidatos',
+    candidato.id,
+    {
       observacoes: novaObs,
-      updatedAt: serverTimestamp(),
-    });
-    patchCandidatoInCache(candidato.id, { observacoes: novaObs });
-    await registrarAuditoriaLGPD({
-      acao: 'atualizar',
-      entidade: 'candidatos',
-      entidadeId: candidato.id,
-      resumo: `Trilha probatória (${candidato.nome}): notificação via ${LABEL_CANAL_PROVA[canal]}${
-        detLimpo ? ` (${detLimpo})` : ''
-      }`,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+      updatedAt: new Date().toISOString(),
+    },
+    true
+  );
+  patchCandidatoInCache(candidato.id, { observacoes: novaObs });
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'candidatos',
+    entidadeId: candidato.id,
+    resumo: `Trilha probatória (${candidato.nome}): notificação via ${LABEL_CANAL_PROVA[canal]}${
+      detLimpo ? ` (${detLimpo})` : ''
+    }`,
+  });
 }
 
 // =============================================================================

@@ -1,9 +1,9 @@
 // =============================================================================
 // CACHE PERSISTENTE EM INDEXEDDB (SOBREVIVE A F5 E REABERTURA DO NAVEGADOR)
-// Reduz drasticamente o consumo de leituras diárias no Firestore.
+// Acelera consultas de grandes volumes sincronizados da Planilha Google (GAS).
 // =============================================================================
 
-const CACHE_DB_NAME = 'sgrh_pmrc_firestore_cache_v2';
+const CACHE_DB_NAME = 'sgrh_pmrc_sheets_cache_v2';
 const CACHE_STORE_NAME = 'snapshots';
 
 export interface LocalCacheSnapshot<T> {

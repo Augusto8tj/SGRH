@@ -1,6 +1,5 @@
 import * as XLSX from 'xlsx';
-import { doc, writeBatch } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { gasBatchDelete, getCurrentUser } from './gasApi.ts';
 import type { Candidato } from '../types/database.ts';
 import { baixarBlob } from './documentEngine.ts';
 import { salvarCacheLocal } from './localDbCache.ts';
@@ -388,9 +387,9 @@ export async function excluirCandidatosHigienizacao(params: {
   resumoEditais: string;
   onProgress?: (mensagem: string, concluido: number, total: number) => void;
 }): Promise<ResultadoExclusaoHigienizacao> {
-  const user = auth.currentUser;
+  const user = getCurrentUser();
   if (!user) {
-    throw new Error('Usuário não autenticado. Faça login com sua conta Google institucional.');
+    throw new Error('Usuário não autenticado. Entre com sua Matrícula e Senha.');
   }
 
   const idsUnicos = Array.from(new Set(params.idsParaExcluir.filter(Boolean)));
@@ -398,78 +397,69 @@ export async function excluirCandidatosHigienizacao(params: {
     return { excluidos: 0, restantes: params.candidatosBaseAtual.length, editaisAfetados: 0 };
   }
 
-  const CHUNK_SIZE = 400;
+  const CHUNK_SIZE = 250;
   let concluidos = 0;
 
-  try {
-    for (let i = 0; i < idsUnicos.length; i += CHUNK_SIZE) {
-      const slice = idsUnicos.slice(i, i + CHUNK_SIZE);
-      const loteNum = Math.floor(i / CHUNK_SIZE) + 1;
-      const totalLotes = Math.ceil(idsUnicos.length / CHUNK_SIZE);
-
-      params.onProgress?.(
-        `Excluindo lote ${loteNum} de ${totalLotes} (${concluidos}/${idsUnicos.length} registros)...`,
-        concluidos,
-        idsUnicos.length
-      );
-
-      const batch = writeBatch(db);
-      for (const id of slice) {
-        batch.delete(doc(db, 'candidatos', id));
-      }
-      await batch.commit();
-      concluidos += slice.length;
-    }
+  for (let i = 0; i < idsUnicos.length; i += CHUNK_SIZE) {
+    const slice = idsUnicos.slice(i, i + CHUNK_SIZE);
+    const loteNum = Math.floor(i / CHUNK_SIZE) + 1;
+    const totalLotes = Math.ceil(idsUnicos.length / CHUNK_SIZE);
 
     params.onProgress?.(
-      'Atualizando índice de concursos e cache local...',
-      idsUnicos.length,
+      `Excluindo lote ${loteNum} de ${totalLotes} (${concluidos}/${idsUnicos.length} registros)...`,
+      concluidos,
       idsUnicos.length
     );
 
-    const setExcluidos = new Set(idsUnicos);
-    const editaisAfetadosSet = new Set<string>();
-    const restantes: Candidato[] = [];
-
-    for (const c of params.candidatosBaseAtual) {
-      if (c.id && setExcluidos.has(c.id)) {
-        editaisAfetadosSet.add((c.editalCodigo || 'Sem edital').trim());
-      } else {
-        restantes.push(c);
-      }
-    }
-
-    // Limpa caches em memória/IndexedDB e grava imediatamente o snapshot limpo + novo índice remoto
-    invalidateRepoCache(
-      'candidatos',
-      'candidatos_cargo',
-      'candidatos_convocados',
-      'dashboard_counts',
-      'indice_concursos_v1'
-    );
-
-    const novaVersao = `v_${Date.now().toString(36)}`;
-    const novoIndice = gerarIndiceConcursosDeLista(restantes, novaVersao);
-    await salvarIndiceConcursos(novoIndice);
-    await salvarCacheLocal(CANDIDATOS_FULL_IDB_KEY, restantes, novaVersao);
-
-    await registrarAuditoriaLGPD({
-      acao: 'excluir',
-      entidade: 'candidatos',
-      resumo: `Higienização do banco: ${idsUnicos.length} candidato(s) removido(s) (${params.resumoEditais})`.slice(
-        0,
-        500
-      ),
-    });
-
-    return {
-      excluidos: idsUnicos.length,
-      restantes: restantes.length,
-      editaisAfetados: editaisAfetadosSet.size,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, 'candidatos');
+    await gasBatchDelete('candidatos', slice);
+    concluidos += slice.length;
   }
+
+  params.onProgress?.(
+    'Atualizando índice de concursos e cache local...',
+    idsUnicos.length,
+    idsUnicos.length
+  );
+
+  const setExcluidos = new Set(idsUnicos);
+  const editaisAfetadosSet = new Set<string>();
+  const restantes: Candidato[] = [];
+
+  for (const c of params.candidatosBaseAtual) {
+    if (c.id && setExcluidos.has(c.id)) {
+      editaisAfetadosSet.add((c.editalCodigo || 'Sem edital').trim());
+    } else {
+      restantes.push(c);
+    }
+  }
+
+  invalidateRepoCache(
+    'candidatos',
+    'candidatos_cargo',
+    'candidatos_convocados',
+    'dashboard_counts',
+    'indice_concursos_v1'
+  );
+
+  const novaVersao = `v_${Date.now().toString(36)}`;
+  const novoIndice = gerarIndiceConcursosDeLista(restantes, novaVersao);
+  await salvarIndiceConcursos(novoIndice);
+  await salvarCacheLocal(CANDIDATOS_FULL_IDB_KEY, restantes, novaVersao);
+
+  await registrarAuditoriaLGPD({
+    acao: 'excluir',
+    entidade: 'candidatos',
+    resumo: `Higienização do banco: ${idsUnicos.length} candidato(s) removido(s) (${params.resumoEditais})`.slice(
+      0,
+      500
+    ),
+  });
+
+  return {
+    excluidos: idsUnicos.length,
+    restantes: restantes.length,
+    editaisAfetados: editaisAfetadosSet.size,
+  };
 }
 
 /**

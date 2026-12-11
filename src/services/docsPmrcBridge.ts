@@ -1,4 +1,4 @@
-import { auth } from '../lib/firebase.ts';
+import { getCurrentUser, getSessionToken } from './gasApi.ts';
 import { baixarBlob } from './documentEngine.ts';
 import { hojeISO } from './domainRules.ts';
 import { registrarAuditoriaLGPD } from './rhRepository.ts';
@@ -256,12 +256,12 @@ export function normalizarTipoDocumentoSugeridoPmrc(
 }
 
 export function obterEmissorAtualSgrh(): string {
-  const user = auth.currentUser;
+  const user = getCurrentUser();
   if (!user) return 'Operador SGRH';
-  if (user.displayName && user.email) {
-    return `${user.displayName} (${user.email})`;
+  if (user.nome && user.matricula) {
+    return `${user.nome} (Mat. ${user.matricula})`;
   }
-  return user.displayName || user.email || 'Operador SGRH';
+  return user.nome || user.matricula || 'Operador SGRH';
 }
 
 export function inferirCategoriaPmrcPorTipo(tipoDocumento: string): {
@@ -417,12 +417,11 @@ export function montarPayloadInicialPmrc(draft: PmrcBridgeDraftInput): PmrcBridg
 }
 
 export async function consultarStatusDocsPmrc(): Promise<StatusIntegracaoDocsPmrc> {
-  const user = auth.currentUser;
-  if (!user) {
+  const token = getSessionToken();
+  if (!token) {
     return { configurado: false, online: false, erro: 'Sessão não autenticada.' };
   }
   try {
-    const token = await user.getIdToken();
     const res = await fetch('/api/integracao/docs-pmrc-status', {
       method: 'GET',
       headers: {
@@ -451,8 +450,8 @@ export async function enviarDocumentoAoDocsPmrc(
   payload: PmrcBridgePayloadV1,
   pdfBlob?: Blob | null
 ): Promise<RespostaEnvioDocsPmrc> {
-  const user = auth.currentUser;
-  if (!user) {
+  const token = getSessionToken();
+  if (!token) {
     throw new Error('Sessão expirada. Faça login novamente para enviar ao Docs PMRC.');
   }
 
@@ -484,7 +483,6 @@ export async function enviarDocumentoAoDocsPmrc(
     ...(pdfBase64 ? { pdfBase64 } : {}),
   };
 
-  const token = await user.getIdToken();
   const res = await fetch('/api/integracao/enviar-docs-pmrc', {
     method: 'POST',
     headers: {

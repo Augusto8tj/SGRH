@@ -1,38 +1,22 @@
 import {
-  collection,
-  deleteDoc,
-  deleteField,
-  doc,
-  documentId,
-  getCountFromServer,
-  getDoc,
-  getDocFromCache,
-  getDocs,
-  getDocsFromCache,
-  increment,
-  limit,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  startAfter,
-  Timestamp,
-  updateDoc,
-  where,
-  writeBatch,
-  type DocumentData,
-  type Query,
-  type QueryConstraint,
-  type QueryDocumentSnapshot,
-  type QuerySnapshot,
-} from 'firebase/firestore';
-import {
-  auth,
-  db,
-  handleFirestoreError,
-  isFirestoreQuotaError,
-  OperationType,
-} from '../lib/firebase.ts';
+  adminListarLogsGas,
+  adminListarUsuariosGas,
+  adminSalvarUsuarioGas,
+  gasBatchUpsert,
+  gasDeleteRecord,
+  gasGetAll,
+  gasGetCollection,
+  gasIncrementField,
+  gasLogEvent,
+  gasUpsertRecord,
+  getCurrentUser,
+  getSessionToken,
+  inferirNivelGasDePerfil,
+  lerSnapshotOfflineLeitura,
+  limparCachesUsuarioLocal,
+  type ColecaoGas,
+  type GasBatchOperation,
+} from './gasApi.ts';
 import {
   lerCacheLocal,
   limparTodoCacheLocal,
@@ -58,7 +42,6 @@ import type {
   LancamentoFolhaEstagio,
   ModeloDocumento,
   OportunidadeEstagio,
-  PerfilUsuario,
   ServidorAdmissao,
   SolicitacaoPleito,
   TutorEstagio,
@@ -83,8 +66,6 @@ import {
 } from './domainRules.ts';
 import { CATALOGO_MODELOS_PADRAO, DADOS_INSTITUCIONAIS_PADRAO } from './templatesCatalog.ts';
 
-const BOOTSTRAP_ADMIN_EMAIL = 'augustojunior8@gmail.com';
-
 export function gerarIdSeguro(prefixo = 'doc'): string {
   const rand =
     typeof crypto !== 'undefined' && crypto.randomUUID
@@ -93,12 +74,17 @@ export function gerarIdSeguro(prefixo = 'doc'): string {
   return `${prefixo}_${Date.now().toString(36)}_${rand}`;
 }
 
-function exigirUsuarioAutenticado() {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Usuário não autenticado. Faça login com sua conta Google institucional.');
+function exigirUsuarioAutenticado(): UsuarioPerfil {
+  const user = getCurrentUser();
+  const token = getSessionToken();
+  if (!user || !token) {
+    throw new Error('Sessão não autenticada. Entre com sua Matrícula e Senha.');
   }
   return user;
+}
+
+function agoraISO(): string {
+  return new Date().toISOString();
 }
 
 function limparUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
@@ -112,7 +98,7 @@ function limparUndefined<T extends Record<string, unknown>>(obj: T): Record<stri
 }
 
 // =============================================================================
-// 0. CACHE DE SESSÃO & DEDUPLICAÇÃO DE LEITURAS (EFICIÊNCIA DE COTA FIRESTORE)
+// 0. CACHE DE SESSÃO, CACHE OFFLINE E SINCRONIZAÇÃO COMPLETA (GOOGLE SHEETS)
 // =============================================================================
 
 interface CacheEntry<T> {
@@ -131,32 +117,23 @@ const TTL_MEDIO_MS = 10 * 60_000;
 const TTL_LONGO_MS = 15 * 60_000;
 const TTL_CONFIG_MS = 30 * 60_000;
 const TTL_FERIADOS_MS = 60 * 60_000;
-
-const SESSION_PERFIL_PREFIX = 'sgrh_perfil_cache_v1_';
-
-async function getDocsComFallbackCache(
-  q: Query<DocumentData>
-): Promise<QuerySnapshot<DocumentData>> {
-  try {
-    return await getDocs(q);
-  } catch (error) {
-    if (isFirestoreQuotaError(error)) {
-      try {
-        const cachedSnap = await getDocsFromCache(q);
-        if (!cachedSnap.empty) {
-          return cachedSnap;
-        }
-      } catch {
-        // segue com o erro original de cota
-      }
-    }
-    throw error;
-  }
-}
-
 const PERSISTENT_IDB_TTL_MS = 30 * 60_000;
+
 const CANDIDATOS_FULL_IDB_KEY = 'candidatos_full_v1';
 const INDICE_CONCURSOS_IDB_KEY = 'indice_concursos_v1';
+
+async function lerColecaoGasComFallbackOffline<T>(colecao: ColecaoGas): Promise<T[]> {
+  try {
+    return await gasGetCollection<T>(colecao);
+  } catch (err) {
+    const offline = lerSnapshotOfflineLeitura();
+    const fallbackItems = offline?.collections?.[colecao];
+    if (Array.isArray(fallbackItems)) {
+      return fallbackItems as T[];
+    }
+    throw err;
+  }
+}
 
 async function getCachedOrFetch<T>(
   key: string,
@@ -212,8 +189,7 @@ async function getCachedOrFetch<T>(
       }
       return data;
     } catch (error) {
-      // Se o servidor estiver sem cota ou offline, tenta reaproveitar snapshot local antigo do IndexedDB
-      if (shouldPersist && isFirestoreQuotaError(error)) {
+      if (shouldPersist) {
         const stale = await lerCacheLocal<T>(key);
         if (stale) {
           repoCache.set(key, {
@@ -263,17 +239,129 @@ export function clearRepoCache(): void {
   repoCache.clear();
   inFlightRequests.clear();
   void limparTodoCacheLocal();
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      for (const k of Object.keys(sessionStorage)) {
-        if (k.startsWith(SESSION_PERFIL_PREFIX)) {
-          sessionStorage.removeItem(k);
-        }
-      }
+  limparCachesUsuarioLocal();
+}
+
+/**
+ * Sincronização manual completa (botão no cabeçalho):
+ * Executa uma única chamada GET ?action=GET_ALL&token=... na Planilha Google
+ * e reidrata todos os caches locais (memória + IndexedDB + snapshot offline).
+ */
+export async function sincronizarBaseCompletaGas(): Promise<{
+  syncedAt: string;
+  totalRegistros: number;
+}> {
+  exigirUsuarioAutenticado();
+  const snapshot = await gasGetAll();
+  repoCache.clear();
+
+  let totalRegistros = 0;
+  const cols = snapshot.collections || {};
+  const now = Date.now();
+
+  const hidratar = <T,>(chave: string, ttl: number, lista: T[], persistir = true) => {
+    totalRegistros += lista.length;
+    repoCache.set(chave, {
+      data: lista,
+      expiresAt: now + ttl,
+      fetchedLimit: Math.max(lista.length, 10000),
+      isComplete: true,
+    });
+    if (persistir) {
+      void salvarCacheLocal(chave, lista, 'v1');
     }
-  } catch {
-    // ignora storage bloqueado
+  };
+
+  if (Array.isArray(cols.cargos_vagas)) {
+    const sorted = (cols.cargos_vagas as unknown as CargoVaga[]).sort((a, b) =>
+      (a.nome || '').localeCompare(b.nome || '')
+    );
+    hidratar('cargos_vagas:300', TTL_MEDIO_MS, sorted);
   }
+  if (Array.isArray(cols.solicitacoes)) {
+    const sorted = (cols.solicitacoes as unknown as SolicitacaoPleito[]).sort((a, b) =>
+      (b.dataSolicitacao || '').localeCompare(a.dataSolicitacao || '')
+    );
+    hidratar('solicitacoes:*:150', TTL_PADRAO_MS, sorted);
+  }
+  if (Array.isArray(cols.candidatos)) {
+    const sorted = (cols.candidatos as unknown as Candidato[]).sort(
+      (a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999)
+    );
+    hidratar('candidatos:8000', TTL_LONGO_MS, sorted, false);
+    const versao = `v_${Date.now().toString(36)}`;
+    void salvarCacheLocal(CANDIDATOS_FULL_IDB_KEY, sorted, versao);
+    const indice = gerarIndiceConcursosDeLista(sorted, versao);
+    repoCache.set(INDICE_CONCURSOS_IDB_KEY, {
+      data: indice,
+      expiresAt: now + TTL_LONGO_MS,
+    });
+    void salvarCacheLocal(INDICE_CONCURSOS_IDB_KEY, indice, versao);
+  }
+  if (Array.isArray(cols.documentos_rh)) {
+    const sorted = (cols.documentos_rh as unknown as DocumentoRH[]).sort((a, b) =>
+      (b.dataEmissao || '').localeCompare(a.dataEmissao || '')
+    );
+    hidratar('documentos_rh:200', TTL_PADRAO_MS, sorted);
+  }
+  if (Array.isArray(cols.servidores_admissoes)) {
+    const sorted = (cols.servidores_admissoes as unknown as ServidorAdmissao[]).sort((a, b) =>
+      (b.dataExercicio || '').localeCompare(a.dataExercicio || '')
+    );
+    hidratar('servidores_admissoes:200', TTL_PADRAO_MS, sorted);
+  }
+  if (Array.isArray(cols.tutores)) {
+    const sorted = (cols.tutores as unknown as TutorEstagio[]).sort((a, b) =>
+      (a.nome || '').localeCompare(b.nome || '')
+    );
+    hidratar('tutores:150', TTL_MEDIO_MS, sorted);
+  }
+  if (Array.isArray(cols.estagiarios)) {
+    const sorted = (cols.estagiarios as unknown as Estagiario[]).sort((a, b) =>
+      (a.nome || '').localeCompare(b.nome || '')
+    );
+    hidratar('estagiarios:300', TTL_PADRAO_MS, sorted);
+  }
+  if (Array.isArray(cols.oportunidades_estagio)) {
+    hidratar(
+      'oportunidades_estagio:100',
+      TTL_MEDIO_MS,
+      cols.oportunidades_estagio as unknown as OportunidadeEstagio[]
+    );
+  }
+  if (Array.isArray(cols.folhas_estagio)) {
+    const sorted = (cols.folhas_estagio as unknown as FolhaEstagio[]).sort((a, b) =>
+      (b.competencia || '').localeCompare(a.competencia || '')
+    );
+    hidratar('folhas_estagio:48', TTL_PADRAO_MS, sorted);
+  }
+  if (Array.isArray(cols.apenados)) {
+    const sorted = (cols.apenados as unknown as Apenado[]).sort((a, b) =>
+      (a.nome || '').localeCompare(b.nome || '')
+    );
+    hidratar('apenados:250', TTL_PADRAO_MS, sorted);
+  }
+  if (Array.isArray(cols.document_templates)) {
+    const sorted = (cols.document_templates as unknown as ModeloDocumento[]).sort((a, b) =>
+      (a.titulo || '').localeCompare(b.titulo || '')
+    );
+    hidratar('document_templates:all', TTL_CONFIG_MS, sorted);
+  }
+  if (Array.isArray(cols.configuracoes_rh)) {
+    const cfgMap: Record<string, ConfiguracaoRH> = {};
+    for (const item of cols.configuracoes_rh as unknown as ConfiguracaoRH[]) {
+      const k = item.chave || item.id;
+      if (k) cfgMap[k] = { ...item, id: k };
+    }
+    totalRegistros += Object.keys(cfgMap).length;
+    repoCache.set('configuracoes_rh:all', {
+      data: cfgMap,
+      expiresAt: now + TTL_CONFIG_MS,
+    });
+    void salvarCacheLocal('configuracoes_rh:all', cfgMap, 'v1');
+  }
+
+  return { syncedAt: snapshot.syncedAt, totalRegistros };
 }
 
 export function patchCandidatoInCache(
@@ -304,7 +392,6 @@ export function patchCandidatoInCache(
     invalidateRepoCache('candidatos');
   }
 
-  // Atualiza também o snapshot completo no IndexedDB em segundo plano (sem novas leituras no Firestore)
   void lerCacheLocal<Candidato[]>(CANDIDATOS_FULL_IDB_KEY).then((snap) => {
     if (!snap || !Array.isArray(snap.data)) return;
     const idx = snap.data.findIndex((c) => c.id === candidatoId);
@@ -326,7 +413,7 @@ export function patchCandidatoInCache(
 }
 
 // =============================================================================
-// 1. AUDITORIA LGPD (Append-only)
+// 1. AUDITORIA LGPD (Aba Logs na Planilha Google)
 // =============================================================================
 
 export async function registrarAuditoriaLGPD(params: {
@@ -335,165 +422,37 @@ export async function registrarAuditoriaLGPD(params: {
   entidadeId?: string;
   resumo: string;
 }): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) return;
-  const logId = gerarIdSeguro('aud');
-  const path = `audit_logs/${logId}`;
-  try {
-    await setDoc(
-      doc(db, 'audit_logs', logId),
-      limparUndefined({
-        usuarioUid: user.uid,
-        usuarioEmail: (user.email || 'sem-email').slice(0, 180),
-        acao: params.acao,
-        entidade: params.entidade.slice(0, 80),
-        entidadeId: params.entidadeId?.slice(0, 128),
-        resumo: params.resumo.slice(0, 500),
-        createdAt: serverTimestamp(),
-      })
-    );
-  } catch (error) {
-    // Auditoria não deve silenciar problemas graves de permissão, mas loga estruturado
-    console.warn('[Auditoria LGPD] falha ao gravar log:', path, error);
-  }
+  await gasLogEvent({
+    acao: params.acao,
+    referencia: params.entidadeId ? `${params.entidade}/${params.entidadeId}` : params.entidade,
+    detalhes: params.resumo.slice(0, 500),
+  });
 }
 
 export async function listarAuditLogs(max = 100, forceRefresh = false): Promise<AuditLog[]> {
-  const path = 'audit_logs';
   return getCachedOrFetch(
     `audit_logs:${max}`,
     TTL_CURTO_MS,
-    async () => {
-      try {
-        const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(max));
-        const snap = await getDocsComFallbackCache(q);
-        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as AuditLog) }));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    },
+    async () => adminListarLogsGas(max),
     forceRefresh
   );
 }
 
 // =============================================================================
-// 2. USUÁRIOS & RBAC
+// 2. USUÁRIOS & RBAC (Aba Usuarios na Planilha Google)
 // =============================================================================
 
-export async function garantirPerfilUsuario(forceRefresh = false): Promise<UsuarioPerfil> {
-  const user = exigirUsuarioAutenticado();
-  const path = `usuarios/${user.uid}`;
-  const cacheKey = `usuario_perfil:${user.uid}`;
-  const sessionKey = `${SESSION_PERFIL_PREFIX}${user.uid}`;
-
-  if (!forceRefresh) {
-    const cached = repoCache.get(cacheKey) as CacheEntry<UsuarioPerfil> | undefined;
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.data;
-    }
-    try {
-      if (typeof sessionStorage !== 'undefined') {
-        const raw = sessionStorage.getItem(sessionKey);
-        if (raw) {
-          const parsed = JSON.parse(raw) as { perfil: UsuarioPerfil; expiresAt: number };
-          if (parsed?.perfil && parsed.expiresAt > Date.now()) {
-            repoCache.set(cacheKey, { data: parsed.perfil, expiresAt: parsed.expiresAt });
-            return parsed.perfil;
-          }
-        }
-      }
-    } catch {
-      // ignora erro de parse
-    }
-  }
-
-  return getCachedOrFetch(
-    cacheKey,
-    TTL_LONGO_MS,
-    async () => {
-      try {
-        const ref = doc(db, 'usuarios', user.uid);
-        let snap;
-        try {
-          snap = await getDoc(ref);
-        } catch (err) {
-          if (isFirestoreQuotaError(err)) {
-            try {
-              snap = await getDocFromCache(ref);
-            } catch {
-              throw err;
-            }
-          } else {
-            throw err;
-          }
-        }
-        let perfilResolvido: UsuarioPerfil;
-        if (snap.exists()) {
-          perfilResolvido = { id: snap.id, ...(snap.data() as UsuarioPerfil) };
-        } else {
-          const isBootstrap = (user.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
-          const agora = Timestamp.now();
-          const novoPerfilBase: UsuarioPerfil = {
-            id: user.uid,
-            uid: user.uid,
-            nome: (user.displayName || user.email?.split('@')[0] || 'Servidor PMRC').slice(0, 160),
-            email: (user.email || '').slice(0, 180),
-            perfil: (isBootstrap ? 'admin_rh' : 'consulta_secretaria') as PerfilUsuario,
-            secretaria: isBootstrap
-              ? 'Secretaria Municipal de Administração — DRH'
-              : 'Aguardando vinculação',
-            ativo: isBootstrap,
-            createdAt: agora,
-            updatedAt: agora,
-          };
-          await setDoc(ref, {
-            uid: novoPerfilBase.uid,
-            nome: novoPerfilBase.nome,
-            email: novoPerfilBase.email,
-            perfil: novoPerfilBase.perfil,
-            secretaria: novoPerfilBase.secretaria,
-            ativo: novoPerfilBase.ativo,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          perfilResolvido = novoPerfilBase;
-        }
-
-        try {
-          if (typeof sessionStorage !== 'undefined') {
-            sessionStorage.setItem(
-              sessionKey,
-              JSON.stringify({ perfil: perfilResolvido, expiresAt: Date.now() + TTL_LONGO_MS })
-            );
-          }
-        } catch {
-          // ignora erro de storage
-        }
-
-        return perfilResolvido;
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, path);
-      }
-    },
-    forceRefresh
-  );
+export async function garantirPerfilUsuario(): Promise<UsuarioPerfil> {
+  return exigirUsuarioAutenticado();
 }
 
-export async function listarUsuarios(max = 100, forceRefresh = false): Promise<UsuarioPerfil[]> {
-  const path = 'usuarios';
+export async function listarUsuarios(max = 200, forceRefresh = false): Promise<UsuarioPerfil[]> {
   return getCachedOrFetch(
     `usuarios:${max}`,
     TTL_PADRAO_MS,
     async () => {
-      try {
-        const q = query(collection(db, path), limit(max));
-        const snap = await getDocsComFallbackCache(q);
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as UsuarioPerfil) }))
-          .sort((a, b) => a.nome.localeCompare(b.nome));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
+      const lista = await adminListarUsuariosGas();
+      return lista.slice(0, max);
     },
     forceRefresh
   );
@@ -501,27 +460,51 @@ export async function listarUsuarios(max = 100, forceRefresh = false): Promise<U
 
 export async function atualizarPerfilUsuarioAdmin(
   userId: string,
-  dados: Partial<Pick<UsuarioPerfil, 'nome' | 'perfil' | 'secretaria' | 'ativo'>>
+  dados: Partial<
+    Pick<
+      UsuarioPerfil,
+      | 'nome'
+      | 'matricula'
+      | 'nivel'
+      | 'perfil'
+      | 'secretaria'
+      | 'departamento'
+      | 'cargo'
+      | 'funcaoGratificada'
+      | 'email'
+      | 'ativo'
+    >
+  >
 ): Promise<void> {
-  const path = `usuarios/${userId}`;
-  try {
-    await updateDoc(
-      doc(db, 'usuarios', userId),
-      limparUndefined({
-        ...dados,
-        updatedAt: serverTimestamp(),
-      })
-    );
-    invalidateRepoCache('usuarios', `usuario_perfil:${userId}`);
-    await registrarAuditoriaLGPD({
-      acao: 'atualizar',
-      entidade: 'usuarios',
-      entidadeId: userId,
-      resumo: `Atualizado perfil RBAC (${dados.perfil ?? 'mantido'}, ativo=${String(dados.ativo ?? 'mantido')})`,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const existentes = await listarUsuarios(300, false);
+  const atual = existentes.find((u) => u.id === userId);
+  if (!atual) {
+    throw new Error('Usuário não encontrado na planilha.');
   }
+  const perfilFinal = dados.perfil ?? atual.perfil;
+  const nivelFinal = dados.nivel ?? (dados.perfil ? inferirNivelGasDePerfil(dados.perfil) : atual.nivel);
+
+  await adminSalvarUsuarioGas({
+    id: atual.id,
+    nome: dados.nome ?? atual.nome,
+    matricula: dados.matricula ?? atual.matricula,
+    nivel: nivelFinal,
+    perfil: perfilFinal,
+    secretaria: dados.secretaria ?? atual.secretaria,
+    departamento: dados.departamento ?? atual.departamento,
+    cargo: dados.cargo ?? atual.cargo,
+    funcaoGratificada: dados.funcaoGratificada ?? atual.funcaoGratificada,
+    email: dados.email ?? atual.email,
+    ativo: dados.ativo !== undefined ? dados.ativo : atual.ativo,
+  });
+
+  invalidateRepoCache('usuarios');
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'usuarios',
+    entidadeId: userId,
+    resumo: `Atualizado perfil de acesso (${perfilFinal}, ativo=${String(dados.ativo ?? atual.ativo)})`,
+  });
 }
 
 // =============================================================================
@@ -529,7 +512,6 @@ export async function atualizarPerfilUsuarioAdmin(
 // =============================================================================
 
 export async function listarCargosVagas(max = 300, forceRefresh = false): Promise<CargoVaga[]> {
-  const path = 'cargos_vagas';
   if (!forceRefresh) {
     const superset = getSupersetCachedArray<CargoVaga>('cargos_vagas', max);
     if (superset) return superset;
@@ -538,15 +520,10 @@ export async function listarCargosVagas(max = 300, forceRefresh = false): Promis
     `cargos_vagas:${max}`,
     TTL_MEDIO_MS,
     async () => {
-      try {
-        const q = query(collection(db, path), limit(max));
-        const snap = await getDocsComFallbackCache(q);
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as CargoVaga) }))
-          .sort((a, b) => a.nome.localeCompare(b.nome));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
+      const lista = await lerColecaoGasComFallbackOffline<CargoVaga>('cargos_vagas');
+      return lista
+        .sort((a, b) => (a.nome || '').localeCompare(b.nome || ''))
+        .slice(0, max);
     },
     forceRefresh,
     { fetchedLimit: max, isComplete: (data) => data.length < max }
@@ -559,46 +536,31 @@ export async function salvarCargoVaga(
 ): Promise<string> {
   const user = exigirUsuarioAutenticado();
   const id = cargoId || gerarIdSeguro('cargo');
-  const path = `cargos_vagas/${id}`;
-  try {
-    const payloadBase = limparUndefined({
-      codigo: dados.codigo.trim().slice(0, 40),
-      nome: dados.nome.trim().slice(0, 180),
-      totalVagas: Math.max(0, Math.round(dados.totalVagas)),
-      vagasOcupadas: Math.max(0, Math.round(dados.vagasOcupadas)),
-      nivelEscolaridade: dados.nivelEscolaridade?.trim().slice(0, 80),
-      regime: dados.regime,
-      cargaHorariaSemanal: dados.cargaHorariaSemanal ? Math.round(dados.cargaHorariaSemanal) : undefined,
-      salarioBase: dados.salarioBase !== undefined ? arredondar2(dados.salarioBase) : undefined,
-      exigeConselho: dados.exigeConselho,
-      ativo: dados.ativo,
-    });
+  const agora = agoraISO();
+  const payloadBase = limparUndefined({
+    codigo: dados.codigo.trim().slice(0, 40),
+    nome: dados.nome.trim().slice(0, 180),
+    totalVagas: Math.max(0, Math.round(dados.totalVagas)),
+    vagasOcupadas: Math.max(0, Math.round(dados.vagasOcupadas)),
+    nivelEscolaridade: dados.nivelEscolaridade?.trim().slice(0, 80),
+    regime: dados.regime,
+    cargaHorariaSemanal: dados.cargaHorariaSemanal ? Math.round(dados.cargaHorariaSemanal) : undefined,
+    salarioBase: dados.salarioBase !== undefined ? arredondar2(dados.salarioBase) : undefined,
+    exigeConselho: dados.exigeConselho,
+    ativo: dados.ativo,
+    updatedAt: agora,
+    ...(cargoId ? {} : { createdBy: user.uid, createdAt: agora }),
+  });
 
-    if (cargoId) {
-      await updateDoc(doc(db, 'cargos_vagas', id), {
-        ...payloadBase,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(doc(db, 'cargos_vagas', id), {
-        ...payloadBase,
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    invalidateRepoCache('cargos_vagas');
-    await registrarAuditoriaLGPD({
-      acao: cargoId ? 'atualizar' : 'criar',
-      entidade: 'cargos_vagas',
-      entidadeId: id,
-      resumo: `${cargoId ? 'Atualizado' : 'Cadastrado'} cargo ${dados.nome} (${dados.totalVagas} vagas)`,
-    });
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, cargoId ? OperationType.UPDATE : OperationType.CREATE, path);
-  }
+  await gasUpsertRecord('cargos_vagas', id, payloadBase, Boolean(cargoId));
+  invalidateRepoCache('cargos_vagas');
+  await registrarAuditoriaLGPD({
+    acao: cargoId ? 'atualizar' : 'criar',
+    entidade: 'cargos_vagas',
+    entidadeId: id,
+    resumo: `${cargoId ? 'Atualizado' : 'Cadastrado'} cargo ${dados.nome} (${dados.totalVagas} vagas)`,
+  });
+  return id;
 }
 
 export async function listarSolicitacoes(
@@ -606,7 +568,6 @@ export async function listarSolicitacoes(
   max = 150,
   forceRefresh = false
 ): Promise<SolicitacaoPleito[]> {
-  const path = 'solicitacoes';
   const cacheKey = `solicitacoes:${secretariaFiltro ?? '*'}:${max}`;
   if (!forceRefresh && !secretariaFiltro) {
     const superset = getSupersetCachedArray<SolicitacaoPleito>('solicitacoes:*', max);
@@ -616,19 +577,13 @@ export async function listarSolicitacoes(
     cacheKey,
     TTL_PADRAO_MS,
     async () => {
-      try {
-        const constraints: QueryConstraint[] = [];
-        if (secretariaFiltro) {
-          constraints.push(where('secretaria', '==', secretariaFiltro));
-        }
-        constraints.push(limit(max));
-        const snap = await getDocsComFallbackCache(query(collection(db, path), ...constraints));
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as SolicitacaoPleito) }))
-          .sort((a, b) => b.dataSolicitacao.localeCompare(a.dataSolicitacao));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
+      const todas = await lerColecaoGasComFallbackOffline<SolicitacaoPleito>('solicitacoes');
+      const filtradas = secretariaFiltro
+        ? todas.filter((s) => s.secretaria === secretariaFiltro)
+        : todas;
+      return filtradas
+        .sort((a, b) => (b.dataSolicitacao || '').localeCompare(a.dataSolicitacao || ''))
+        .slice(0, max);
     },
     forceRefresh,
     { fetchedLimit: max, isComplete: (data) => data.length < max }
@@ -639,20 +594,13 @@ export async function listarItensSolicitacao(
   solicitacaoId: string,
   forceRefresh = false
 ): Promise<ItemSolicitacao[]> {
-  const path = `solicitacoes/${solicitacaoId}/itens`;
-  return getCachedOrFetch(
-    `solicitacoes_itens:${solicitacaoId}`,
+  const todosItens = await getCachedOrFetch<ItemSolicitacao[]>(
+    'solicitacoes_itens:all',
     TTL_PADRAO_MS,
-    async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(100)));
-        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as ItemSolicitacao) }));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    },
+    async () => lerColecaoGasComFallbackOffline<ItemSolicitacao>('solicitacoes_itens'),
     forceRefresh
   );
+  return todosItens.filter((item) => item.solicitacaoId === solicitacaoId);
 }
 
 export async function salvarSolicitacaoComItens(params: {
@@ -662,69 +610,66 @@ export async function salvarSolicitacaoComItens(params: {
 }): Promise<string> {
   const user = exigirUsuarioAutenticado();
   const id = params.solicitacaoId || gerarIdSeguro('sol');
-  const path = `solicitacoes/${id}`;
-  const totalSolicitado = params.itens.reduce((acc, item) => acc + Math.max(0, item.quantidadeSolicitada), 0);
+  const agora = agoraISO();
+  const totalSolicitado = params.itens.reduce(
+    (acc, item) => acc + Math.max(0, item.quantidadeSolicitada),
+    0
+  );
 
-  try {
-    const payloadCabecalho = limparUndefined({
-      protocolo: params.cabecalho.protocolo.trim().slice(0, 60),
-      seiNup: params.cabecalho.seiNup?.trim().slice(0, 60),
-      secretaria: params.cabecalho.secretaria.trim().slice(0, 160),
-      solicitante: params.cabecalho.solicitante?.trim().slice(0, 160),
-      justificativa: params.cabecalho.justificativa?.trim().slice(0, 2000),
-      dataSolicitacao: params.cabecalho.dataSolicitacao,
-      status: params.cabecalho.status,
-      totalSolicitado,
-    });
+  const ops: GasBatchOperation[] = [
+    {
+      colecao: 'solicitacoes',
+      id,
+      merge: Boolean(params.solicitacaoId),
+      record: limparUndefined({
+        protocolo: params.cabecalho.protocolo.trim().slice(0, 60),
+        seiNup: params.cabecalho.seiNup?.trim().slice(0, 60),
+        secretaria: params.cabecalho.secretaria.trim().slice(0, 160),
+        solicitante: params.cabecalho.solicitante?.trim().slice(0, 160),
+        justificativa: params.cabecalho.justificativa?.trim().slice(0, 2000),
+        dataSolicitacao: params.cabecalho.dataSolicitacao,
+        status: params.cabecalho.status,
+        totalSolicitado,
+        updatedAt: agora,
+        ...(params.solicitacaoId ? {} : { createdBy: user.uid, createdAt: agora }),
+      }),
+    },
+  ];
 
-    if (params.solicitacaoId) {
-      await updateDoc(doc(db, 'solicitacoes', id), {
-        ...payloadCabecalho,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(doc(db, 'solicitacoes', id), {
-        ...payloadCabecalho,
+  for (const item of params.itens) {
+    const itemId = gerarIdSeguro('item');
+    ops.push({
+      colecao: 'solicitacoes_itens',
+      id: itemId,
+      merge: false,
+      record: limparUndefined({
+        solicitacaoId: id,
+        cargoId: item.cargoId,
+        cargoNome: item.cargoNome.trim().slice(0, 180),
+        quantidadeSolicitada: Math.max(1, Math.round(item.quantidadeSolicitada)),
+        quantidadeAtendida: Math.max(0, Math.round(item.quantidadeAtendida)),
+        tipoProvimento: item.tipoProvimento,
+        observacao: item.observacao?.trim().slice(0, 500),
         createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    for (const item of params.itens) {
-      const itemId = gerarIdSeguro('item');
-      await setDoc(
-        doc(db, 'solicitacoes', id, 'itens', itemId),
-        limparUndefined({
-          solicitacaoId: id,
-          cargoId: item.cargoId,
-          cargoNome: item.cargoNome.trim().slice(0, 180),
-          quantidadeSolicitada: Math.max(1, Math.round(item.quantidadeSolicitada)),
-          quantidadeAtendida: Math.max(0, Math.round(item.quantidadeAtendida)),
-          tipoProvimento: item.tipoProvimento,
-          observacao: item.observacao?.trim().slice(0, 500),
-          createdBy: user.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
-    }
-
-    invalidateRepoCache('solicitacoes', 'solicitacoes_itens');
-    await registrarAuditoriaLGPD({
-      acao: params.solicitacaoId ? 'atualizar' : 'criar',
-      entidade: 'solicitacoes',
-      entidadeId: id,
-      resumo: `Pleito ${params.cabecalho.protocolo} (${params.cabecalho.secretaria}) — ${totalSolicitado} vaga(s)`,
+        createdAt: agora,
+        updatedAt: agora,
+      }),
     });
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
   }
+
+  await gasBatchUpsert(ops);
+  invalidateRepoCache('solicitacoes', 'solicitacoes_itens');
+  await registrarAuditoriaLGPD({
+    acao: params.solicitacaoId ? 'atualizar' : 'criar',
+    entidade: 'solicitacoes',
+    entidadeId: id,
+    resumo: `Pleito ${params.cabecalho.protocolo} (${params.cabecalho.secretaria}) — ${totalSolicitado} vaga(s)`,
+  });
+  return id;
 }
 
 // =============================================================================
-// 4. CANDIDATOS, ÍNDICE DE METADADOS (1 LEITURA), PAGINAÇÃO & PONTE SGEP
+// 4. CANDIDATOS, ÍNDICE DE METADADOS, PAGINAÇÃO & PONTE SGEP
 // =============================================================================
 
 export interface IndiceCargoResumo {
@@ -843,16 +788,7 @@ function serializarIndiceCompacto(indice: IndiceConcursosResumo): string {
       cg: ed.cargos.map((cg) => [cg.nome, cg.total, cg.aguardando, cg.convocados, cg.empossados]),
     })),
   };
-  let json = JSON.stringify(compacto);
-  if (json.length > 38500) {
-    // Trunca cargos excedentes apenas em cenários extremos para respeitar maxLength 40000
-    const reduzido = {
-      ...compacto,
-      ed: compacto.ed.map((e) => ({ ...e, cg: e.cg.slice(0, 60) })),
-    };
-    json = JSON.stringify(reduzido).slice(0, 38500);
-  }
-  return json;
+  return JSON.stringify(compacto);
 }
 
 function deserializarIndiceCompacto(texto?: string): IndiceConcursosResumo | null {
@@ -904,24 +840,10 @@ export async function obterIndiceConcursos(
     TTL_LONGO_MS,
     async () => {
       try {
-        const ref = doc(db, 'configuracoes_rh', 'indice_concursos');
-        let snap;
-        try {
-          snap = await getDoc(ref);
-        } catch (err) {
-          if (isFirestoreQuotaError(err)) {
-            try {
-              snap = await getDocFromCache(ref);
-            } catch {
-              return null;
-            }
-          } else {
-            return null;
-          }
-        }
-        if (!snap.exists()) return null;
-        const data = snap.data() as ConfiguracaoRH;
-        return deserializarIndiceCompacto(data.textoConteudo);
+        const cfgs = await listarConfiguracoesRH(forceRefresh);
+        const item = cfgs.indice_concursos;
+        if (!item?.textoConteudo) return null;
+        return deserializarIndiceCompacto(item.textoConteudo);
       } catch {
         return null;
       }
@@ -932,26 +854,21 @@ export async function obterIndiceConcursos(
 }
 
 export async function salvarIndiceConcursos(indice: IndiceConcursosResumo): Promise<void> {
-  const user = auth.currentUser;
+  const user = getCurrentUser();
   if (!user) return;
   try {
-    const ref = doc(db, 'configuracoes_rh', 'indice_concursos');
-    const snap = await getDoc(ref);
-    const payload = {
-      chave: 'indice_concursos' as const,
-      titulo: 'Índice de Metadados de Concursos (Cache Rápido)',
-      textoConteudo: serializarIndiceCompacto(indice),
-      updatedBy: user.uid,
-    };
-    if (snap.exists()) {
-      await updateDoc(ref, { ...payload, updatedAt: serverTimestamp() });
-    } else {
-      await setDoc(ref, {
-        ...payload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await gasUpsertRecord(
+      'configuracoes_rh',
+      'indice_concursos',
+      {
+        chave: 'indice_concursos',
+        titulo: 'Índice de Metadados de Concursos (Cache Rápido)',
+        textoConteudo: serializarIndiceCompacto(indice),
+        updatedBy: user.uid,
+        updatedAt: agoraISO(),
+      },
+      true
+    );
     repoCache.set(INDICE_CONCURSOS_IDB_KEY, {
       data: indice,
       expiresAt: Date.now() + TTL_LONGO_MS,
@@ -972,7 +889,6 @@ export async function obterContagensDashboardConcursos(forceRefresh = false): Pr
     'dashboard_counts:concursos',
     TTL_MEDIO_MS,
     async () => {
-      // 1. Tenta ler 1 único documento de índice (custo: 1 leitura)
       const indice = await obterIndiceConcursos(forceRefresh);
       if (indice && indice.totalCandidatos > 0) {
         return {
@@ -983,7 +899,6 @@ export async function obterContagensDashboardConcursos(forceRefresh = false): Pr
         };
       }
 
-      // 2. Se já existe cache local completo no navegador (custo: 0 leituras)
       const localFull = await lerCacheLocal<Candidato[]>(CANDIDATOS_FULL_IDB_KEY);
       if (localFull && Array.isArray(localFull.data) && localFull.data.length > 0) {
         const resumo = gerarIndiceConcursosDeLista(localFull.data, localFull.version);
@@ -995,22 +910,14 @@ export async function obterContagensDashboardConcursos(forceRefresh = false): Pr
         };
       }
 
-      // 3. Usa agregação getCountFromServer do Firestore (1 leitura por 1.000 docs em vez de ler todos os docs!)
-      try {
-        const colRef = collection(db, 'candidatos');
-        const [totSnap, convSnap] = await Promise.all([
-          getCountFromServer(colRef),
-          getCountFromServer(query(colRef, where('convocado', '==', true))),
-        ]);
-        return {
-          totalCandidatos: totSnap.data().count,
-          totalConvocados: convSnap.data().count,
-          totalEmpossados: 0,
-          origem: 'count_server' as const,
-        };
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, 'candidatos');
-      }
+      const todos = await listarCandidatos(15000, forceRefresh);
+      const resumo = gerarIndiceConcursosDeLista(todos);
+      return {
+        totalCandidatos: resumo.totalCandidatos,
+        totalConvocados: resumo.totalConvocados,
+        totalEmpossados: resumo.totalEmpossados,
+        origem: 'count_server' as const,
+      };
     },
     forceRefresh
   );
@@ -1040,161 +947,84 @@ export async function obterCandidatosCacheCompletoLocal(
 
 export interface ResultadoCandidatosPaginado {
   itens: Candidato[];
-  cursor: QueryDocumentSnapshot<DocumentData> | null;
+  cursor: number | null;
   temMais: boolean;
-  origem: 'cache_local' | 'firestore';
+  origem: 'cache_local' | 'sheets';
 }
 
-/**
- * Consulta sob demanda altamente econômica em cota:
- * - Reaproveita cache completo versionado do IndexedDB (0 leituras) quando já sincronizado.
- * - Sem cache completo, busca APENAS o Cargo, Edital, Convocados ou página de 50 registros no Firestore
- *   (usando filtros de campo único que NÃO exigem índice composto).
- */
 export async function listarCandidatosPorFiltro(params: {
   editalCodigo?: string;
   cargoNome?: string;
   apenasConvocados?: boolean;
   pageSize?: number;
-  cursorDoc?: QueryDocumentSnapshot<DocumentData> | null;
+  cursorDoc?: number | null;
   forceRefresh?: boolean;
 }): Promise<ResultadoCandidatosPaginado> {
-  const path = 'candidatos';
   const pageSize = params.pageSize ?? 50;
+  const offset = typeof params.cursorDoc === 'number' && params.cursorDoc > 0 ? params.cursorDoc : 0;
 
-  if (!params.forceRefresh && !params.cursorDoc) {
-    const indice = await obterIndiceConcursos(false);
-    const fullLocal = await obterCandidatosCacheCompletoLocal(indice?.syncVersion);
-    if (fullLocal) {
-      let filtrados = fullLocal;
-      if (params.apenasConvocados) {
-        filtrados = filtrados.filter(
-          (c) =>
-            Boolean(c.convocado) ||
-            c.status === 'convocado' ||
-            c.status === 'compareceu' ||
-            c.status === 'nao_compareceu' ||
-            c.status === 'desistente' ||
-            c.status === 'documentacao_pendente' ||
-            c.status === 'apto_posse' ||
-            c.status === 'empossado' ||
-            c.status === 'eliminado'
-        );
-      }
-      if (params.editalCodigo) {
-        filtrados = filtrados.filter(
-          (c) => (c.editalCodigo || 'Sem edital informado').trim() === params.editalCodigo?.trim()
-        );
-      }
-      if (params.cargoNome) {
-        filtrados = filtrados.filter(
-          (c) => (c.cargoNome || 'Cargo não informado').trim() === params.cargoNome?.trim()
-        );
-      }
-      return {
-        itens: filtrados,
-        cursor: null,
-        temMais: false,
-        origem: 'cache_local',
-      };
-    }
+  const indice = !params.forceRefresh ? await obterIndiceConcursos(false) : null;
+  let base = !params.forceRefresh
+    ? await obterCandidatosCacheCompletoLocal(indice?.syncVersion)
+    : null;
+  let origem: 'cache_local' | 'sheets' = 'cache_local';
+
+  if (!base) {
+    base = await listarCandidatos(15000, Boolean(params.forceRefresh));
+    origem = 'sheets';
   }
 
-  try {
-    const colRef = collection(db, path);
+  let filtrados = base;
+  if (params.apenasConvocados) {
+    filtrados = filtrados.filter(
+      (c) =>
+        Boolean(c.convocado) ||
+        c.status === 'convocado' ||
+        c.status === 'compareceu' ||
+        c.status === 'nao_compareceu' ||
+        c.status === 'desistente' ||
+        c.status === 'documentacao_pendente' ||
+        c.status === 'apto_posse' ||
+        c.status === 'empossado' ||
+        c.status === 'eliminado'
+    );
+  }
+  if (params.editalCodigo) {
+    filtrados = filtrados.filter(
+      (c) => (c.editalCodigo || 'Sem edital informado').trim() === params.editalCodigo?.trim()
+    );
+  }
+  if (params.cargoNome) {
+    filtrados = filtrados.filter(
+      (c) => (c.cargoNome || 'Cargo não informado').trim() === params.cargoNome?.trim()
+    );
+  }
 
-    // Caso 1: Convocados ativos (para Pauta do Dia, Radar 10d e Histórico na tela Convocações)
-    if (params.apenasConvocados) {
-      const cacheKey = 'candidatos_convocados:all';
-      const itens = await getCachedOrFetch<Candidato[]>(
-        cacheKey,
-        TTL_PADRAO_MS,
-        async () => {
-          const snap = await getDocsComFallbackCache(
-            query(colRef, where('convocado', '==', true), limit(1000))
-          );
-          return snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Candidato) }))
-            .sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999));
-        },
-        Boolean(params.forceRefresh)
-      );
-      return { itens, cursor: null, temMais: false, origem: 'firestore' };
-    }
-
-    // Caso 2: Filtro por Cargo (mais seletivo — normalmente 20 a 300 candidatos, sem índice composto!)
-    if (params.cargoNome) {
-      const cargoKey = `candidatos_cargo:${params.cargoNome.toLowerCase()}`;
-      const doCargo = await getCachedOrFetch<Candidato[]>(
-        cargoKey,
-        TTL_LONGO_MS,
-        async () => {
-          const snap = await getDocsComFallbackCache(
-            query(colRef, where('cargoNome', '==', params.cargoNome), limit(1500))
-          );
-          return snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Candidato) }))
-            .sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999));
-        },
-        Boolean(params.forceRefresh)
-      );
-      const filtrados = params.editalCodigo
-        ? doCargo.filter(
-            (c) => (c.editalCodigo || 'Sem edital informado').trim() === params.editalCodigo?.trim()
-          )
-        : doCargo;
-      return { itens: filtrados, cursor: null, temMais: false, origem: 'firestore' };
-    }
-
-    // Caso 3: Filtro apenas por Edital (paginado com startAfter — sem índice composto!)
-    if (params.editalCodigo) {
-      const constraints: QueryConstraint[] = [where('editalCodigo', '==', params.editalCodigo)];
-      if (params.cursorDoc) {
-        constraints.push(startAfter(params.cursorDoc));
-      }
-      constraints.push(limit(pageSize));
-      const snap = await getDocsComFallbackCache(query(colRef, ...constraints));
-      const itens = snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Candidato) }))
-        .sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999));
-      return {
-        itens,
-        cursor: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
-        temMais: snap.docs.length === pageSize,
-        origem: 'firestore',
-      };
-    }
-
-    // Caso 4: Sem filtro — paginação real de 50 em 50 por documentId()
-    const constraints: QueryConstraint[] = [orderBy(documentId())];
-    if (params.cursorDoc) {
-      constraints.push(startAfter(params.cursorDoc));
-    }
-    constraints.push(limit(pageSize));
-    const snap = await getDocsComFallbackCache(query(colRef, ...constraints));
-    const itens = snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Candidato) }))
-      .sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999));
+  if (params.apenasConvocados || params.cargoNome || origem === 'cache_local') {
     return {
-      itens,
-      cursor: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
-      temMais: snap.docs.length === pageSize,
-      origem: 'firestore',
+      itens: filtrados,
+      cursor: null,
+      temMais: false,
+      origem,
     };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
   }
+
+  const slice = filtrados.slice(offset, offset + pageSize);
+  const nextOffset = offset + slice.length;
+  const temMais = nextOffset < filtrados.length;
+  return {
+    itens: slice,
+    cursor: temMais ? nextOffset : null,
+    temMais,
+    origem,
+  };
 }
 
 export async function listarCandidatos(max = 8000, forceRefresh = false): Promise<Candidato[]> {
-  const path = 'candidatos';
-  const PAGE_SIZE = 2000;
-
   if (!forceRefresh) {
     const superset = getSupersetCachedArray<Candidato>('candidatos', max);
     if (superset) return superset;
 
-    // Verifica versão remota em 1 leitura e reaproveita o snapshot completo do IndexedDB (0 leituras em candidatos!)
     const indiceRemoto = await obterIndiceConcursos(false);
     const localFull = await obterCandidatosCacheCompletoLocal(indiceRemoto?.syncVersion);
     if (localFull) {
@@ -1206,49 +1036,25 @@ export async function listarCandidatos(max = 8000, forceRefresh = false): Promis
     `candidatos:${max}`,
     TTL_LONGO_MS,
     async () => {
-      try {
-        const colRef = collection(db, path);
-        const todos: Candidato[] = [];
-        let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+      const todos = await lerColecaoGasComFallbackOffline<Candidato>('candidatos');
+      const ordenados = todos
+        .sort((a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999))
+        .slice(0, max);
 
-        while (todos.length < max) {
-          const restante = Math.min(PAGE_SIZE, max - todos.length);
-          const snap: QuerySnapshot<DocumentData> = cursor
-            ? await getDocsComFallbackCache(
-                query(colRef, orderBy(documentId()), startAfter(cursor), limit(restante))
-              )
-            : await getDocsComFallbackCache(query(colRef, orderBy(documentId()), limit(restante)));
-
-          if (snap.empty) break;
-          for (const d of snap.docs) {
-            todos.push({ id: d.id, ...(d.data() as Candidato) });
-          }
-          if (snap.docs.length < restante) break;
-          cursor = snap.docs[snap.docs.length - 1];
+      if (max >= 2000 && ordenados.length > 0) {
+        const indiceAtual = await obterIndiceConcursos(false);
+        const versao =
+          indiceAtual && indiceAtual.totalCandidatos === ordenados.length
+            ? indiceAtual.syncVersion
+            : `v_${Date.now().toString(36)}`;
+        void salvarCacheLocal(CANDIDATOS_FULL_IDB_KEY, ordenados, versao);
+        if (!indiceAtual || indiceAtual.totalCandidatos !== ordenados.length) {
+          const novoIndice = gerarIndiceConcursosDeLista(ordenados, versao);
+          void salvarIndiceConcursos(novoIndice);
         }
-
-        const ordenados = todos.sort(
-          (a, b) => (a.posicaoAmpla ?? 999999) - (b.posicaoAmpla ?? 999999)
-        );
-
-        // Salva snapshot completo versionado no IndexedDB e atualiza índice de 1 documento
-        if (max >= 2000 && ordenados.length > 0) {
-          const indiceAtual = await obterIndiceConcursos(false);
-          const versao =
-            indiceAtual && indiceAtual.totalCandidatos === ordenados.length
-              ? indiceAtual.syncVersion
-              : `v_${Date.now().toString(36)}`;
-          void salvarCacheLocal(CANDIDATOS_FULL_IDB_KEY, ordenados, versao);
-          if (!indiceAtual || indiceAtual.totalCandidatos !== ordenados.length) {
-            const novoIndice = gerarIndiceConcursosDeLista(ordenados, versao);
-            void salvarIndiceConcursos(novoIndice);
-          }
-        }
-
-        return ordenados;
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
       }
+
+      return ordenados;
     },
     forceRefresh,
     { fetchedLimit: max, isComplete: (data) => data.length < max, persistInIdb: false }
@@ -1275,73 +1081,59 @@ export async function salvarCandidato(
   }
 
   const id = candidatoId || gerarIdSeguro('cand');
-  const path = `candidatos/${id}`;
+  const agora = agoraISO();
 
-  try {
-    const payload = limparUndefined({
-      editalCodigo: dados.editalCodigo.trim().slice(0, 160),
-      inscricao: dados.inscricao?.trim().slice(0, 40),
-      nome: dados.nome.trim().slice(0, 180),
-      cpf: cpfLimpo,
-      cpfMascarado: mascararCPF(cpfLimpo),
-      rg: dados.rg?.trim().slice(0, 30),
-      dataNascimento: dados.dataNascimento?.trim().slice(0, 10),
-      sexo: dados.sexo?.trim().slice(0, 20),
-      email: dados.email?.trim().slice(0, 180),
-      telefone: dados.telefone?.trim().slice(0, 40),
-      endereco: dados.endereco?.trim().slice(0, 300),
-      cargoId: dados.cargoId?.trim().slice(0, 128),
-      cargoNome: dados.cargoNome.trim().slice(0, 180),
-      posicaoAmpla: dados.posicaoAmpla,
-      posicaoCotaRacial: dados.posicaoCotaRacial,
-      posicaoPcd: dados.posicaoPcd,
-      notaFinal: dados.notaFinal,
-      status: dados.status,
-      convocado: dados.convocado,
-      compareceu: dados.compareceu,
-      naoCompareceu: dados.naoCompareceu,
-      documentacaoOk: dados.documentacaoOk,
-      exameMedicoOk: dados.exameMedicoOk,
-      tipoConvocacao: dados.tipoConvocacao,
-      processoSolicitacao: dados.processoSolicitacao?.trim().slice(0, 80),
-      seiNup: dados.seiNup?.trim().slice(0, 60),
-      secretariaDestino: dados.secretariaDestino?.trim().slice(0, 160),
-      numeracaoConvocacao: dados.numeracaoConvocacao?.trim().slice(0, 60),
-      eventoComparecimento: dados.eventoComparecimento?.trim().slice(0, 120),
-      observacoes: dados.observacoes?.trim().slice(0, 2000),
-    });
+  const payload = limparUndefined({
+    editalCodigo: dados.editalCodigo.trim().slice(0, 160),
+    inscricao: dados.inscricao?.trim().slice(0, 40),
+    nome: dados.nome.trim().slice(0, 180),
+    cpf: cpfLimpo,
+    cpfMascarado: mascararCPF(cpfLimpo),
+    rg: dados.rg?.trim().slice(0, 30),
+    dataNascimento: dados.dataNascimento?.trim().slice(0, 10),
+    sexo: dados.sexo?.trim().slice(0, 20),
+    email: dados.email?.trim().slice(0, 180),
+    telefone: dados.telefone?.trim().slice(0, 40),
+    endereco: dados.endereco?.trim().slice(0, 300),
+    cargoId: dados.cargoId?.trim().slice(0, 128),
+    cargoNome: dados.cargoNome.trim().slice(0, 180),
+    posicaoAmpla: dados.posicaoAmpla,
+    posicaoCotaRacial: dados.posicaoCotaRacial,
+    posicaoPcd: dados.posicaoPcd,
+    notaFinal: dados.notaFinal,
+    status: dados.status,
+    convocado: dados.convocado,
+    compareceu: dados.compareceu,
+    naoCompareceu: dados.naoCompareceu,
+    documentacaoOk: dados.documentacaoOk,
+    exameMedicoOk: dados.exameMedicoOk,
+    tipoConvocacao: dados.tipoConvocacao,
+    processoSolicitacao: dados.processoSolicitacao?.trim().slice(0, 80),
+    seiNup: dados.seiNup?.trim().slice(0, 60),
+    secretariaDestino: dados.secretariaDestino?.trim().slice(0, 160),
+    numeracaoConvocacao: dados.numeracaoConvocacao?.trim().slice(0, 60),
+    eventoComparecimento: dados.eventoComparecimento?.trim().slice(0, 120),
+    observacoes: dados.observacoes?.trim().slice(0, 2000),
+    updatedAt: agora,
+    ...(candidatoId ? {} : { createdBy: user.uid, createdAt: agora }),
+  });
 
-    if (candidatoId) {
-      await updateDoc(doc(db, 'candidatos', id), {
-        ...payload,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(doc(db, 'candidatos', id), {
-        ...payload,
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
+  await gasUpsertRecord('candidatos', id, payload, Boolean(candidatoId));
 
-    patchCandidatoInCache(
-      id,
-      payload as Partial<Candidato>,
-      candidatoId
-        ? undefined
-        : ({ id, ...(payload as Omit<Candidato, 'id'>), createdBy: user.uid } as Candidato)
-    );
-    await registrarAuditoriaLGPD({
-      acao: candidatoId ? 'atualizar' : 'criar',
-      entidade: 'candidatos',
-      entidadeId: id,
-      resumo: `${candidatoId ? 'Atualizado' : 'Cadastrado'} candidato ${dados.nome} (${dados.cargoNome})`,
-    });
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, candidatoId ? OperationType.UPDATE : OperationType.CREATE, path);
-  }
+  patchCandidatoInCache(
+    id,
+    payload as Partial<Candidato>,
+    candidatoId
+      ? undefined
+      : ({ id, ...(payload as Omit<Candidato, 'id'>), createdBy: user.uid } as Candidato)
+  );
+  await registrarAuditoriaLGPD({
+    acao: candidatoId ? 'atualizar' : 'criar',
+    entidade: 'candidatos',
+    entidadeId: id,
+    resumo: `${candidatoId ? 'Atualizado' : 'Cadastrado'} candidato ${dados.nome} (${dados.cargoNome})`,
+  });
+  return id;
 }
 
 export interface AtualizacaoConvocacaoInput {
@@ -1400,7 +1192,6 @@ export async function atualizarDadosConvocacaoCandidato(params: {
     throw new Error('O nome do cargo deve conter ao menos 2 caracteres.');
   }
 
-  const path = `candidatos/${params.candidatoId}`;
   const patch: Partial<Candidato> = {
     status: params.dados.status,
     convocado: params.dados.convocado,
@@ -1419,26 +1210,26 @@ export async function atualizarDadosConvocacaoCandidato(params: {
     observacoes: params.dados.observacoes.trim().slice(0, 2000),
   };
 
-  const firestorePayload: Record<string, unknown> = {
+  const payloadGas: Record<string, unknown> = {
     ...patch,
-    updatedAt: serverTimestamp(),
+    updatedAt: agoraISO(),
   };
 
   if (nomeEditado) {
     patch.nome = nomeEditado.slice(0, 180);
-    firestorePayload.nome = patch.nome;
+    payloadGas.nome = patch.nome;
   }
   if (editalEditado) {
     patch.editalCodigo = editalEditado.slice(0, 160);
-    firestorePayload.editalCodigo = patch.editalCodigo;
+    payloadGas.editalCodigo = patch.editalCodigo;
   }
   if (cargoEditado) {
     patch.cargoNome = cargoEditado.slice(0, 180);
-    firestorePayload.cargoNome = patch.cargoNome;
+    payloadGas.cargoNome = patch.cargoNome;
   }
   if (params.dados.inscricao !== undefined) {
     patch.inscricao = params.dados.inscricao.trim().slice(0, 40);
-    firestorePayload.inscricao = patch.inscricao;
+    payloadGas.inscricao = patch.inscricao;
   }
 
   const aplicarIntOpcional = (
@@ -1448,11 +1239,11 @@ export async function atualizarDadosConvocacaoCandidato(params: {
     if (valor === undefined) return;
     if (valor === null || !Number.isFinite(valor) || valor <= 0) {
       patch[campo] = undefined;
-      firestorePayload[campo] = deleteField();
+      payloadGas[campo] = null;
     } else {
       const limpo = Math.max(0, Math.min(1000000, Math.round(valor)));
       patch[campo] = limpo;
-      firestorePayload[campo] = limpo;
+      payloadGas[campo] = limpo;
     }
   };
 
@@ -1461,82 +1252,63 @@ export async function atualizarDadosConvocacaoCandidato(params: {
   aplicarIntOpcional('posicaoPcd', params.dados.posicaoPcd);
 
   if (params.dados.notaFinal !== undefined) {
-    if (params.dados.notaFinal === null || !Number.isFinite(params.dados.notaFinal) || params.dados.notaFinal < 0) {
+    if (
+      params.dados.notaFinal === null ||
+      !Number.isFinite(params.dados.notaFinal) ||
+      params.dados.notaFinal < 0
+    ) {
       patch.notaFinal = undefined;
-      firestorePayload.notaFinal = deleteField();
+      payloadGas.notaFinal = null;
     } else {
       const limpo = Math.max(0, Math.min(10000, arredondar2(params.dados.notaFinal)));
       patch.notaFinal = limpo;
-      firestorePayload.notaFinal = limpo;
+      payloadGas.notaFinal = limpo;
     }
   }
 
-  try {
-    await updateDoc(doc(db, 'candidatos', params.candidatoId), firestorePayload);
-
-    patchCandidatoInCache(params.candidatoId, patch);
-    await registrarAuditoriaLGPD({
-      acao: 'atualizar',
-      entidade: 'candidatos',
-      entidadeId: params.candidatoId,
-      resumo: `Editado cadastro/convocação no mapa de vagas para ${patch.nome || params.candidatoNome} (${patch.status})`,
-    });
-    return patch;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  await gasUpsertRecord('candidatos', params.candidatoId, payloadGas, true);
+  patchCandidatoInCache(params.candidatoId, patch);
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'candidatos',
+    entidadeId: params.candidatoId,
+    resumo: `Editado cadastro/convocação no mapa de vagas para ${patch.nome || params.candidatoNome} (${patch.status})`,
+  });
+  return patch;
 }
 
-/**
- * Fluxo corrigido da macro legada de Convocação:
- * Cria o expediente em `documentos_rh` e, se o tipo for Convocação, vincula automaticamente
- * processo, secretaria, numeração e evento no candidato.
- */
 export async function emitirDocumentoComVinculoCandidato(params: {
   documento: Omit<DocumentoRH, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>;
   candidato?: Candidato;
 }): Promise<string> {
   const user = exigirUsuarioAutenticado();
   const docId = gerarIdSeguro('docrh');
-  const path = `documentos_rh/${docId}`;
+  const agora = agoraISO();
 
-  try {
-    const batch = writeBatch(db);
-    batch.set(
-      doc(db, 'documentos_rh', docId),
-      limparUndefined({
+  const ops: GasBatchOperation[] = [
+    {
+      colecao: 'documentos_rh',
+      id: docId,
+      merge: false,
+      record: limparUndefined({
         ...params.documento,
         createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
+        createdAt: agora,
+        updatedAt: agora,
+      }),
+    },
+  ];
 
-    if (params.candidato?.id && ehTipoDocumentoConvocacao(params.documento.tipoDocumento)) {
-      const temporaria = ehConvocacaoTemporaria(params.documento.tipoDocumento);
-      batch.update(
-        doc(db, 'candidatos', params.candidato.id),
-        limparUndefined({
-          convocado: true,
-          status: 'convocado',
-          tipoConvocacao: temporaria ? 'temporaria' : 'efetiva',
-          processoSolicitacao: params.documento.processoSolicitacao || params.documento.seiNup,
-          seiNup: params.documento.seiNup,
-          secretariaDestino: params.documento.secretaria,
-          numeracaoConvocacao: params.documento.numero
-            ? `${params.documento.numero}/${params.documento.ano}`
-            : undefined,
-          eventoComparecimento: params.documento.eventoComparecimento,
-          updatedAt: serverTimestamp(),
-        })
-      );
-    }
-
-    await batch.commit();
-    invalidateRepoCache('documentos_rh');
-    if (params.candidato?.id && ehTipoDocumentoConvocacao(params.documento.tipoDocumento)) {
-      const temporaria = ehConvocacaoTemporaria(params.documento.tipoDocumento);
-      patchCandidatoInCache(params.candidato.id, {
+  const ehConv = Boolean(
+    params.candidato?.id && ehTipoDocumentoConvocacao(params.documento.tipoDocumento)
+  );
+  if (ehConv && params.candidato?.id) {
+    const temporaria = ehConvocacaoTemporaria(params.documento.tipoDocumento);
+    ops.push({
+      colecao: 'candidatos',
+      id: params.candidato.id,
+      merge: true,
+      record: limparUndefined({
         convocado: true,
         status: 'convocado',
         tipoConvocacao: temporaria ? 'temporaria' : 'efetiva',
@@ -1547,34 +1319,48 @@ export async function emitirDocumentoComVinculoCandidato(params: {
           ? `${params.documento.numero}/${params.documento.ano}`
           : undefined,
         eventoComparecimento: params.documento.eventoComparecimento,
-      });
-    }
-    await registrarAuditoriaLGPD({
-      acao: 'criar',
-      entidade: 'documentos_rh',
-      entidadeId: docId,
-      resumo: `Emitido ${params.documento.tipoDocumento} (${params.documento.assunto})`,
+        updatedAt: agora,
+      }),
     });
-    return docId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
   }
+
+  await gasBatchUpsert(ops);
+  invalidateRepoCache('documentos_rh');
+
+  if (ehConv && params.candidato?.id) {
+    const temporaria = ehConvocacaoTemporaria(params.documento.tipoDocumento);
+    patchCandidatoInCache(params.candidato.id, {
+      convocado: true,
+      status: 'convocado',
+      tipoConvocacao: temporaria ? 'temporaria' : 'efetiva',
+      processoSolicitacao: params.documento.processoSolicitacao || params.documento.seiNup,
+      seiNup: params.documento.seiNup,
+      secretariaDestino: params.documento.secretaria,
+      numeracaoConvocacao: params.documento.numero
+        ? `${params.documento.numero}/${params.documento.ano}`
+        : undefined,
+      eventoComparecimento: params.documento.eventoComparecimento,
+    });
+  }
+
+  await registrarAuditoriaLGPD({
+    acao: 'criar',
+    entidade: 'documentos_rh',
+    entidadeId: docId,
+    resumo: `Emitido ${params.documento.tipoDocumento} (${params.documento.assunto})`,
+  });
+  return docId;
 }
 
 export async function listarDocumentosRH(max = 200, forceRefresh = false): Promise<DocumentoRH[]> {
-  const path = 'documentos_rh';
   return getCachedOrFetch(
     `documentos_rh:${max}`,
     TTL_PADRAO_MS,
     async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as DocumentoRH) }))
-          .sort((a, b) => b.dataEmissao.localeCompare(a.dataEmissao));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
+      const lista = await lerColecaoGasComFallbackOffline<DocumentoRH>('documentos_rh');
+      return lista
+        .sort((a, b) => (b.dataEmissao || '').localeCompare(a.dataEmissao || ''))
+        .slice(0, max);
     },
     forceRefresh
   );
@@ -1584,23 +1370,19 @@ export async function vincularProtocoloDocsPmrcDocumento(
   documentoId: string,
   protocolo: string
 ): Promise<void> {
-  const path = `documentos_rh/${documentoId}`;
-  try {
-    await updateDoc(doc(db, 'documentos_rh', documentoId), {
+  exigirUsuarioAutenticado();
+  await gasUpsertRecord(
+    'documentos_rh',
+    documentoId,
+    {
       externalDocId: protocolo.trim().slice(0, 128),
-      updatedAt: serverTimestamp(),
-    });
-    invalidateRepoCache('documentos_rh');
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+      updatedAt: agoraISO(),
+    },
+    true
+  );
+  invalidateRepoCache('documentos_rh');
 }
 
-/**
- * Ponte nativa para o futuro Sistema de Estágio Probatório (SGEP):
- * Empossa o candidato, incrementa vaga ocupada no cargo e gera registro em `servidores_admissoes`
- * já com o marco legal de +36 meses.
- */
 export async function empossarCandidatoComPonteSGEP(params: {
   candidato: Candidato;
   matricula?: string;
@@ -1617,32 +1399,30 @@ export async function empossarCandidatoComPonteSGEP(params: {
   }
 
   const admissaoId = gerarIdSeguro('adm');
-  const path = `servidores_admissoes/${admissaoId}`;
+  const agora = agoraISO();
   const fimProbatorio =
     params.regimeJuridico === 'estatutario'
       ? calcularFimEstagioProbatorio(params.dataExercicio)
       : undefined;
 
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'candidatos', params.candidato.id), {
-      status: 'empossado',
-      compareceu: true,
-      naoCompareceu: false,
-      documentacaoOk: true,
-      updatedAt: serverTimestamp(),
-    });
-
-    if (params.candidato.cargoId) {
-      batch.update(doc(db, 'cargos_vagas', params.candidato.cargoId), {
-        vagasOcupadas: increment(1),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    batch.set(
-      doc(db, 'servidores_admissoes', admissaoId),
-      limparUndefined({
+  const ops: GasBatchOperation[] = [
+    {
+      colecao: 'candidatos',
+      id: params.candidato.id,
+      merge: true,
+      record: {
+        status: 'empossado',
+        compareceu: true,
+        naoCompareceu: false,
+        documentacaoOk: true,
+        updatedAt: agora,
+      },
+    },
+    {
+      colecao: 'servidores_admissoes',
+      id: admissaoId,
+      merge: false,
+      record: limparUndefined({
         candidatoId: params.candidato.id,
         nome: params.candidato.nome,
         cpf: params.candidato.cpf,
@@ -1661,36 +1441,38 @@ export async function empossarCandidatoComPonteSGEP(params: {
           params.regimeJuridico === 'estatutario' ? 'pendente_integracao' : 'nao_aplicavel',
         seiNup: params.seiNup?.trim().slice(0, 60) || params.candidato.seiNup,
         createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
+        createdAt: agora,
+        updatedAt: agora,
+      }),
+    },
+  ];
 
-    await batch.commit();
-    patchCandidatoInCache(params.candidato.id, {
-      status: 'empossado',
-      compareceu: true,
-      naoCompareceu: false,
-      documentacaoOk: true,
-    });
-    invalidateRepoCache('cargos_vagas', 'servidores_admissoes');
-    await registrarAuditoriaLGPD({
-      acao: 'integrar_sgep',
-      entidade: 'servidores_admissoes',
-      entidadeId: admissaoId,
-      resumo: `Posse registrada para ${params.candidato.nome} (${params.candidato.cargoNome}) — ponte SGEP criada`,
-    });
-    return admissaoId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  await gasBatchUpsert(ops);
+
+  if (params.candidato.cargoId) {
+    await gasIncrementField('cargos_vagas', params.candidato.cargoId, 'vagasOcupadas', 1);
   }
+
+  patchCandidatoInCache(params.candidato.id, {
+    status: 'empossado',
+    compareceu: true,
+    naoCompareceu: false,
+    documentacaoOk: true,
+  });
+  invalidateRepoCache('cargos_vagas', 'servidores_admissoes');
+  await registrarAuditoriaLGPD({
+    acao: 'integrar_sgep',
+    entidade: 'servidores_admissoes',
+    entidadeId: admissaoId,
+    resumo: `Posse registrada para ${params.candidato.nome} (${params.candidato.cargoNome}) — ponte SGEP criada`,
+  });
+  return admissaoId;
 }
 
 export async function listarServidoresAdmissoes(
   max = 200,
   forceRefresh = false
 ): Promise<ServidorAdmissao[]> {
-  const path = 'servidores_admissoes';
   if (!forceRefresh) {
     const superset = getSupersetCachedArray<ServidorAdmissao>('servidores_admissoes', max);
     if (superset) return superset;
@@ -1699,14 +1481,10 @@ export async function listarServidoresAdmissoes(
     `servidores_admissoes:${max}`,
     TTL_PADRAO_MS,
     async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as ServidorAdmissao) }))
-          .sort((a, b) => b.dataExercicio.localeCompare(a.dataExercicio));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
+      const lista = await lerColecaoGasComFallbackOffline<ServidorAdmissao>('servidores_admissoes');
+      return lista
+        .sort((a, b) => (b.dataExercicio || '').localeCompare(a.dataExercicio || ''))
+        .slice(0, max);
     },
     forceRefresh,
     { fetchedLimit: max, isComplete: (data) => data.length < max }
@@ -1718,7 +1496,6 @@ export async function listarServidoresAdmissoes(
 // =============================================================================
 
 export async function listarEstagiarios(max = 300, forceRefresh = false): Promise<Estagiario[]> {
-  const path = 'estagiarios';
   if (!forceRefresh) {
     const superset = getSupersetCachedArray<Estagiario>('estagiarios', max);
     if (superset) return superset;
@@ -1727,14 +1504,8 @@ export async function listarEstagiarios(max = 300, forceRefresh = false): Promis
     `estagiarios:${max}`,
     TTL_PADRAO_MS,
     async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Estagiario) }))
-          .sort((a, b) => a.nome.localeCompare(b.nome));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
+      const lista = await lerColecaoGasComFallbackOffline<Estagiario>('estagiarios');
+      return lista.sort((a, b) => (a.nome || '').localeCompare(b.nome || '')).slice(0, max);
     },
     forceRefresh,
     { fetchedLimit: max, isComplete: (data) => data.length < max }
@@ -1751,81 +1522,59 @@ export async function salvarEstagiario(
     throw new Error('CPF do estagiário inválido.');
   }
   const id = estagiarioId || gerarIdSeguro('est');
-  const path = `estagiarios/${id}`;
+  const agora = agoraISO();
 
-  try {
-    const payload = limparUndefined({
-      nome: dados.nome.trim().slice(0, 180),
-      cpf: cpfLimpo,
-      cpfMascarado: mascararCPF(cpfLimpo),
-      rg: dados.rg?.trim().slice(0, 30),
-      dataNascimento: dados.dataNascimento?.trim().slice(0, 10),
-      pcd: Boolean(dados.pcd),
-      email: dados.email?.trim().slice(0, 180),
-      telefone: dados.telefone?.trim().slice(0, 40),
-      endereco: dados.endereco?.trim().slice(0, 300),
-      curso: dados.curso?.trim().slice(0, 160),
-      instituicaoEnsino: dados.instituicaoEnsino?.trim().slice(0, 180),
-      nivel: dados.nivel,
-      secretaria: dados.secretaria.trim().slice(0, 160),
-      setor: dados.setor?.trim().slice(0, 160),
-      tutorId: dados.tutorId?.trim().slice(0, 128),
-      tutorNome: dados.tutorNome?.trim().slice(0, 160),
-      tipoRemuneracao: dados.tipoRemuneracao,
-      status: dados.status,
-      mesesAcumuladosCnpj: arredondar2(Math.max(0, dados.mesesAcumuladosCnpj)),
-      ultimaFolhaPonto: dados.ultimaFolhaPonto?.trim().slice(0, 10),
-      seiNup: dados.seiNup?.trim().slice(0, 60),
-      observacoes: dados.observacoes?.trim().slice(0, 2000),
-    });
+  const payload = limparUndefined({
+    nome: dados.nome.trim().slice(0, 180),
+    cpf: cpfLimpo,
+    cpfMascarado: mascararCPF(cpfLimpo),
+    rg: dados.rg?.trim().slice(0, 30),
+    dataNascimento: dados.dataNascimento?.trim().slice(0, 10),
+    pcd: Boolean(dados.pcd),
+    email: dados.email?.trim().slice(0, 180),
+    telefone: dados.telefone?.trim().slice(0, 40),
+    endereco: dados.endereco?.trim().slice(0, 300),
+    curso: dados.curso?.trim().slice(0, 160),
+    instituicaoEnsino: dados.instituicaoEnsino?.trim().slice(0, 180),
+    nivel: dados.nivel,
+    secretaria: dados.secretaria.trim().slice(0, 160),
+    setor: dados.setor?.trim().slice(0, 160),
+    tutorId: dados.tutorId?.trim().slice(0, 128),
+    tutorNome: dados.tutorNome?.trim().slice(0, 160),
+    tipoRemuneracao: dados.tipoRemuneracao,
+    status: dados.status,
+    mesesAcumuladosCnpj: arredondar2(Math.max(0, dados.mesesAcumuladosCnpj)),
+    ultimaFolhaPonto: dados.ultimaFolhaPonto?.trim().slice(0, 10),
+    seiNup: dados.seiNup?.trim().slice(0, 60),
+    observacoes: dados.observacoes?.trim().slice(0, 2000),
+    updatedAt: agora,
+    ...(estagiarioId ? {} : { createdBy: user.uid, createdAt: agora }),
+  });
 
-    if (estagiarioId) {
-      await updateDoc(doc(db, 'estagiarios', id), {
-        ...payload,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(doc(db, 'estagiarios', id), {
-        ...payload,
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    invalidateRepoCache('estagiarios');
-    await registrarAuditoriaLGPD({
-      acao: estagiarioId ? 'atualizar' : 'criar',
-      entidade: 'estagiarios',
-      entidadeId: id,
-      resumo: `${estagiarioId ? 'Atualizado' : 'Cadastrado'} estagiário ${dados.nome} (${dados.secretaria})`,
-    });
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, estagiarioId ? OperationType.UPDATE : OperationType.CREATE, path);
-  }
+  await gasUpsertRecord('estagiarios', id, payload, Boolean(estagiarioId));
+  invalidateRepoCache('estagiarios');
+  await registrarAuditoriaLGPD({
+    acao: estagiarioId ? 'atualizar' : 'criar',
+    entidade: 'estagiarios',
+    entidadeId: id,
+    resumo: `${estagiarioId ? 'Atualizado' : 'Cadastrado'} estagiário ${dados.nome} (${dados.secretaria})`,
+  });
+  return id;
 }
 
 export async function listarContratosEstagiario(
   estagiarioId: string,
   forceRefresh = false
 ): Promise<ContratoEstagio[]> {
-  const path = `estagiarios/${estagiarioId}/contratos`;
-  return getCachedOrFetch(
-    `estagiarios_contratos:${estagiarioId}`,
+  const todos = await getCachedOrFetch<ContratoEstagio[]>(
+    'estagiarios_contratos:all',
     TTL_PADRAO_MS,
-    async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(50)));
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as ContratoEstagio) }))
-          .sort((a, b) => b.dataFinal.localeCompare(a.dataFinal));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    },
+    async () => lerColecaoGasComFallbackOffline<ContratoEstagio>('contratos_estagio'),
     forceRefresh
   );
+  return todos
+    .filter((c) => c.estagiarioId === estagiarioId)
+    .sort((a, b) => (b.dataFinal || '').localeCompare(a.dataFinal || ''));
 }
 
 export async function salvarContratoEstagioERecalcular(
@@ -1835,77 +1584,57 @@ export async function salvarContratoEstagioERecalcular(
 ): Promise<{ contratoId: string; mesesAcumulados: number }> {
   const user = exigirUsuarioAutenticado();
   const id = contratoId || gerarIdSeguro('ctr');
-  const path = `estagiarios/${estagiarioId}/contratos/${id}`;
+  const agora = agoraISO();
   const prazoMeses = calcularPrazoMesesContrato(dados.dataInicio, dados.dataFinal);
 
-  try {
-    const payload = limparUndefined({
-      estagiarioId,
-      numeroContrato: dados.numeroContrato.trim().slice(0, 60),
-      tipoContrato: dados.tipoContrato,
-      dataInicio: dados.dataInicio,
-      dataFinal: dados.dataFinal,
-      prazoMeses,
-      cargaHorariaDiaria: dados.cargaHorariaDiaria,
-      valorBolsa: arredondar2(dados.valorBolsa),
-      valorTransporte: arredondar2(dados.valorTransporte),
-      valorTaxaCiee: arredondar2(dados.valorTaxaCiee),
-      regime: dados.regime,
-      ativo: dados.ativo,
-      seiNup: dados.seiNup?.trim().slice(0, 60),
-    });
+  const payload = limparUndefined({
+    estagiarioId,
+    numeroContrato: dados.numeroContrato.trim().slice(0, 60),
+    tipoContrato: dados.tipoContrato,
+    dataInicio: dados.dataInicio,
+    dataFinal: dados.dataFinal,
+    prazoMeses,
+    cargaHorariaDiaria: dados.cargaHorariaDiaria,
+    valorBolsa: arredondar2(dados.valorBolsa),
+    valorTransporte: arredondar2(dados.valorTransporte),
+    valorTaxaCiee: arredondar2(dados.valorTaxaCiee),
+    regime: dados.regime,
+    ativo: dados.ativo,
+    seiNup: dados.seiNup?.trim().slice(0, 60),
+    updatedAt: agora,
+    ...(contratoId ? {} : { createdBy: user.uid, createdAt: agora }),
+  });
 
-    if (contratoId) {
-      await updateDoc(doc(db, 'estagiarios', estagiarioId, 'contratos', id), {
-        ...payload,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(doc(db, 'estagiarios', estagiarioId, 'contratos', id), {
-        ...payload,
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
+  await gasUpsertRecord('contratos_estagio', id, payload, Boolean(contratoId));
 
-    // Recalcula soma de meses no CNPJ (regra legada Texto49 = Sum(PrazoAutomatico))
-    const todosContratos = await listarContratosEstagiario(estagiarioId, true);
-    const mesesAcumulados = arredondar2(
-      todosContratos.reduce((acc, c) => acc + (c.prazoMeses || 0), 0)
-    );
-    await updateDoc(doc(db, 'estagiarios', estagiarioId), {
-      mesesAcumuladosCnpj: mesesAcumulados,
-      updatedAt: serverTimestamp(),
-    });
-    invalidateRepoCache('estagiarios');
+  const todosContratos = await listarContratosEstagiario(estagiarioId, true);
+  const mesesAcumulados = arredondar2(
+    todosContratos.reduce((acc, c) => acc + (c.prazoMeses || 0), 0)
+  );
+  await gasUpsertRecord(
+    'estagiarios',
+    estagiarioId,
+    { mesesAcumuladosCnpj: mesesAcumulados, updatedAt: agoraISO() },
+    true
+  );
+  invalidateRepoCache('estagiarios', 'estagiarios_contratos');
 
-    await registrarAuditoriaLGPD({
-      acao: contratoId ? 'atualizar' : 'criar',
-      entidade: 'contratos_estagio',
-      entidadeId: id,
-      resumo: `Contrato ${dados.numeroContrato} (${prazoMeses}m) — acumulado CNPJ: ${mesesAcumulados}m`,
-    });
-    return { contratoId: id, mesesAcumulados };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  await registrarAuditoriaLGPD({
+    acao: contratoId ? 'atualizar' : 'criar',
+    entidade: 'contratos_estagio',
+    entidadeId: id,
+    resumo: `Contrato ${dados.numeroContrato} (${prazoMeses}m) — acumulado CNPJ: ${mesesAcumulados}m`,
+  });
+  return { contratoId: id, mesesAcumulados };
 }
 
 export async function listarTutores(max = 150, forceRefresh = false): Promise<TutorEstagio[]> {
-  const path = 'tutores';
   return getCachedOrFetch(
     `tutores:${max}`,
     TTL_MEDIO_MS,
     async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as TutorEstagio) }))
-          .sort((a, b) => a.nome.localeCompare(b.nome));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
+      const lista = await lerColecaoGasComFallbackOffline<TutorEstagio>('tutores');
+      return lista.sort((a, b) => (a.nome || '').localeCompare(b.nome || '')).slice(0, max);
     },
     forceRefresh
   );
@@ -1917,70 +1646,51 @@ export async function salvarTutor(
 ): Promise<string> {
   const user = exigirUsuarioAutenticado();
   const id = tutorId || gerarIdSeguro('tut');
-  const path = `tutores/${id}`;
-  try {
-    const payload = limparUndefined({
-      nome: dados.nome.trim().slice(0, 160),
-      matricula: dados.matricula?.trim().slice(0, 40),
-      cargo: dados.cargo?.trim().slice(0, 140),
-      formacao: dados.formacao?.trim().slice(0, 140),
-      registroConselho: dados.registroConselho?.trim().slice(0, 60),
-      secretaria: dados.secretaria.trim().slice(0, 160),
-      email: dados.email?.trim().slice(0, 180),
-      telefone: dados.telefone?.trim().slice(0, 40),
-      ativo: dados.ativo,
-    });
-    if (tutorId) {
-      await updateDoc(doc(db, 'tutores', id), { ...payload, updatedAt: serverTimestamp() });
-    } else {
-      await setDoc(doc(db, 'tutores', id), {
-        ...payload,
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    invalidateRepoCache('tutores');
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  const agora = agoraISO();
+  const payload = limparUndefined({
+    nome: dados.nome.trim().slice(0, 160),
+    matricula: dados.matricula?.trim().slice(0, 40),
+    cargo: dados.cargo?.trim().slice(0, 140),
+    formacao: dados.formacao?.trim().slice(0, 140),
+    registroConselho: dados.registroConselho?.trim().slice(0, 60),
+    secretaria: dados.secretaria.trim().slice(0, 160),
+    email: dados.email?.trim().slice(0, 180),
+    telefone: dados.telefone?.trim().slice(0, 40),
+    ativo: dados.ativo,
+    updatedAt: agora,
+    ...(tutorId ? {} : { createdBy: user.uid, createdAt: agora }),
+  });
+  await gasUpsertRecord('tutores', id, payload, Boolean(tutorId));
+  invalidateRepoCache('tutores');
+  return id;
 }
 
 export async function listarOportunidadesEstagio(
   max = 100,
   forceRefresh = false
 ): Promise<OportunidadeEstagio[]> {
-  const path = 'oportunidades_estagio';
   return getCachedOrFetch(
     `oportunidades_estagio:${max}`,
     TTL_MEDIO_MS,
     async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
-        return snap.docs.map((d) => ({ id: d.id, ...(d.data() as OportunidadeEstagio) }));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
+      const lista = await lerColecaoGasComFallbackOffline<OportunidadeEstagio>(
+        'oportunidades_estagio'
+      );
+      return lista.slice(0, max);
     },
     forceRefresh
   );
 }
 
 export async function listarFolhasEstagio(max = 48, forceRefresh = false): Promise<FolhaEstagio[]> {
-  const path = 'folhas_estagio';
   return getCachedOrFetch(
     `folhas_estagio:${max}`,
     TTL_PADRAO_MS,
     async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as FolhaEstagio) }))
-          .sort((a, b) => b.competencia.localeCompare(a.competencia));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
+      const lista = await lerColecaoGasComFallbackOffline<FolhaEstagio>('folhas_estagio');
+      return lista
+        .sort((a, b) => (b.competencia || '').localeCompare(a.competencia || ''))
+        .slice(0, max);
     },
     forceRefresh
   );
@@ -1998,67 +1708,58 @@ export async function criarOuAbrirFolhaEstagio(params: {
   const user = exigirUsuarioAutenticado();
   const competencia = `${params.ano}-${String(params.mes).padStart(2, '0')}`;
   const folhaId = `folha_${params.ano}_${String(params.mes).padStart(2, '0')}`;
-  const path = `folhas_estagio/${folhaId}`;
+  const existentes = await listarFolhasEstagio(120, false);
+  if (existentes.some((f) => f.id === folhaId)) return folhaId;
 
-  try {
-    const existingSnap = await getDoc(doc(db, 'folhas_estagio', folhaId));
-    if (existingSnap.exists()) return folhaId;
+  const agora = agoraISO();
+  await gasUpsertRecord(
+    'folhas_estagio',
+    folhaId,
+    limparUndefined({
+      competencia,
+      ano: params.ano,
+      mes: params.mes,
+      status: 'aberta',
+      formulaRegra: params.formulaRegra || 'reformulada_recesso',
+      valorBolsaPadrao: params.valorBolsaPadrao ?? PARAMETROS_ESTAGIO_PADRAO.valorBolsa,
+      valorTransportePadrao:
+        params.valorTransportePadrao ?? PARAMETROS_ESTAGIO_PADRAO.valorTransporte,
+      valorTaxaCieePadrao: params.valorTaxaCieePadrao ?? PARAMETROS_ESTAGIO_PADRAO.valorTaxaCiee,
+      totalEstagiarios: 0,
+      totalLiquido: 0,
+      totalTaxaCiee: 0,
+      seiNup: params.seiNup?.trim().slice(0, 60),
+      createdBy: user.uid,
+      createdAt: agora,
+      updatedAt: agora,
+    }),
+    false
+  );
 
-    await setDoc(
-      doc(db, 'folhas_estagio', folhaId),
-      limparUndefined({
-        competencia,
-        ano: params.ano,
-        mes: params.mes,
-        status: 'aberta',
-        formulaRegra: params.formulaRegra || 'reformulada_recesso',
-        valorBolsaPadrao: params.valorBolsaPadrao ?? PARAMETROS_ESTAGIO_PADRAO.valorBolsa,
-        valorTransportePadrao:
-          params.valorTransportePadrao ?? PARAMETROS_ESTAGIO_PADRAO.valorTransporte,
-        valorTaxaCieePadrao: params.valorTaxaCieePadrao ?? PARAMETROS_ESTAGIO_PADRAO.valorTaxaCiee,
-        totalEstagiarios: 0,
-        totalLiquido: 0,
-        totalTaxaCiee: 0,
-        seiNup: params.seiNup?.trim().slice(0, 60),
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
-
-    invalidateRepoCache('folhas_estagio');
-    await registrarAuditoriaLGPD({
-      acao: 'criar',
-      entidade: 'folhas_estagio',
-      entidadeId: folhaId,
-      resumo: `Aberta folha de estágio competência ${competencia}`,
-    });
-    return folhaId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  invalidateRepoCache('folhas_estagio');
+  await registrarAuditoriaLGPD({
+    acao: 'criar',
+    entidade: 'folhas_estagio',
+    entidadeId: folhaId,
+    resumo: `Aberta folha de estágio competência ${competencia}`,
+  });
+  return folhaId;
 }
 
 export async function listarLancamentosFolha(
   folhaId: string,
   forceRefresh = false
 ): Promise<LancamentoFolhaEstagio[]> {
-  const path = `folhas_estagio/${folhaId}/lancamentos`;
-  return getCachedOrFetch(
-    `folhas_lancamentos:${folhaId}`,
+  const todos = await getCachedOrFetch<LancamentoFolhaEstagio[]>(
+    'folhas_lancamentos:all',
     TTL_PADRAO_MS,
-    async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(400)));
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as LancamentoFolhaEstagio) }))
-          .sort((a, b) => a.estagiarioNome.localeCompare(b.estagiarioNome));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    },
+    async () =>
+      lerColecaoGasComFallbackOffline<LancamentoFolhaEstagio>('folhas_estagio_lancamentos'),
     forceRefresh
   );
+  return todos
+    .filter((l) => l.folhaId === folhaId)
+    .sort((a, b) => (a.estagiarioNome || '').localeCompare(b.estagiarioNome || ''));
 }
 
 export interface InputLancamentoFolhaEstagio {
@@ -2144,14 +1845,18 @@ function montarPayloadBaseLancamento(folha: FolhaEstagio, item: InputLancamentoF
 async function recalcularTotaisFolhaEstagio(folhaId: string): Promise<void> {
   const todos = await listarLancamentosFolha(folhaId, true);
   const totais = calcularTotaisFolhaEstagio(todos);
-  await updateDoc(doc(db, 'folhas_estagio', folhaId), {
-    totalEstagiarios: totais.totalEstagiarios,
-    totalLiquido: totais.totalLiquido,
-    totalTaxaCiee: totais.totalTaxaCiee,
-    updatedAt: serverTimestamp(),
-  });
-  invalidateRepoCache('folhas_estagio');
-  invalidateRepoCache(`folhas_lancamentos:${folhaId}`);
+  await gasUpsertRecord(
+    'folhas_estagio',
+    folhaId,
+    {
+      totalEstagiarios: totais.totalEstagiarios,
+      totalLiquido: totais.totalLiquido,
+      totalTaxaCiee: totais.totalTaxaCiee,
+      updatedAt: agoraISO(),
+    },
+    true
+  );
+  invalidateRepoCache('folhas_estagio', 'folhas_lancamentos');
 }
 
 export async function salvarLancamentoFolhaEstagio(
@@ -2159,108 +1864,73 @@ export async function salvarLancamentoFolhaEstagio(
 ): Promise<string> {
   const user = exigirUsuarioAutenticado();
   if (!params.folha.id) throw new Error('Folha inválida.');
-  const lancId = params.lancamentoId || `lanc_${params.estagiarioId}`;
-  const path = `folhas_estagio/${params.folha.id}/lancamentos/${lancId}`;
-
+  const lancId = params.lancamentoId || `${params.folha.id}__lanc_${params.estagiarioId}`;
+  const agora = agoraISO();
   const { payloadMutavel } = montarPayloadBaseLancamento(params.folha, params);
 
-  try {
-    const ref = doc(db, 'folhas_estagio', params.folha.id, 'lancamentos', lancId);
-    const snap = await getDoc(ref);
+  await gasUpsertRecord(
+    'folhas_estagio_lancamentos',
+    lancId,
+    {
+      folhaId: params.folha.id,
+      estagiarioId: params.estagiarioId,
+      ...payloadMutavel,
+      createdBy: user.uid,
+      updatedAt: agora,
+    },
+    true
+  );
 
-    if (snap.exists()) {
-      await updateDoc(ref, { ...payloadMutavel, updatedAt: serverTimestamp() });
-    } else {
-      await setDoc(ref, {
-        folhaId: params.folha.id,
-        estagiarioId: params.estagiarioId,
-        ...payloadMutavel,
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    await recalcularTotaisFolhaEstagio(params.folha.id);
-    return lancId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  await recalcularTotaisFolhaEstagio(params.folha.id);
+  return lancId;
 }
 
 export async function salvarLancamentosEmLote(
   folha: FolhaEstagio,
   itens: InputLancamentoFolhaEstagio[],
-  idsExistentes?: Set<string>
+  _idsExistentes?: Set<string>
 ): Promise<number> {
   const user = exigirUsuarioAutenticado();
   if (!folha.id) throw new Error('Folha inválida.');
   if (itens.length === 0) return 0;
 
   const folhaId = folha.id;
-  const path = `folhas_estagio/${folhaId}/lancamentos`;
+  const agora = agoraISO();
+  const ops: GasBatchOperation[] = itens.map((item) => {
+    const lancId = item.lancamentoId || `${folhaId}__lanc_${item.estagiarioId}`;
+    const { payloadMutavel } = montarPayloadBaseLancamento(folha, item);
+    return {
+      colecao: 'folhas_estagio_lancamentos',
+      id: lancId,
+      merge: true,
+      record: {
+        folhaId,
+        estagiarioId: item.estagiarioId,
+        ...payloadMutavel,
+        createdBy: user.uid,
+        updatedAt: agora,
+      },
+    };
+  });
 
-  try {
-    let existentes = idsExistentes;
-    if (!existentes) {
-      const atuais = await listarLancamentosFolha(folhaId, true);
-      existentes = new Set(atuais.map((l) => l.id || `lanc_${l.estagiarioId}`));
-    }
-
-    const CHUNK = 350;
-    for (let i = 0; i < itens.length; i += CHUNK) {
-      const slice = itens.slice(i, i + CHUNK);
-      const batch = writeBatch(db);
-
-      for (const item of slice) {
-        const lancId = item.lancamentoId || `lanc_${item.estagiarioId}`;
-        const ref = doc(db, 'folhas_estagio', folhaId, 'lancamentos', lancId);
-        const { payloadMutavel } = montarPayloadBaseLancamento(folha, item);
-
-        if (existentes.has(lancId)) {
-          batch.update(ref, {
-            ...payloadMutavel,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          batch.set(ref, {
-            folhaId,
-            estagiarioId: item.estagiarioId,
-            ...payloadMutavel,
-            createdBy: user.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
-
-      await batch.commit();
-    }
-
-    await recalcularTotaisFolhaEstagio(folhaId);
-    await registrarAuditoriaLGPD({
-      acao: 'atualizar',
-      entidade: 'folhas_estagio',
-      entidadeId: folhaId,
-      resumo: `Lançamento em lote salvo na folha ${folha.competencia}: ${itens.length} estagiário(s) atualizados.`,
-    });
-    return itens.length;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  await gasBatchUpsert(ops);
+  await recalcularTotaisFolhaEstagio(folhaId);
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'folhas_estagio',
+    entidadeId: folhaId,
+    resumo: `Lançamento em lote salvo na folha ${folha.competencia}: ${itens.length} estagiário(s) atualizados.`,
+  });
+  return itens.length;
 }
 
 export async function excluirLancamentoFolhaEstagio(
   folhaId: string,
   lancamentoId: string
 ): Promise<void> {
-  const path = `folhas_estagio/${folhaId}/lancamentos/${lancamentoId}`;
-  try {
-    await deleteDoc(doc(db, 'folhas_estagio', folhaId, 'lancamentos', lancamentoId));
-    await recalcularTotaisFolhaEstagio(folhaId);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  exigirUsuarioAutenticado();
+  await gasDeleteRecord('folhas_estagio_lancamentos', lancamentoId);
+  await recalcularTotaisFolhaEstagio(folhaId);
 }
 
 export async function atualizarMetadadosFolhaEstagio(
@@ -2273,25 +1943,19 @@ export async function atualizarMetadadosFolhaEstagio(
     formulaRegra?: FolhaEstagio['formulaRegra'];
   }
 ): Promise<void> {
-  const path = `folhas_estagio/${folhaId}`;
-  try {
-    const payload = limparUndefined({
-      status: dados.status,
-      seiNup: dados.seiNup !== undefined ? dados.seiNup.trim().slice(0, 60) : undefined,
-      numeroMemorando:
-        dados.numeroMemorando !== undefined
-          ? dados.numeroMemorando.trim().slice(0, 40)
-          : undefined,
-      observacoes:
-        dados.observacoes !== undefined ? dados.observacoes.trim().slice(0, 1000) : undefined,
-      formulaRegra: dados.formulaRegra,
-      updatedAt: serverTimestamp(),
-    });
-    await updateDoc(doc(db, 'folhas_estagio', folhaId), payload);
-    invalidateRepoCache('folhas_estagio');
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  exigirUsuarioAutenticado();
+  const payload = limparUndefined({
+    status: dados.status,
+    seiNup: dados.seiNup !== undefined ? dados.seiNup.trim().slice(0, 60) : undefined,
+    numeroMemorando:
+      dados.numeroMemorando !== undefined ? dados.numeroMemorando.trim().slice(0, 40) : undefined,
+    observacoes:
+      dados.observacoes !== undefined ? dados.observacoes.trim().slice(0, 1000) : undefined,
+    formulaRegra: dados.formulaRegra,
+    updatedAt: agoraISO(),
+  });
+  await gasUpsertRecord('folhas_estagio', folhaId, payload, true);
+  invalidateRepoCache('folhas_estagio');
 }
 
 export async function finalizarFolhaEstagio(
@@ -2299,47 +1963,43 @@ export async function finalizarFolhaEstagio(
   seiNup?: string,
   numeroMemorando?: string
 ): Promise<void> {
-  const path = `folhas_estagio/${folhaId}`;
-  try {
-    await updateDoc(
-      doc(db, 'folhas_estagio', folhaId),
-      limparUndefined({
-        status: 'finalizada',
-        seiNup: seiNup !== undefined ? seiNup.trim().slice(0, 60) : undefined,
-        numeroMemorando:
-          numeroMemorando !== undefined ? numeroMemorando.trim().slice(0, 40) : undefined,
-        updatedAt: serverTimestamp(),
-      })
-    );
-    invalidateRepoCache('folhas_estagio');
-    await registrarAuditoriaLGPD({
-      acao: 'finalizar_folha',
-      entidade: 'folhas_estagio',
-      entidadeId: folhaId,
-      resumo: `Folha de estágio ${folhaId} finalizada e travada para transparência.`,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  exigirUsuarioAutenticado();
+  await gasUpsertRecord(
+    'folhas_estagio',
+    folhaId,
+    limparUndefined({
+      status: 'finalizada',
+      seiNup: seiNup !== undefined ? seiNup.trim().slice(0, 60) : undefined,
+      numeroMemorando:
+        numeroMemorando !== undefined ? numeroMemorando.trim().slice(0, 40) : undefined,
+      updatedAt: agoraISO(),
+    }),
+    true
+  );
+  invalidateRepoCache('folhas_estagio');
+  await registrarAuditoriaLGPD({
+    acao: 'finalizar_folha',
+    entidade: 'folhas_estagio',
+    entidadeId: folhaId,
+    resumo: `Folha de estágio ${folhaId} finalizada e travada para transparência.`,
+  });
 }
 
 export async function reabrirFolhaEstagio(folhaId: string): Promise<void> {
-  const path = `folhas_estagio/${folhaId}`;
-  try {
-    await updateDoc(doc(db, 'folhas_estagio', folhaId), {
-      status: 'aberta',
-      updatedAt: serverTimestamp(),
-    });
-    invalidateRepoCache('folhas_estagio');
-    await registrarAuditoriaLGPD({
-      acao: 'atualizar',
-      entidade: 'folhas_estagio',
-      entidadeId: folhaId,
-      resumo: `Folha de estágio ${folhaId} reaberta pela administração do RH.`,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  exigirUsuarioAutenticado();
+  await gasUpsertRecord(
+    'folhas_estagio',
+    folhaId,
+    { status: 'aberta', updatedAt: agoraISO() },
+    true
+  );
+  invalidateRepoCache('folhas_estagio');
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'folhas_estagio',
+    entidadeId: folhaId,
+    resumo: `Folha de estágio ${folhaId} reaberta pela administração do RH.`,
+  });
 }
 
 // =============================================================================
@@ -2347,7 +2007,6 @@ export async function reabrirFolhaEstagio(folhaId: string): Promise<void> {
 // =============================================================================
 
 export async function listarApenados(max = 250, forceRefresh = false): Promise<Apenado[]> {
-  const path = 'apenados';
   if (!forceRefresh) {
     const superset = getSupersetCachedArray<Apenado>('apenados', max);
     if (superset) return superset;
@@ -2356,14 +2015,8 @@ export async function listarApenados(max = 250, forceRefresh = false): Promise<A
     `apenados:${max}`,
     TTL_PADRAO_MS,
     async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(max)));
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Apenado) }))
-          .sort((a, b) => a.nome.localeCompare(b.nome));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
+      const lista = await lerColecaoGasComFallbackOffline<Apenado>('apenados');
+      return lista.sort((a, b) => (a.nome || '').localeCompare(b.nome || '')).slice(0, max);
     },
     forceRefresh,
     { fetchedLimit: max, isComplete: (data) => data.length < max }
@@ -2381,76 +2034,57 @@ export async function salvarApenado(
   }
 
   const id = apenadoId || gerarIdSeguro('apen');
-  const path = `apenados/${id}`;
+  const agora = agoraISO();
   const dataFinalPrevista = calcularDataFinalPena(dados.dataInicio, dados.tempoPenaDias);
 
-  try {
-    const payload = limparUndefined({
-      nome: dados.nome.trim().slice(0, 180),
-      cpf: cpfLimpo,
-      cpfMascarado: mascararCPF(cpfLimpo),
-      rg: dados.rg?.trim().slice(0, 30),
-      processoJudicial: dados.processoJudicial.trim().slice(0, 80),
-      varaComarca: dados.varaComarca?.trim().slice(0, 160),
-      seiNup: dados.seiNup?.trim().slice(0, 60),
-      secretariaLotacao: dados.secretariaLotacao?.trim().slice(0, 160),
-      localLotacao: dados.localLotacao?.trim().slice(0, 180),
-      responsavelLocal: dados.responsavelLocal?.trim().slice(0, 160),
-      dataInicio: dados.dataInicio,
-      tempoPenaDias: Math.max(0, Math.round(dados.tempoPenaDias)),
-      dataFinalPrevista,
-      cargaHorariaTotalPena: arredondar2(Math.max(0, dados.cargaHorariaTotalPena)),
-      horasCumpridasTotal: arredondar2(Math.max(0, dados.horasCumpridasTotal)),
-      status: dados.status,
-      telefone: dados.telefone?.trim().slice(0, 40),
-      endereco: dados.endereco?.trim().slice(0, 300),
-      observacoes: dados.observacoes?.trim().slice(0, 2000),
-    });
+  const payload = limparUndefined({
+    nome: dados.nome.trim().slice(0, 180),
+    cpf: cpfLimpo,
+    cpfMascarado: mascararCPF(cpfLimpo),
+    rg: dados.rg?.trim().slice(0, 30),
+    processoJudicial: dados.processoJudicial.trim().slice(0, 80),
+    varaComarca: dados.varaComarca?.trim().slice(0, 160),
+    seiNup: dados.seiNup?.trim().slice(0, 60),
+    secretariaLotacao: dados.secretariaLotacao?.trim().slice(0, 160),
+    localLotacao: dados.localLotacao?.trim().slice(0, 180),
+    responsavelLocal: dados.responsavelLocal?.trim().slice(0, 160),
+    dataInicio: dados.dataInicio,
+    tempoPenaDias: Math.max(0, Math.round(dados.tempoPenaDias)),
+    dataFinalPrevista,
+    cargaHorariaTotalPena: arredondar2(Math.max(0, dados.cargaHorariaTotalPena)),
+    horasCumpridasTotal: arredondar2(Math.max(0, dados.horasCumpridasTotal)),
+    status: dados.status,
+    telefone: dados.telefone?.trim().slice(0, 40),
+    endereco: dados.endereco?.trim().slice(0, 300),
+    observacoes: dados.observacoes?.trim().slice(0, 2000),
+    updatedAt: agora,
+    ...(apenadoId ? {} : { createdBy: user.uid, createdAt: agora }),
+  });
 
-    if (apenadoId) {
-      await updateDoc(doc(db, 'apenados', id), { ...payload, updatedAt: serverTimestamp() });
-    } else {
-      await setDoc(doc(db, 'apenados', id), {
-        ...payload,
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    invalidateRepoCache('apenados');
-    await registrarAuditoriaLGPD({
-      acao: apenadoId ? 'atualizar' : 'criar',
-      entidade: 'apenados',
-      entidadeId: id,
-      resumo: `${apenadoId ? 'Atualizado' : 'Cadastrado'} apenado ${dados.nome} (Proc. ${dados.processoJudicial})`,
-    });
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  await gasUpsertRecord('apenados', id, payload, Boolean(apenadoId));
+  invalidateRepoCache('apenados');
+  await registrarAuditoriaLGPD({
+    acao: apenadoId ? 'atualizar' : 'criar',
+    entidade: 'apenados',
+    entidadeId: id,
+    resumo: `${apenadoId ? 'Atualizado' : 'Cadastrado'} apenado ${dados.nome} (Proc. ${dados.processoJudicial})`,
+  });
+  return id;
 }
 
 export async function listarFrequenciasApenado(
   apenadoId: string,
   forceRefresh = false
 ): Promise<FrequenciaApenado[]> {
-  const path = `apenados/${apenadoId}/frequencias`;
-  return getCachedOrFetch(
-    `apenados_freq:${apenadoId}`,
+  const todas = await getCachedOrFetch<FrequenciaApenado[]>(
+    'apenados_freq:all',
     TTL_PADRAO_MS,
-    async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(120)));
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as FrequenciaApenado) }))
-          .sort((a, b) => b.competencia.localeCompare(a.competencia));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    },
+    async () => lerColecaoGasComFallbackOffline<FrequenciaApenado>('apenados_frequencias'),
     forceRefresh
   );
+  return todas
+    .filter((f) => f.apenadoId === apenadoId)
+    .sort((a, b) => (b.competencia || '').localeCompare(a.competencia || ''));
 }
 
 export async function registrarFrequenciaApenadoERecalcular(
@@ -2459,18 +2093,19 @@ export async function registrarFrequenciaApenadoERecalcular(
 ): Promise<number> {
   const user = exigirUsuarioAutenticado();
   if (!apenado.id) throw new Error('Apenado inválido.');
-  // Regra legada FrequenciaEntrada_Apenados: bloqueia frequência sem CPF válido
   if (!validarCPF(apenado.cpf)) {
-    throw new Error('O campo CPF do apenado é obrigatório e deve ser válido antes de lançar frequência.');
+    throw new Error(
+      'O campo CPF do apenado é obrigatório e deve ser válido antes de lançar frequência.'
+    );
   }
 
-  const freqId = `freq_${dados.ano}_${String(dados.mes).padStart(2, '0')}`;
-  const path = `apenados/${apenado.id}/frequencias/${freqId}`;
+  const freqId = `${apenado.id}__freq_${dados.ano}_${String(dados.mes).padStart(2, '0')}`;
+  const agora = agoraISO();
 
-  try {
-    const ref = doc(db, 'apenados', apenado.id, 'frequencias', freqId);
-    const snap = await getDoc(ref);
-    const payload = limparUndefined({
+  await gasUpsertRecord(
+    'apenados_frequencias',
+    freqId,
+    limparUndefined({
       apenadoId: apenado.id,
       competencia: dados.competencia,
       ano: dados.ano,
@@ -2479,52 +2114,37 @@ export async function registrarFrequenciaApenadoERecalcular(
       faltas: Math.max(0, Math.round(dados.faltas)),
       conferido: dados.conferido,
       observacoes: dados.observacoes?.trim().slice(0, 600),
-    });
+      createdBy: user.uid,
+      updatedAt: agora,
+    }),
+    true
+  );
 
-    if (snap.exists()) {
-      await updateDoc(ref, { ...payload, updatedAt: serverTimestamp() });
-    } else {
-      await setDoc(ref, {
-        ...payload,
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    const todas = await listarFrequenciasApenado(apenado.id, true);
-    const totalHoras = arredondar2(todas.reduce((acc, f) => acc + (f.horasTrabalhadas || 0), 0));
-    await updateDoc(doc(db, 'apenados', apenado.id), {
-      horasCumpridasTotal: totalHoras,
-      updatedAt: serverTimestamp(),
-    });
-    invalidateRepoCache('apenados');
-    return totalHoras;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  const todas = await listarFrequenciasApenado(apenado.id, true);
+  const totalHoras = arredondar2(todas.reduce((acc, f) => acc + (f.horasTrabalhadas || 0), 0));
+  await gasUpsertRecord(
+    'apenados',
+    apenado.id,
+    { horasCumpridasTotal: totalHoras, updatedAt: agoraISO() },
+    true
+  );
+  invalidateRepoCache('apenados', 'apenados_freq');
+  return totalHoras;
 }
 
 export async function listarDocumentosApenado(
   apenadoId: string,
   forceRefresh = false
 ): Promise<DocumentoApenado[]> {
-  const path = `apenados/${apenadoId}/documentos`;
-  return getCachedOrFetch(
-    `apenados_docs:${apenadoId}`,
+  const todos = await getCachedOrFetch<DocumentoApenado[]>(
+    'apenados_docs:all',
     TTL_PADRAO_MS,
-    async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(100)));
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as DocumentoApenado) }))
-          .sort((a, b) => b.dataEmissao.localeCompare(a.dataEmissao));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    },
+    async () => lerColecaoGasComFallbackOffline<DocumentoApenado>('apenados_documentos'),
     forceRefresh
   );
+  return todos
+    .filter((d) => d.apenadoId === apenadoId)
+    .sort((a, b) => (b.dataEmissao || '').localeCompare(a.dataEmissao || ''));
 }
 
 export async function salvarDocumentoApenado(
@@ -2533,53 +2153,48 @@ export async function salvarDocumentoApenado(
 ): Promise<string> {
   const user = exigirUsuarioAutenticado();
   const docId = gerarIdSeguro('docap');
-  const path = `apenados/${apenadoId}/documentos/${docId}`;
-  try {
-    await setDoc(
-      doc(db, 'apenados', apenadoId, 'documentos', docId),
-      limparUndefined({
-        ...dados,
-        apenadoId,
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
-    invalidateRepoCache(`apenados_docs:${apenadoId}`);
-    await registrarAuditoriaLGPD({
-      acao: 'criar',
-      entidade: 'documentos_apenados',
-      entidadeId: docId,
-      resumo: `Gerado expediente ${dados.tipoDocumento} para apenado ${apenadoId}`,
-    });
-    return docId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  const agora = agoraISO();
+
+  await gasUpsertRecord(
+    'apenados_documentos',
+    docId,
+    limparUndefined({
+      ...dados,
+      apenadoId,
+      createdBy: user.uid,
+      createdAt: agora,
+      updatedAt: agora,
+    }),
+    false
+  );
+  invalidateRepoCache('apenados_docs');
+  await registrarAuditoriaLGPD({
+    acao: 'criar',
+    entidade: 'documentos_apenados',
+    entidadeId: docId,
+    resumo: `Gerado expediente ${dados.tipoDocumento} para apenado ${apenadoId}`,
+  });
+  return docId;
 }
 
 // =============================================================================
-// 7. CONFIGURAÇÕES, MODELOS, FERIADOS & SEED SEGURO SOB DEMANDA
+// 7. CONFIGURAÇÕES, MODELOS, FERIADOS & BOOTSTRAP INSTITUCIONAL
 // =============================================================================
 
 export async function listarConfiguracoesRH(
   forceRefresh = false
 ): Promise<Record<string, ConfiguracaoRH>> {
-  const path = 'configuracoes_rh';
   return getCachedOrFetch(
     'configuracoes_rh:all',
     TTL_CONFIG_MS,
     async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(20)));
-        const map: Record<string, ConfiguracaoRH> = {};
-        for (const d of snap.docs) {
-          map[d.id] = { id: d.id, ...(d.data() as ConfiguracaoRH) };
-        }
-        return map;
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
+      const lista = await lerColecaoGasComFallbackOffline<ConfiguracaoRH>('configuracoes_rh');
+      const map: Record<string, ConfiguracaoRH> = {};
+      for (const item of lista) {
+        const key = item.chave || item.id;
+        if (key) map[key] = { ...item, id: key };
       }
+      return map;
     },
     forceRefresh
   );
@@ -2592,81 +2207,58 @@ export async function salvarConfiguracaoRH(
   }
 ): Promise<void> {
   const user = exigirUsuarioAutenticado();
-  const path = `configuracoes_rh/${chave}`;
-  try {
-    const ref = doc(db, 'configuracoes_rh', chave);
-    const snap = await getDoc(ref);
-    const payload = limparUndefined({
+  await gasUpsertRecord(
+    'configuracoes_rh',
+    chave,
+    limparUndefined({
       chave,
       ...dados,
       updatedBy: user.uid,
-    });
-    if (snap.exists()) {
-      await updateDoc(ref, { ...payload, updatedAt: serverTimestamp() });
-    } else {
-      await setDoc(ref, {
-        ...payload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    invalidateRepoCache('configuracoes_rh');
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+      updatedAt: agoraISO(),
+    }),
+    true
+  );
+  invalidateRepoCache('configuracoes_rh');
 }
 
 export async function listarFeriadosAno(
   ano: number,
   forceRefresh = false
 ): Promise<FeriadoMunicipal[]> {
-  const path = 'feriados';
-  return getCachedOrFetch(
-    `feriados:${ano}`,
+  const todos = await getCachedOrFetch<FeriadoMunicipal[]>(
+    'feriados:all',
     TTL_FERIADOS_MS,
-    async () => {
-      try {
-        const q = query(collection(db, path), where('ano', '==', ano), limit(100));
-        const snap = await getDocsComFallbackCache(q);
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as FeriadoMunicipal) }))
-          .sort((a, b) => a.data.localeCompare(b.data));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    },
+    async () => lerColecaoGasComFallbackOffline<FeriadoMunicipal>('feriados'),
     forceRefresh
   );
+  return todos
+    .filter((f) => Number(f.ano) === Number(ano))
+    .sort((a, b) => (a.data || '').localeCompare(b.data || ''));
 }
 
 export async function sincronizarFeriadosAno(ano: number): Promise<number> {
   const user = exigirUsuarioAutenticado();
   const feriados = gerarFeriadosDoAno(ano);
-  const path = 'feriados';
-  try {
-    const batch = writeBatch(db);
-    for (const f of feriados) {
-      batch.set(
-        doc(db, 'feriados', f.id),
-        limparUndefined({
-          data: f.data,
-          ano: f.ano,
-          nome: f.nome,
-          tipo: f.tipo,
-          ativo: f.ativo,
-          observacao: f.observacao,
-          updatedBy: user.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
-    }
-    await batch.commit();
-    invalidateRepoCache(`feriados:${ano}`);
-    return feriados.length;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  const agora = agoraISO();
+  const ops: GasBatchOperation[] = feriados.map((f) => ({
+    colecao: 'feriados',
+    id: f.id,
+    merge: true,
+    record: limparUndefined({
+      data: f.data,
+      ano: f.ano,
+      nome: f.nome,
+      tipo: f.tipo,
+      ativo: f.ativo,
+      observacao: f.observacao,
+      updatedBy: user.uid,
+      createdAt: agora,
+      updatedAt: agora,
+    }),
+  }));
+  await gasBatchUpsert(ops);
+  invalidateRepoCache('feriados');
+  return feriados.length;
 }
 
 export async function salvarFeriadoCustomizado(
@@ -2674,53 +2266,32 @@ export async function salvarFeriadoCustomizado(
 ): Promise<void> {
   const user = exigirUsuarioAutenticado();
   const id = dados.data;
-  const path = `feriados/${id}`;
-  try {
-    const ref = doc(db, 'feriados', id);
-    const snap = await getDoc(ref);
-    const payload = limparUndefined({
+  await gasUpsertRecord(
+    'feriados',
+    id,
+    limparUndefined({
       ...dados,
       updatedBy: user.uid,
-    });
-    if (snap.exists()) {
-      await updateDoc(ref, { ...payload, updatedAt: serverTimestamp() });
-    } else {
-      await setDoc(ref, {
-        ...payload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    invalidateRepoCache('feriados');
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+      updatedAt: agoraISO(),
+    }),
+    true
+  );
+  invalidateRepoCache('feriados');
 }
 
 export async function excluirFeriado(feriadoId: string): Promise<void> {
-  const path = `feriados/${feriadoId}`;
-  try {
-    await deleteDoc(doc(db, 'feriados', feriadoId));
-    invalidateRepoCache('feriados');
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  exigirUsuarioAutenticado();
+  await gasDeleteRecord('feriados', feriadoId);
+  invalidateRepoCache('feriados');
 }
 
 export async function listarModelosDocumentos(forceRefresh = false): Promise<ModeloDocumento[]> {
-  const path = 'document_templates';
   return getCachedOrFetch(
     'document_templates:all',
     TTL_CONFIG_MS,
     async () => {
-      try {
-        const snap = await getDocsComFallbackCache(query(collection(db, path), limit(100)));
-        return snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as ModeloDocumento) }))
-          .sort((a, b) => a.titulo.localeCompare(b.titulo));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
+      const lista = await lerColecaoGasComFallbackOffline<ModeloDocumento>('document_templates');
+      return lista.sort((a, b) => (a.titulo || '').localeCompare(b.titulo || ''));
     },
     forceRefresh
   );
@@ -2732,112 +2303,112 @@ export async function salvarModeloDocumento(
 ): Promise<string> {
   const user = exigirUsuarioAutenticado();
   const id = templateId || dados.codigo;
-  const path = `document_templates/${id}`;
-  try {
-    const ref = doc(db, 'document_templates', id);
-    const snap = await getDoc(ref);
-    const payload = limparUndefined({
+  await gasUpsertRecord(
+    'document_templates',
+    id,
+    limparUndefined({
       ...dados,
       updatedBy: user.uid,
-    });
-    if (snap.exists()) {
-      await updateDoc(ref, { ...payload, updatedAt: serverTimestamp() });
-    } else {
-      await setDoc(ref, {
-        ...payload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    invalidateRepoCache('document_templates');
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+      updatedAt: agoraISO(),
+    }),
+    true
+  );
+  invalidateRepoCache('document_templates');
+  return id;
 }
 
-/**
- * Bootstrap explícito e idempotente acionado pelo Administrador de RH:
- * Carrega os parâmetros institucionais da PMRC (CNPJ, taxas CIEE, assinantes, lembretes),
- * o calendário do ano corrente e os 10 modelos oficiais de documentos.
- */
 export async function inicializarBaseInstitucional(anoAtual = new Date().getFullYear()): Promise<{
   jaInicializado: boolean;
   itensCriados: number;
 }> {
   const user = exigirUsuarioAutenticado();
-  const sentinelRef = doc(db, 'configuracoes_rh', 'institucional_prefeitura');
-  const sentinelSnap = await getDoc(sentinelRef);
-  if (sentinelSnap.exists()) {
+  const existentes = await listarConfiguracoesRH(true);
+  if (existentes.institucional_prefeitura) {
     return { jaInicializado: true, itensCriados: 0 };
   }
 
-  let itensCriados = 0;
-  try {
-    const batch = writeBatch(db);
-
-    batch.set(doc(db, 'configuracoes_rh', 'institucional_prefeitura'), {
-      chave: 'institucional_prefeitura',
-      titulo: 'Dados Institucionais — Prefeitura de Rio Claro/RJ',
-      orgaoNome: DADOS_INSTITUCIONAIS_PADRAO.orgaoNome,
-      cnpj: DADOS_INSTITUCIONAIS_PADRAO.cnpj,
-      enderecoInstitucional: DADOS_INSTITUCIONAIS_PADRAO.enderecoInstitucional,
-      updatedBy: user.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    itensCriados++;
-
-    batch.set(doc(db, 'configuracoes_rh', 'parametros_estagio'), {
-      chave: 'parametros_estagio',
-      titulo: 'Parâmetros Financeiros de Estágios (CIEE)',
-      valorBolsa: PARAMETROS_ESTAGIO_PADRAO.valorBolsa,
-      valorTransporte: PARAMETROS_ESTAGIO_PADRAO.valorTransporte,
-      valorTaxaCiee: PARAMETROS_ESTAGIO_PADRAO.valorTaxaCiee,
-      prazoPadraoMeses: PARAMETROS_ESTAGIO_PADRAO.prazoPadraoMeses,
-      tetoMesesCnpj: PARAMETROS_ESTAGIO_PADRAO.tetoMesesCnpj,
-      updatedBy: user.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    itensCriados++;
-
-    batch.set(doc(db, 'configuracoes_rh', 'assinantes_oficiais'), {
-      chave: 'assinantes_oficiais',
-      titulo: 'Assinantes Oficiais do DRH / Administração',
-      assinanteDiretorNome: DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorNome,
-      assinanteDiretorCargo: DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorCargo,
-      assinanteDiretorMatricula: DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorMatricula,
-      assinanteSecretarioNome: DADOS_INSTITUCIONAIS_PADRAO.assinanteSecretarioNome,
-      assinanteSecretarioCargo: DADOS_INSTITUCIONAIS_PADRAO.assinanteSecretarioCargo,
-      updatedBy: user.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    itensCriados++;
-
-    batch.set(doc(db, 'configuracoes_rh', 'comissao_heteroidentificacao'), {
-      chave: 'comissao_heteroidentificacao',
-      titulo: 'Comissão de Heteroidentificação (Cota Racial)',
-      textoConteudo: DADOS_INSTITUCIONAIS_PADRAO.comissaoHeteroidentificacao,
-      updatedBy: user.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    itensCriados++;
-
-    batch.set(doc(db, 'configuracoes_rh', 'lembretes_mural'), {
-      chave: 'lembretes_mural',
-      titulo: 'Mural de Lembretes da Equipe de RH',
-      textoConteudo: `• Conferir contratos de estágio próximos do vencimento e teto legal de 24 meses.\n• Fechar a Folha de Estágios e exportar o pacote de 4 PDFs para o Portal da Transparência.\n• Remeter frequências mensais dos prestadores de serviços comunitários ao TJ-RJ via SEI.\n• Atualizado em ${hojeISO()}.`,
-      updatedBy: user.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    itensCriados++;
-
-    for (const tpl of CATALOGO_MODELOS_PADRAO) {
-      batch.set(doc(db, 'document_templates', tpl.id), {
+  const agora = agoraISO();
+  const ops: GasBatchOperation[] = [
+    {
+      colecao: 'configuracoes_rh',
+      id: 'institucional_prefeitura',
+      merge: false,
+      record: {
+        chave: 'institucional_prefeitura',
+        titulo: 'Dados Institucionais — Prefeitura de Rio Claro/RJ',
+        orgaoNome: DADOS_INSTITUCIONAIS_PADRAO.orgaoNome,
+        cnpj: DADOS_INSTITUCIONAIS_PADRAO.cnpj,
+        enderecoInstitucional: DADOS_INSTITUCIONAIS_PADRAO.enderecoInstitucional,
+        updatedBy: user.uid,
+        createdAt: agora,
+        updatedAt: agora,
+      },
+    },
+    {
+      colecao: 'configuracoes_rh',
+      id: 'parametros_estagio',
+      merge: false,
+      record: {
+        chave: 'parametros_estagio',
+        titulo: 'Parâmetros Financeiros de Estágios (CIEE)',
+        valorBolsa: PARAMETROS_ESTAGIO_PADRAO.valorBolsa,
+        valorTransporte: PARAMETROS_ESTAGIO_PADRAO.valorTransporte,
+        valorTaxaCiee: PARAMETROS_ESTAGIO_PADRAO.valorTaxaCiee,
+        prazoPadraoMeses: PARAMETROS_ESTAGIO_PADRAO.prazoPadraoMeses,
+        tetoMesesCnpj: PARAMETROS_ESTAGIO_PADRAO.tetoMesesCnpj,
+        updatedBy: user.uid,
+        createdAt: agora,
+        updatedAt: agora,
+      },
+    },
+    {
+      colecao: 'configuracoes_rh',
+      id: 'assinantes_oficiais',
+      merge: false,
+      record: {
+        chave: 'assinantes_oficiais',
+        titulo: 'Assinantes Oficiais do DRH / Administração',
+        assinanteDiretorNome: DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorNome,
+        assinanteDiretorCargo: DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorCargo,
+        assinanteDiretorMatricula: DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorMatricula,
+        assinanteSecretarioNome: DADOS_INSTITUCIONAIS_PADRAO.assinanteSecretarioNome,
+        assinanteSecretarioCargo: DADOS_INSTITUCIONAIS_PADRAO.assinanteSecretarioCargo,
+        updatedBy: user.uid,
+        createdAt: agora,
+        updatedAt: agora,
+      },
+    },
+    {
+      colecao: 'configuracoes_rh',
+      id: 'comissao_heteroidentificacao',
+      merge: false,
+      record: {
+        chave: 'comissao_heteroidentificacao',
+        titulo: 'Comissão de Heteroidentificação (Cota Racial)',
+        textoConteudo: DADOS_INSTITUCIONAIS_PADRAO.comissaoHeteroidentificacao,
+        updatedBy: user.uid,
+        createdAt: agora,
+        updatedAt: agora,
+      },
+    },
+    {
+      colecao: 'configuracoes_rh',
+      id: 'lembretes_mural',
+      merge: false,
+      record: {
+        chave: 'lembretes_mural',
+        titulo: 'Mural de Lembretes da Equipe de RH',
+        textoConteudo: `• Conferir contratos de estágio próximos do vencimento e teto legal de 24 meses.\n• Fechar a Folha de Estágios e exportar o pacote de 4 PDFs para o Portal da Transparência.\n• Remeter frequências mensais dos prestadores de serviços comunitários ao TJ-RJ via SEI.\n• Atualizado em ${hojeISO()}.`,
+        updatedBy: user.uid,
+        createdAt: agora,
+        updatedAt: agora,
+      },
+    },
+    ...CATALOGO_MODELOS_PADRAO.map((tpl) => ({
+      colecao: 'document_templates' as const,
+      id: tpl.id,
+      merge: false,
+      record: {
         codigo: tpl.codigo,
         titulo: tpl.titulo,
         modulo: tpl.modulo,
@@ -2848,25 +2419,22 @@ export async function inicializarBaseInstitucional(anoAtual = new Date().getFull
         ativo: true,
         externalGeneratorSlug: tpl.externalGeneratorSlug,
         updatedBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      itensCriados++;
-    }
+        createdAt: agora,
+        updatedAt: agora,
+      },
+    })),
+  ];
 
-    await batch.commit();
-    invalidateRepoCache('configuracoes_rh', 'document_templates');
-    const feriadosCriados = await sincronizarFeriadosAno(anoAtual);
-    itensCriados += feriadosCriados;
+  await gasBatchUpsert(ops);
+  invalidateRepoCache('configuracoes_rh', 'document_templates');
+  const feriadosCriados = await sincronizarFeriadosAno(anoAtual);
+  const itensCriados = ops.length + feriadosCriados;
 
-    await registrarAuditoriaLGPD({
-      acao: 'criar',
-      entidade: 'configuracoes_rh',
-      resumo: `Base institucional PMRC inicializada (${itensCriados} itens: parâmetros, modelos e calendário ${anoAtual}).`,
-    });
+  await registrarAuditoriaLGPD({
+    acao: 'criar',
+    entidade: 'configuracoes_rh',
+    resumo: `Base institucional PMRC inicializada (${itensCriados} itens: parâmetros, modelos e calendário ${anoAtual}).`,
+  });
 
-    return { jaInicializado: false, itensCriados };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'configuracoes_rh');
-  }
+  return { jaInicializado: false, itensCriados };
 }

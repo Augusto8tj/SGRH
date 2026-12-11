@@ -1,0 +1,1648 @@
+// =============================================================================
+// BACKEND COMPLETO EM GOOGLE APPS SCRIPT (code.gs) — SGRH-PMRC
+// Prefeitura Municipal de Rio Claro – RJ · Planilha: SGRH-Banco_de_dados
+// Arquitetura leve e gratuita compatível com Docs PMRC e SGEP
+// =============================================================================
+
+export const SGRH_GAS_CODE_GS = `/**
+ * ============================================================================
+ * SGRH-PMRC — BACKEND GOOGLE APPS SCRIPT (code.gs)
+ * Prefeitura Municipal de Rio Claro – RJ · Secretaria Municipal de Administração
+ * Planilha sugerida: "SGRH-Banco_de_dados"
+ * Compatível com Docs PMRC (Banco Mestre) e SGEP (Dossiês Google Drive)
+ * ============================================================================
+ *
+ * COMO IMPLANTAR:
+ * 1. Abra a planilha "SGRH-Banco_de_dados" no Google Sheets.
+ * 2. Vá em Extensões → Apps Script, apague o código padrão e cole TODO este script.
+ * 3. Clique em Salvar (Ctrl+S), selecione a função "inicializarEstruturaPlanilha"
+ *    no menu superior e clique em "Executar" (conceda as permissões solicitadas).
+ * 4. Clique em "Implantar" → "Nova implantação" → Tipo: "App da Web".
+ *    - Executar como: Eu (sua conta Google)
+ *    - Quem pode acessar: Qualquer pessoa
+ * 5. Copie a URL gerada (termina em /exec) e cole no SGRH ("Configurar Planilha").
+ */
+
+var TIMEZONE_SGRH = 'America/Sao_Paulo';
+var MAX_CELL_CHARS = 49900;
+var CHUNK_PREFIX = '[[PMRC_CHUNK_V1::';
+var CHUNK_SUFFIX = ']]';
+var SESSION_TTL_HOURS = 12;
+var CACHE_SLIDING_SECONDS = 21600; // Máximo suportado pelo CacheService (6h), renovado via registro de 12h
+var MAX_LOGIN_FAILURES = 5;
+var LOCKOUT_MINUTES = 15;
+var SCRIPT_PROP_DRIVE_FOLDER = 'SERVER_DOSSIERS_FOLDER_ID';
+var SCRIPT_PROP_SESSIONS = 'SGRH_ACTIVE_SESSIONS_V1';
+
+var SECRETARIAS_PMRC = [
+  'SMA', 'SMS', 'SME', 'SMF', 'SMAS', 'SMOSP',
+  'SMMA', 'SMDEC', 'SMOP', 'IPRC', 'PGM', 'CGM', 'GP'
+];
+
+// Mapa oficial de coleções do SGRH → Abas da planilha e colunas visíveis
+var COLECOES_SCHEMA = {
+  cargos_vagas: {
+    sheet: 'Cargos_Vagas',
+    headers: ['ID', 'Codigo', 'Nome', 'Regime', 'TotalVagas', 'VagasOcupadas', 'Ativo', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.codigo || '', r.nome || '', r.regime || '', String(r.totalVagas ?? 0), String(r.vagasOcupadas ?? 0), r.ativo === false ? 'NAO' : 'SIM', '', now];
+    }
+  },
+  solicitacoes: {
+    sheet: 'Solicitacoes',
+    headers: ['ID', 'Protocolo', 'SeiNup', 'Secretaria', 'DataSolicitacao', 'Status', 'TotalSolicitado', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.protocolo || '', r.seiNup || '', r.secretaria || '', r.dataSolicitacao || '', r.status || 'aberta', String(r.totalSolicitado ?? 0), '', now];
+    }
+  },
+  solicitacoes_itens: {
+    sheet: 'Solicitacoes_Itens',
+    headers: ['ID', 'SolicitacaoID', 'CargoID', 'CargoNome', 'QtdSolicitada', 'QtdAtendida', 'TipoProvimento', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.solicitacaoId || '', r.cargoId || '', r.cargoNome || '', String(r.quantidadeSolicitada ?? 0), String(r.quantidadeAtendida ?? 0), r.tipoProvimento || '', '', now];
+    }
+  },
+  candidatos: {
+    sheet: 'Candidatos',
+    headers: ['ID', 'EditalCodigo', 'Nome', 'CPF', 'CargoNome', 'Status', 'Convocado', 'SecretariaDestino', 'SeiNup', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.editalCodigo || '', r.nome || '', r.cpf || '', r.cargoNome || '', r.status || 'habilitado', r.convocado ? 'SIM' : 'NAO', r.secretariaDestino || '', r.seiNup || '', '', now];
+    }
+  },
+  documentos_rh: {
+    sheet: 'Documentos_Emitidos',
+    headers: ['ID', 'Modulo', 'TipoDocumento', 'Numero', 'Ano', 'SeiNup', 'Secretaria', 'Assunto', 'DataEmissao', 'Status', 'ProtocoloDocsPmrc', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.modulo || 'geral', r.tipoDocumento || '', r.numero || '', String(r.ano || ''), r.seiNup || '', r.secretaria || '', r.assunto || '', r.dataEmissao || '', r.status || 'emitido', r.externalDocId || '', '', now];
+    }
+  },
+  servidores_admissoes: {
+    sheet: 'Servidores_Admissoes',
+    headers: ['ID', 'Nome', 'CPF', 'Matricula', 'CargoNome', 'Secretaria', 'RegimeJuridico', 'DataPosse', 'DataExercicio', 'StatusProbatorio', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.nome || '', r.cpf || '', r.matricula || '', r.cargoNome || '', r.secretaria || '', r.regimeJuridico || '', r.dataPosse || '', r.dataExercicio || '', r.estagioProbatorioStatus || '', '', now];
+    }
+  },
+  tutores: {
+    sheet: 'Tutores_Estagio',
+    headers: ['ID', 'Nome', 'Matricula', 'Secretaria', 'Ativo', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.nome || '', r.matricula || '', r.secretaria || '', r.ativo === false ? 'NAO' : 'SIM', '', now];
+    }
+  },
+  estagiarios: {
+    sheet: 'Estagiarios',
+    headers: ['ID', 'Nome', 'CPF', 'Secretaria', 'Nivel', 'Status', 'MesesAcumulados', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.nome || '', r.cpf || '', r.secretaria || '', r.nivel || '', r.status || 'ativo', String(r.mesesAcumuladosCnpj ?? 0), '', now];
+    }
+  },
+  contratos_estagio: {
+    sheet: 'Contratos_Estagio',
+    headers: ['ID', 'EstagiarioID', 'NumeroContrato', 'TipoContrato', 'DataInicio', 'DataFinal', 'PrazoMeses', 'Ativo', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.estagiarioId || '', r.numeroContrato || '', r.tipoContrato || '', r.dataInicio || '', r.dataFinal || '', String(r.prazoMeses ?? 0), r.ativo === false ? 'NAO' : 'SIM', '', now];
+    }
+  },
+  oportunidades_estagio: {
+    sheet: 'Oportunidades_Estagio',
+    headers: ['ID', 'CodigoCiee', 'Titulo', 'Secretaria', 'Vagas', 'Status', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.codigoCiee || '', r.titulo || '', r.secretaria || '', String(r.vagas ?? 0), r.status || 'aberta', '', now];
+    }
+  },
+  folhas_estagio: {
+    sheet: 'Folhas_Estagio',
+    headers: ['ID', 'Competencia', 'Ano', 'Mes', 'Status', 'TotalEstagiarios', 'TotalLiquido', 'TotalTaxaCiee', 'SeiNup', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.competencia || '', String(r.ano || ''), String(r.mes || ''), r.status || 'aberta', String(r.totalEstagiarios ?? 0), String(r.totalLiquido ?? 0), String(r.totalTaxaCiee ?? 0), r.seiNup || '', '', now];
+    }
+  },
+  folhas_estagio_lancamentos: {
+    sheet: 'Folhas_Estagio_Lancamentos',
+    headers: ['ID', 'FolhaID', 'EstagiarioID', 'EstagiarioNome', 'Secretaria', 'DiasTrabalhados', 'Faltas', 'ValorLiquido', 'Conferido', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.folhaId || '', r.estagiarioId || '', r.estagiarioNome || '', r.secretaria || '', String(r.diasTrabalhados ?? 0), String(r.faltas ?? 0), String(r.valorLiquido ?? 0), r.conferido ? 'SIM' : 'NAO', '', now];
+    }
+  },
+  apenados: {
+    sheet: 'Apenados',
+    headers: ['ID', 'Nome', 'CPF', 'ProcessoJudicial', 'SecretariaLotacao', 'Status', 'HorasCumpridas', 'CargaHorariaTotal', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.nome || '', r.cpf || '', r.processoJudicial || '', r.secretariaLotacao || '', r.status || 'ativo', String(r.horasCumpridasTotal ?? 0), String(r.cargaHorariaTotalPena ?? 0), '', now];
+    }
+  },
+  apenados_frequencias: {
+    sheet: 'Apenados_Frequencias',
+    headers: ['ID', 'ApenadoID', 'Competencia', 'Ano', 'Mes', 'HorasTrabalhadas', 'Faltas', 'Conferido', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.apenadoId || '', r.competencia || '', String(r.ano || ''), String(r.mes || ''), String(r.horasTrabalhadas ?? 0), String(r.faltas ?? 0), r.conferido ? 'SIM' : 'NAO', '', now];
+    }
+  },
+  apenados_documentos: {
+    sheet: 'Apenados_Documentos',
+    headers: ['ID', 'ApenadoID', 'TipoDocumento', 'Numero', 'Ano', 'SeiNup', 'Assunto', 'DataEmissao', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.apenadoId || '', r.tipoDocumento || '', r.numero || '', String(r.ano || ''), r.seiNup || '', r.assunto || '', r.dataEmissao || '', '', now];
+    }
+  },
+  document_templates: {
+    sheet: 'Modelos_Documentos',
+    headers: ['ID', 'Codigo', 'Titulo', 'Modulo', 'Formato', 'Versao', 'Ativo', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.codigo || id, r.titulo || '', r.modulo || 'geral', r.formato || 'pdf_oficial', String(r.versao ?? 1), r.ativo === false ? 'NAO' : 'SIM', '', now];
+    }
+  },
+  feriados: {
+    sheet: 'Feriados',
+    headers: ['ID', 'Data', 'Ano', 'Nome', 'Tipo', 'Ativo', 'DadosJSON', 'AtualizadoEm'],
+    project: function (id, r, now) {
+      return [id, r.data || id, String(r.ano || ''), r.nome || '', r.tipo || 'municipal_rc', r.ativo === false ? 'NAO' : 'SIM', '', now];
+    }
+  }
+};
+
+var USUARIOS_HEADERS = [
+  'ID', 'Nome', 'Matricula', 'Nivel', 'Secretaria', 'Departamento',
+  'Cargo', 'FuncaoGratificada', 'Ativo', 'SenhaHash',
+  'FalhasLogin', 'BloqueadoAte', 'PreferenciasJSON'
+];
+
+var DOC_PARTES_HEADERS = ['Chave', 'ParteIndex', 'TotalPartes', 'Conteudo', 'AtualizadoEm'];
+var CONFIG_HEADERS = ['Chave', 'Valor', 'Titulo', 'AtualizadoPor', 'AtualizadoEm'];
+var LOGS_HEADERS = ['DataHora', 'Usuario', 'Acao', 'Referencia', 'Detalhes'];
+
+// ============================================================================
+// 1. INICIALIZAÇÃO AUTOMÁTICA DA PLANILHA (RODAR 1 VEZ NO EDITOR APPS SCRIPT)
+// ============================================================================
+
+function inicializarEstruturaPlanilha() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('Nenhuma planilha ativa encontrada. Abra "SGRH-Banco_de_dados" antes de executar.');
+
+  ss.setSpreadsheetTimeZone(TIMEZONE_SGRH);
+
+  // 1. Aba Usuarios
+  var sheetUsers = garantirAbaComCabecalho_(ss, 'Usuarios', USUARIOS_HEADERS);
+  if (sheetUsers.getLastRow() < 2) {
+    var prefsAdmin = JSON.stringify({
+      perfilSgrh: 'admin_rh',
+      email: 'drh@rioclaro.rj.gov.br',
+      tempoBloqueioMin: 15
+    });
+    // Senha inicial provisória "123456" — será convertida automaticamente para sha256$salt$hex no 1º login
+    var linhaAdmin = [
+      'usr_admin_drh',
+      'Administrador DRH',
+      'ADMIN',
+      'ADMIN',
+      'SMA',
+      'Departamento de Recursos Humanos (DRH)',
+      'Administrador do Sistema',
+      '',
+      'SIM',
+      '123456',
+      '0',
+      '',
+      prefsAdmin
+    ];
+    gravarLinhaTextoSeguro_(sheetUsers, 2, linhaAdmin);
+  }
+
+  // 2. Todas as abas de negócio do SGRH
+  var chaves = Object.keys(COLECOES_SCHEMA);
+  for (var i = 0; i < chaves.length; i++) {
+    var def = COLECOES_SCHEMA[chaves[i]];
+    garantirAbaComCabecalho_(ss, def.sheet, def.headers);
+  }
+
+  // 3. Abas de infraestrutura (Particionamento, Configurações e Logs)
+  garantirAbaComCabecalho_(ss, 'Documento_Partes', DOC_PARTES_HEADERS);
+  var sheetCfg = garantirAbaComCabecalho_(ss, 'ConfigSistema', CONFIG_HEADERS);
+  if (sheetCfg.getLastRow() < 2) {
+    gravarLinhaTextoSeguro_(sheetCfg, 2, [
+      'secretarias_pmrc',
+      JSON.stringify(SECRETARIAS_PMRC),
+      'Siglas Oficiais das Secretarias de Rio Claro - RJ',
+      'SYSTEM',
+      agoraFormatado_()
+    ]);
+  }
+  garantirAbaComCabecalho_(ss, 'Logs', LOGS_HEADERS);
+
+  // Remove "Página1" / "Sheet1" se estiver vazia e não for a única aba
+  var padroes = ['Página1', 'Sheet1', 'Planilha1'];
+  for (var p = 0; p < padroes.length; p++) {
+    var oldSheet = ss.getSheetByName(padroes[p]);
+    if (oldSheet && ss.getSheets().length > 1 && oldSheet.getLastRow() === 0) {
+      ss.deleteSheet(oldSheet);
+    }
+  }
+
+  registrarLog_(ss, 'SYSTEM', 'INIT_PLANILHA', ss.getName(), 'Estrutura completa do SGRH-PMRC inicializada com sucesso.');
+  return {
+    success: true,
+    planilha: ss.getName(),
+    abasCriadas: ss.getSheets().length,
+    mensagem: 'Estrutura inicializada! Login inicial: Matrícula ADMIN / Senha provisória 123456 (altere no 1º acesso).'
+  };
+}
+
+function garantirAbaComCabecalho_(ss, nomeAba, headers) {
+  var sheet = ss.getSheetByName(nomeAba);
+  if (!sheet) {
+    sheet = ss.insertSheet(nomeAba);
+  }
+  if (sheet.getLastRow() === 0) {
+    var range = sheet.getRange(1, 1, 1, headers.length);
+    range.setNumberFormat('@');
+    range.setValues([headers]);
+    range.setFontWeight('bold');
+    range.setBackground('#1e3a8a');
+    range.setFontColor('#ffffff');
+    sheet.setFrozenRows(1);
+    for (var c = 1; c <= headers.length; c++) {
+      sheet.setColumnWidth(c, headers[c - 1] === 'DadosJSON' ? 280 : 155);
+    }
+  }
+  return sheet;
+}
+
+// ============================================================================
+// 2. BLINDAGEM CONTRA BUGS DO GOOGLE SHEETS + PARTICIONAMENTO 49.900 CHARS
+// ============================================================================
+
+function agoraFormatado_() {
+  return Utilities.formatDate(new Date(), TIMEZONE_SGRH, 'dd/MM/yyyy HH:mm:ss');
+}
+
+function agoraIso_() {
+  return new Date().toISOString();
+}
+
+function textoSeguroCelula_(valor) {
+  if (valor === null || valor === undefined) return '';
+  var s = String(valor);
+  // Neutraliza injeção de fórmula no Google Sheets mantendo o valor como texto puro
+  if (s.length > 0 && /^[=+\\-@]/.test(s)) {
+    return "'" + s;
+  }
+  return s;
+}
+
+function limparPrefixoFormula_(valor) {
+  var s = valor === null || valor === undefined ? '' : String(valor);
+  if (s.length > 1 && s.charAt(0) === "'" && /^[=+\\-@]/.test(s.charAt(1))) {
+    return s.substring(1);
+  }
+  return s;
+}
+
+function gravarCelulaTextoSeguro(sheet, row, col, valor) {
+  var cell = sheet.getRange(row, col);
+  cell.setNumberFormat('@');
+  cell.setValue(textoSeguroCelula_(valor));
+}
+
+function gravarLinhaTextoSeguro_(sheet, row, valores) {
+  var range = sheet.getRange(row, 1, 1, valores.length);
+  range.setNumberFormat('@');
+  var seguros = [];
+  for (var i = 0; i < valores.length; i++) {
+    seguros.push(textoSeguroCelula_(valores[i]));
+  }
+  range.setValues([seguros]);
+}
+
+function gravarMatrizTextoSeguro_(sheet, startRow, matriz) {
+  if (!matriz || matriz.length === 0) return;
+  var cols = matriz[0].length;
+  var seguras = [];
+  for (var r = 0; r < matriz.length; r++) {
+    var rowOut = [];
+    for (var c = 0; c < cols; c++) {
+      rowOut.push(textoSeguroCelula_(matriz[r][c]));
+    }
+    seguras.push(rowOut);
+  }
+  var range = sheet.getRange(startRow, 1, seguras.length, cols);
+  range.setNumberFormat('@');
+  range.setValues(seguras);
+}
+
+function empacotarComParticionamento_(ss, chaveBase, texto) {
+  var str = texto === null || texto === undefined ? '' : String(texto);
+  if (str.length <= MAX_CELL_CHARS) {
+    return str;
+  }
+  var sheetPartes = garantirAbaComCabecalho_(ss, 'Documento_Partes', DOC_PARTES_HEADERS);
+  removerPartesDaChave_(sheetPartes, chaveBase);
+
+  var partes = [];
+  for (var pos = 0; pos < str.length; pos += MAX_CELL_CHARS) {
+    partes.push(str.substring(pos, pos + MAX_CELL_CHARS));
+  }
+  var now = agoraFormatado_();
+  var rows = [];
+  for (var i = 0; i < partes.length; i++) {
+    rows.push([chaveBase, String(i + 1), String(partes.length), partes[i], now]);
+  }
+  var nextRow = Math.max(2, sheetPartes.getLastRow() + 1);
+  gravarMatrizTextoSeguro_(sheetPartes, nextRow, rows);
+  return CHUNK_PREFIX + chaveBase + '::' + partes.length + CHUNK_SUFFIX;
+}
+
+function removerPartesDaChave_(sheetPartes, chaveBase) {
+  var lastRow = sheetPartes.getLastRow();
+  if (lastRow < 2) return;
+  var data = sheetPartes.getRange(2, 1, lastRow - 1, 1).getValues();
+  for (var i = data.length - 1; i >= 0; i--) {
+    if (String(data[i][0]) === String(chaveBase)) {
+      sheetPartes.deleteRow(i + 2);
+    }
+  }
+}
+
+function carregarMapaPartes_(ss) {
+  var mapa = {};
+  var sheetPartes = ss.getSheetByName('Documento_Partes');
+  if (!sheetPartes || sheetPartes.getLastRow() < 2) return mapa;
+  var values = sheetPartes.getRange(2, 1, sheetPartes.getLastRow() - 1, 4).getValues();
+  for (var i = 0; i < values.length; i++) {
+    var chave = String(values[i][0] || '');
+    var idx = Number(values[i][1] || 0);
+    var conteudo = limparPrefixoFormula_(values[i][3]);
+    if (!chave || idx < 1) continue;
+    if (!mapa[chave]) mapa[chave] = [];
+    mapa[chave][idx - 1] = conteudo;
+  }
+  return mapa;
+}
+
+function remontarSeParticionado_(valorCelula, mapaPartes) {
+  var s = limparPrefixoFormula_(valorCelula);
+  if (!s || s.indexOf(CHUNK_PREFIX) !== 0 || s.lastIndexOf(CHUNK_SUFFIX) !== s.length - CHUNK_SUFFIX.length) {
+    return s;
+  }
+  var miolo = s.substring(CHUNK_PREFIX.length, s.length - CHUNK_SUFFIX.length);
+  var sep = miolo.lastIndexOf('::');
+  if (sep < 0) return s;
+  var chave = miolo.substring(0, sep);
+  var partes = mapaPartes[chave];
+  if (!partes || partes.length === 0) return '';
+  return partes.join('');
+}
+
+// ============================================================================
+// 3. CRIPTOGRAFIA SHA-256 COM SALT + SESSÕES 12H + ANTI-FORÇA BRUTA
+// ============================================================================
+
+function bytesParaHex_(bytes) {
+  var out = '';
+  for (var i = 0; i < bytes.length; i++) {
+    var b = bytes[i] < 0 ? bytes[i] + 256 : bytes[i];
+    out += (b < 16 ? '0' : '') + b.toString(16);
+  }
+  return out;
+}
+
+function gerarHexAleatorio_(tamanho) {
+  var base = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  var digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    base + ':' + Date.now() + ':' + Math.random()
+  );
+  return bytesParaHex_(digest).substring(0, tamanho || 32);
+}
+
+function gerarHashSenha_(senhaPura) {
+  var salt = gerarHexAleatorio_(24);
+  var digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    salt + ':' + String(senhaPura),
+    Utilities.Charset.UTF_8
+  );
+  return 'sha256$' + salt + '$' + bytesParaHex_(digest);
+}
+
+function comparacaoTempoConstante_(a, b) {
+  var sa = String(a || '');
+  var sb = String(b || '');
+  var diff = sa.length ^ sb.length;
+  var len = Math.max(sa.length, sb.length);
+  for (var i = 0; i < len; i++) {
+    diff |= (sa.charCodeAt(i) || 0) ^ (sb.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+function verificarSenhaArmazenada_(senhaInformada, armazenado) {
+  var hashStr = limparPrefixoFormula_(armazenado).trim();
+  if (!hashStr) return { ok: false, migracaoNecessaria: false };
+
+  if (hashStr.indexOf('sha256$') === 0) {
+    var parts = hashStr.split('$');
+    if (parts.length !== 3) return { ok: false, migracaoNecessaria: false };
+    var salt = parts[1];
+    var esperado = parts[2];
+    var digest = Utilities.computeDigest(
+      Utilities.DigestAlgorithm.SHA_256,
+      salt + ':' + String(senhaInformada),
+      Utilities.Charset.UTF_8
+    );
+    var calculado = bytesParaHex_(digest);
+    return { ok: comparacaoTempoConstante_(calculado, esperado), migracaoNecessaria: false };
+  }
+
+  // Senha inicial em texto puro colocada pelo Admin na planilha: valida e sinaliza migração imediata
+  var matchPuro = comparacaoTempoConstante_(String(senhaInformada), hashStr);
+  return { ok: matchPuro, migracaoNecessaria: matchPuro };
+}
+
+function criarSessaoToken_(userObj) {
+  var token = 'sess_' + gerarHexAleatorio_(40);
+  var expMs = Date.now() + SESSION_TTL_HOURS * 60 * 60 * 1000;
+  var sessData = {
+    id: userObj.id,
+    matricula: userObj.matricula,
+    nome: userObj.nome,
+    nivel: userObj.nivel,
+    secretaria: userObj.secretaria,
+    exp: expMs
+  };
+  var payloadStr = JSON.stringify(sessData);
+
+  try {
+    CacheService.getScriptCache().put(token, payloadStr, CACHE_SLIDING_SECONDS);
+  } catch (e) {
+    // segue com persistência em ScriptProperties
+  }
+
+  // Registro secundário enxuto (mantém validade real de 12h mesmo se CacheService expirar após 6h)
+  var props = PropertiesService.getScriptProperties();
+  var regRaw = props.getProperty(SCRIPT_PROP_SESSIONS);
+  var reg = {};
+  if (regRaw) {
+    try { reg = JSON.parse(regRaw) || {}; } catch (e) { reg = {}; }
+  }
+  var now = Date.now();
+  var keys = Object.keys(reg);
+  for (var i = 0; i < keys.length; i++) {
+    if (!reg[keys[i]] || reg[keys[i]].exp < now) {
+      delete reg[keys[i]];
+    }
+  }
+  reg[token] = sessData;
+  try {
+    props.setProperty(SCRIPT_PROP_SESSIONS, JSON.stringify(reg));
+  } catch (e) {
+    // se exceder tamanho de property, mantém apenas as 30 sessões mais recentes
+    var sorted = Object.keys(reg).sort(function (a, b) { return reg[b].exp - reg[a].exp; });
+    var trimmed = {};
+    for (var k = 0; k < Math.min(30, sorted.length); k++) {
+      trimmed[sorted[k]] = reg[sorted[k]];
+    }
+    props.setProperty(SCRIPT_PROP_SESSIONS, JSON.stringify(trimmed));
+  }
+
+  return token;
+}
+
+function invalidarSessaoToken_(token) {
+  if (!token) return;
+  try {
+    CacheService.getScriptCache().remove(token);
+  } catch (e) {}
+  var props = PropertiesService.getScriptProperties();
+  var regRaw = props.getProperty(SCRIPT_PROP_SESSIONS);
+  if (!regRaw) return;
+  try {
+    var reg = JSON.parse(regRaw) || {};
+    if (reg[token]) {
+      delete reg[token];
+      props.setProperty(SCRIPT_PROP_SESSIONS, JSON.stringify(reg));
+    }
+  } catch (e) {}
+}
+
+function exigirSessao(req) {
+  var token = String((req && req.token) || '').trim();
+  if (!token || token.indexOf('sess_') !== 0) {
+    throw criarErroSessao_('Sessão ausente ou inválida. Faça login com sua matrícula.');
+  }
+
+  var cache = CacheService.getScriptCache();
+  var cached = cache.get(token);
+  if (cached) {
+    try {
+      var sess = JSON.parse(cached);
+      if (sess && sess.exp > Date.now()) {
+        return sess;
+      }
+    } catch (e) {}
+  }
+
+  // Fallback para o registro de 12 horas em ScriptProperties (reidrata o CacheService)
+  var props = PropertiesService.getScriptProperties();
+  var regRaw = props.getProperty(SCRIPT_PROP_SESSIONS);
+  if (regRaw) {
+    try {
+      var reg = JSON.parse(regRaw) || {};
+      var found = reg[token];
+      if (found && found.exp > Date.now()) {
+        try {
+          cache.put(token, JSON.stringify(found), CACHE_SLIDING_SECONDS);
+        } catch (e) {}
+        return found;
+      }
+    } catch (e) {}
+  }
+
+  throw criarErroSessao_('Sessão expirada (validade de 12 horas). Entre novamente no SGRH.');
+}
+
+function exigirAdmin(req) {
+  var sess = exigirSessao(req);
+  if (String(sess.nivel || '').toUpperCase() !== 'ADMIN') {
+    throw new Error('Permissão insuficiente: esta ação é exclusiva para Administradores do RH.');
+  }
+  return sess;
+}
+
+function criarErroSessao_(msg) {
+  var err = new Error(msg);
+  err.code = 'SESSION_EXPIRED';
+  return err;
+}
+
+// ============================================================================
+// 4. LEITURA & MANIPULAÇÃO DA ABA USUARIOS (SEM EXPOR SENHAHASH)
+// ============================================================================
+
+function normalizarMatricula_(m) {
+  return String(m || '').trim().toUpperCase().replace(/\\s+/g, '');
+}
+
+function lerTodosUsuariosInterno_(ss) {
+  var sheet = garantirAbaComCabecalho_(ss, 'Usuarios', USUARIOS_HEADERS);
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+  var values = sheet.getRange(2, 1, lastRow - 1, USUARIOS_HEADERS.length).getValues();
+  var lista = [];
+  for (var i = 0; i < values.length; i++) {
+    var row = values[i];
+    var id = limparPrefixoFormula_(row[0]).trim();
+    var mat = normalizarMatricula_(limparPrefixoFormula_(row[2]));
+    if (!id && !mat) continue;
+    var prefs = {};
+    var prefsRaw = limparPrefixoFormula_(row[12]).trim();
+    if (prefsRaw) {
+      try { prefs = JSON.parse(prefsRaw) || {}; } catch (e) { prefs = {}; }
+    }
+    lista.push({
+      rowIndex: i + 2,
+      id: id || ('usr_' + mat.toLowerCase()),
+      nome: limparPrefixoFormula_(row[1]).trim(),
+      matricula: mat,
+      nivel: String(limparPrefixoFormula_(row[3]) || 'PADRAO').trim().toUpperCase(),
+      secretaria: limparPrefixoFormula_(row[4]).trim(),
+      departamento: limparPrefixoFormula_(row[5]).trim(),
+      cargo: limparPrefixoFormula_(row[6]).trim(),
+      funcaoGratificada: limparPrefixoFormula_(row[7]).trim(),
+      ativo: String(limparPrefixoFormula_(row[8]) || 'NAO').trim().toUpperCase() === 'SIM',
+      senhaHash: limparPrefixoFormula_(row[9]).trim(),
+      falhasLogin: Number(limparPrefixoFormula_(row[10]) || 0),
+      bloqueadoAte: limparPrefixoFormula_(row[11]).trim(),
+      preferencias: prefs
+    });
+  }
+  return lista;
+}
+
+function sanitizarUsuarioSaida_(u) {
+  var ehProvisoria = Boolean(
+    (u.senhaHash && u.senhaHash.indexOf('sha256$') !== 0) ||
+    (u.preferencias && u.preferencias.senhaProvisoria)
+  );
+  return {
+    id: u.id,
+    uid: u.id,
+    nome: u.nome,
+    matricula: u.matricula,
+    nivel: u.nivel,
+    secretaria: u.secretaria,
+    departamento: u.departamento,
+    cargo: u.cargo,
+    funcaoGratificada: u.funcaoGratificada,
+    ativo: u.ativo,
+    falhasLogin: u.falhasLogin,
+    bloqueadoAte: u.bloqueadoAte,
+    senhaProvisoria: ehProvisoria,
+    preferencias: u.preferencias || {},
+    email: (u.preferencias && u.preferencias.email) || ''
+  };
+}
+
+// ============================================================================
+// 5. ROTAS HTTP: doGet (LEITURAS INSTANTÂNEAS SEM LOCK) & doPost (AÇÕES)
+// ============================================================================
+
+function respostaJson_(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function doGet(e) {
+  try {
+    var params = (e && e.parameter) || {};
+    var action = String(params.action || 'PING').toUpperCase();
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+
+    if (action === 'PING') {
+      var driveFolderId = PropertiesService.getScriptProperties().getProperty(SCRIPT_PROP_DRIVE_FOLDER) || '';
+      return respostaJson_({
+        success: true,
+        sistema: 'SGRH-PMRC',
+        versao: '2.0-GAS',
+        planilha: ss.getName(),
+        timezone: TIMEZONE_SGRH,
+        driveDossiesConfigurado: Boolean(driveFolderId),
+        driveDossiesFolderId: driveFolderId ? driveFolderId.substring(0, 6) + '...' : ''
+      });
+    }
+
+    var sess = exigirSessao({ token: params.token });
+
+    if (action === 'GET_ALL') {
+      var mapaPartes = carregarMapaPartes_(ss);
+      var collections = {};
+      var nomes = Object.keys(COLECOES_SCHEMA);
+      for (var i = 0; i < nomes.length; i++) {
+        collections[nomes[i]] = lerColecaoInterna_(ss, nomes[i], mapaPartes);
+      }
+      collections.configuracoes_rh = lerConfigSistema_(ss, mapaPartes);
+      if (String(sess.nivel || '').toUpperCase() === 'ADMIN') {
+        collections.usuarios = lerTodosUsuariosInterno_(ss).map(sanitizarUsuarioSaida_);
+        collections.audit_logs = lerLogs_(ss, 120);
+      }
+      return respostaJson_({
+        success: true,
+        syncedAt: agoraIso_(),
+        collections: collections
+      });
+    }
+
+    if (action === 'GET_COLLECTION') {
+      var col = String(params.colecao || '');
+      var mapa = carregarMapaPartes_(ss);
+      if (col === 'configuracoes_rh') {
+        return respostaJson_({ success: true, items: lerConfigSistema_(ss, mapa) });
+      }
+      if (col === 'usuarios') {
+        exigirAdmin({ token: params.token });
+        return respostaJson_({
+          success: true,
+          items: lerTodosUsuariosInterno_(ss).map(sanitizarUsuarioSaida_)
+        });
+      }
+      if (col === 'audit_logs') {
+        exigirAdmin({ token: params.token });
+        return respostaJson_({ success: true, items: lerLogs_(ss, 150) });
+      }
+      if (!COLECOES_SCHEMA[col]) {
+        return respostaJson_({ success: false, error: 'Coleção desconhecida: ' + col });
+      }
+      return respostaJson_({
+        success: true,
+        items: lerColecaoInterna_(ss, col, mapa)
+      });
+    }
+
+    return respostaJson_({ success: false, error: 'Ação GET não suportada: ' + action });
+  } catch (err) {
+    return respostaJson_({
+      success: false,
+      code: err.code || 'ERROR',
+      error: err.message || String(err)
+    });
+  }
+}
+
+function doPost(e) {
+  var lock = null;
+  try {
+    var rawBody = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+    var req = JSON.parse(rawBody);
+    var action = String(req.action || '').toUpperCase();
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+
+    // Ações sem lock global (instantâneas): LOGIN, LOGOUT, VALIDAR_SESSAO, LISTAR_PDFS_DOSSIE_DRIVE
+    if (action === 'LOGIN') {
+      return respostaJson_(acaoLogin_(ss, req));
+    }
+    if (action === 'LOGOUT') {
+      return respostaJson_(acaoLogout_(ss, req));
+    }
+    if (action === 'VALIDAR_SESSAO') {
+      var sessVal = exigirSessao(req);
+      var usuariosVal = lerTodosUsuariosInterno_(ss);
+      var found = null;
+      for (var i = 0; i < usuariosVal.length; i++) {
+        if (usuariosVal[i].id === sessVal.id) {
+          found = usuariosVal[i];
+          break;
+        }
+      }
+      if (!found || !found.ativo) {
+        invalidarSessaoToken_(req.token);
+        throw criarErroSessao_('Usuário desativado ou não encontrado.');
+      }
+      return respostaJson_({ success: true, user: sanitizarUsuarioSaida_(found) });
+    }
+    if (action === 'LISTAR_PDFS_DOSSIE_DRIVE') {
+      exigirSessao(req);
+      return respostaJson_(acaoListarPdfsDrive_(req));
+    }
+
+    // Todas as ações de escrita e administrativas usam LockService (25s)
+    lock = LockService.getScriptLock();
+    lock.waitLock(25000);
+
+    if (action === 'SOLICITAR_ACESSO') {
+      return respostaJson_(acaoSolicitarAcesso_(ss, req));
+    }
+
+    var sess = exigirSessao(req);
+
+    if (action === 'ALTERAR_SENHA') {
+      return respostaJson_(acaoAlterarSenha_(ss, sess, req));
+    }
+    if (action === 'SALVAR_PREFERENCIAS') {
+      return respostaJson_(acaoSalvarPreferencias_(ss, sess, req));
+    }
+    if (action === 'UPSERT_RECORD') {
+      return respostaJson_(acaoUpsertRegistro_(ss, sess, req));
+    }
+    if (action === 'BATCH_UPSERT') {
+      return respostaJson_(acaoBatchUpsert_(ss, sess, req));
+    }
+    if (action === 'DELETE_RECORD') {
+      return respostaJson_(acaoDeleteRegistro_(ss, sess, req));
+    }
+    if (action === 'BATCH_DELETE') {
+      return respostaJson_(acaoBatchDelete_(ss, sess, req));
+    }
+    if (action === 'INCREMENT_FIELD') {
+      return respostaJson_(acaoIncrementField_(ss, sess, req));
+    }
+    if (action === 'LOG_EVENT') {
+      registrarLog_(
+        ss,
+        sess.nome + ' (' + sess.matricula + ')',
+        String(req.acao || 'EVENTO').substring(0, 60),
+        String(req.referencia || '').substring(0, 120),
+        String(req.detalhes || '').substring(0, 500)
+      );
+      return respostaJson_({ success: true });
+    }
+    if (action === 'ARQUIVAR_PDF_DOSSIE_DRIVE') {
+      return respostaJson_(acaoArquivarPdfDrive_(ss, sess, req));
+    }
+
+    // Ações Exclusivas de Administrador
+    if (action === 'ADMIN_LISTAR_USUARIOS') {
+      exigirAdmin(req);
+      var listaU = lerTodosUsuariosInterno_(ss).map(sanitizarUsuarioSaida_);
+      return respostaJson_({ success: true, usuarios: listaU });
+    }
+    if (action === 'ADMIN_SALVAR_USUARIO') {
+      var adminSess = exigirAdmin(req);
+      return respostaJson_(acaoAdminSalvarUsuario_(ss, adminSess, req));
+    }
+    if (action === 'ADMIN_REDEFINIR_SENHA') {
+      var adminSess2 = exigirAdmin(req);
+      return respostaJson_(acaoAdminRedefinirSenha_(ss, adminSess2, req));
+    }
+    if (action === 'ADMIN_EXCLUIR_USUARIO') {
+      var adminSess3 = exigirAdmin(req);
+      return respostaJson_(acaoAdminExcluirUsuario_(ss, adminSess3, req));
+    }
+    if (action === 'ADMIN_LISTAR_LOGS') {
+      exigirAdmin(req);
+      var maxLogs = Math.min(400, Math.max(20, Number(req.max || 120)));
+      return respostaJson_({ success: true, logs: lerLogs_(ss, maxLogs) });
+    }
+    if (action === 'SALVAR_CONFIG_DRIVE_DOSSIES') {
+      var adminSess4 = exigirAdmin(req);
+      return respostaJson_(acaoSalvarConfigDriveDossies_(ss, adminSess4, req));
+    }
+
+    return respostaJson_({ success: false, error: 'Ação POST desconhecida: ' + action });
+  } catch (err) {
+    return respostaJson_({
+      success: false,
+      code: err.code || 'ERROR',
+      error: err.message || String(err)
+    });
+  } finally {
+    if (lock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+// ============================================================================
+// 6. IMPLEMENTAÇÃO DE AUTENTICAÇÃO, ANTI-FORÇA BRUTA E GESTÃO DE USUÁRIOS
+// ============================================================================
+
+function acaoLogin_(ss, req) {
+  var matricula = normalizarMatricula_(req.matricula);
+  var senha = String(req.senha || '');
+  if (!matricula || !senha) {
+    throw new Error('Informe sua Matrícula e sua Senha.');
+  }
+
+  var usuarios = lerTodosUsuariosInterno_(ss);
+  var alvo = null;
+  for (var i = 0; i < usuarios.length; i++) {
+    if (usuarios[i].matricula === matricula) {
+      alvo = usuarios[i];
+      break;
+    }
+  }
+  if (!alvo) {
+    throw new Error('Matrícula ou senha incorreta.');
+  }
+
+  // Verifica bloqueio anti-força bruta (15 minutos após 5 erros consecutivos)
+  if (alvo.bloqueadoAte) {
+    var blockMs = Date.parse(alvo.bloqueadoAte);
+    if (!isNaN(blockMs) && blockMs > Date.now()) {
+      var minRest = Math.ceil((blockMs - Date.now()) / 60000);
+      throw new Error('Conta temporariamente bloqueada por tentativas incorretas. Aguarde ' + minRest + ' minuto(s) ou contate o Administrador do RH.');
+    }
+  }
+
+  if (!alvo.ativo) {
+    throw new Error('Seu acesso está pendente de aprovação ou inativo. Solicite liberação ao Administrador do RH.');
+  }
+
+  var sheetUsers = ss.getSheetByName('Usuarios');
+  var ver = verificarSenhaArmazenada_(senha, alvo.senhaHash);
+
+  if (!ver.ok) {
+    var novasFalhas = (alvo.falhasLogin || 0) + 1;
+    var novoBloqueio = '';
+    if (novasFalhas >= MAX_LOGIN_FAILURES) {
+      novoBloqueio = new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000).toISOString();
+    }
+    gravarCelulaTextoSeguro(sheetUsers, alvo.rowIndex, 11, String(novasFalhas));
+    gravarCelulaTextoSeguro(sheetUsers, alvo.rowIndex, 12, novoBloqueio);
+    registrarLog_(ss, alvo.nome + ' (' + alvo.matricula + ')', 'LOGIN_FALHA', alvo.matricula, 'Tentativa incorreta #' + novasFalhas);
+    if (novoBloqueio) {
+      throw new Error('Limite de 5 tentativas incorretas atingido. Conta bloqueada por 15 minutos.');
+    }
+    throw new Error('Matrícula ou senha incorreta. (' + (MAX_LOGIN_FAILURES - novasFalhas) + ' tentativa(s) restante(s))');
+  }
+
+  // Login bem-sucedido: zera falhas e migra senha texto puro -> sha256$salt$hex se necessário
+  var senhaProvisoria = Boolean(alvo.preferencias && alvo.preferencias.senhaProvisoria);
+  if (ver.migracaoNecessaria) {
+    var novoHash = gerarHashSenha_(senha);
+    alvo.senhaHash = novoHash;
+    alvo.preferencias = alvo.preferencias || {};
+    alvo.preferencias.senhaProvisoria = true;
+    senhaProvisoria = true;
+    gravarCelulaTextoSeguro(sheetUsers, alvo.rowIndex, 10, novoHash);
+    gravarCelulaTextoSeguro(sheetUsers, alvo.rowIndex, 13, JSON.stringify(alvo.preferencias));
+  }
+  if (alvo.falhasLogin > 0 || alvo.bloqueadoAte) {
+    gravarCelulaTextoSeguro(sheetUsers, alvo.rowIndex, 11, '0');
+    gravarCelulaTextoSeguro(sheetUsers, alvo.rowIndex, 12, '');
+    alvo.falhasLogin = 0;
+    alvo.bloqueadoAte = '';
+  }
+
+  var userSaida = sanitizarUsuarioSaida_(alvo);
+  userSaida.senhaProvisoria = senhaProvisoria;
+  var token = criarSessaoToken_(userSaida);
+  registrarLog_(ss, alvo.nome + ' (' + alvo.matricula + ')', 'LOGIN', alvo.matricula, 'Sessão iniciada no SGRH.');
+
+  return {
+    success: true,
+    token: token,
+    user: userSaida,
+    senhaProvisoria: senhaProvisoria
+  };
+}
+
+function acaoLogout_(ss, req) {
+  var token = String(req.token || '');
+  if (token) {
+    try {
+      var sess = exigirSessao({ token: token });
+      registrarLog_(ss, sess.nome + ' (' + sess.matricula + ')', 'LOGOUT', sess.matricula, 'Sessão encerrada pelo servidor.');
+    } catch (e) {}
+    invalidarSessaoToken_(token);
+  }
+  return { success: true };
+}
+
+function acaoSolicitarAcesso_(ss, req) {
+  var tipo = String(req.tipo || 'AUTOCADASTRO').toUpperCase();
+  var matricula = normalizarMatricula_(req.matricula);
+  if (!matricula || matricula.length < 2) {
+    throw new Error('Informe uma matrícula válida.');
+  }
+  var sheetUsers = garantirAbaComCabecalho_(ss, 'Usuarios', USUARIOS_HEADERS);
+  var usuarios = lerTodosUsuariosInterno_(ss);
+  var existente = null;
+  for (var i = 0; i < usuarios.length; i++) {
+    if (usuarios[i].matricula === matricula) {
+      existente = usuarios[i];
+      break;
+    }
+  }
+
+  if (tipo === 'RESET_SENHA') {
+    if (existente) {
+      var prefs = existente.preferencias || {};
+      prefs.solicitacaoResetSenha = true;
+      prefs.solicitacaoEm = agoraFormatado_();
+      prefs.motivoReset = String(req.motivo || 'Esqueci minha senha').substring(0, 200);
+      gravarCelulaTextoSeguro(sheetUsers, existente.rowIndex, 13, JSON.stringify(prefs));
+      registrarLog_(ss, existente.nome + ' (' + matricula + ')', 'SOLICITAR_RESET_SENHA', matricula, 'Pedido de redefinição de senha enviado ao Admin.');
+    }
+    return {
+      success: true,
+      message: 'Se a matrícula estiver cadastrada, o pedido de redefinição de senha foi registrado para aprovação do Administrador do RH.'
+    };
+  }
+
+  // AUTOCADASTRO (entra com Ativo = NAO até aprovação do Admin)
+  if (existente) {
+    throw new Error('Esta matrícula já possui cadastro no SGRH. Use a opção "Esqueci minha senha" ou contate o Administrador do RH.');
+  }
+  var nome = String(req.nome || '').trim();
+  if (nome.length < 3) {
+    throw new Error('Informe seu nome completo.');
+  }
+  var senhaDesejada = String(req.senhaDesejada || '').trim();
+  if (senhaDesejada.length < 6) {
+    throw new Error('Defina uma senha inicial com pelo menos 6 caracteres.');
+  }
+  var novoId = 'usr_' + Date.now().toString(36) + '_' + gerarHexAleatorio_(6);
+  var hash = gerarHashSenha_(senhaDesejada);
+  var prefsNovo = {
+    perfilSgrh: 'consulta_secretaria',
+    email: String(req.email || '').trim().substring(0, 160),
+    solicitacaoEm: agoraFormatado_(),
+    motivoCadastro: String(req.motivo || '').trim().substring(0, 200)
+  };
+  var rowValues = [
+    novoId,
+    nome.substring(0, 160),
+    matricula,
+    'PADRAO',
+    String(req.secretaria || 'SMA').trim().substring(0, 120),
+    String(req.departamento || '').trim().substring(0, 120),
+    String(req.cargo || '').trim().substring(0, 120),
+    '',
+    'NAO',
+    hash,
+    '0',
+    '',
+    JSON.stringify(prefsNovo)
+  ];
+  var nextRow = Math.max(2, sheetUsers.getLastRow() + 1);
+  gravarLinhaTextoSeguro_(sheetUsers, nextRow, rowValues);
+  registrarLog_(ss, nome + ' (' + matricula + ')', 'AUTOCADASTRO', matricula, 'Solicitação de primeiro acesso criada (Ativo = NAO).');
+  return {
+    success: true,
+    message: 'Cadastro enviado com sucesso! Seu acesso ficará ativo assim que o Administrador do RH aprovar na aba Usuários.'
+  };
+}
+
+function acaoAlterarSenha_(ss, sess, req) {
+  var senhaAtual = String(req.senhaAtual || '');
+  var novaSenha = String(req.novaSenha || '');
+  if (novaSenha.length < 6) {
+    throw new Error('A nova senha deve conter pelo menos 6 caracteres.');
+  }
+  var usuarios = lerTodosUsuariosInterno_(ss);
+  var alvo = null;
+  for (var i = 0; i < usuarios.length; i++) {
+    if (usuarios[i].id === sess.id) {
+      alvo = usuarios[i];
+      break;
+    }
+  }
+  if (!alvo) throw new Error('Usuário não encontrado.');
+
+  var ver = verificarSenhaArmazenada_(senhaAtual, alvo.senhaHash);
+  if (!ver.ok) {
+    throw new Error('A senha atual informada está incorreta.');
+  }
+
+  var novoHash = gerarHashSenha_(novaSenha);
+  var prefs = alvo.preferencias || {};
+  prefs.senhaProvisoria = false;
+  prefs.solicitacaoResetSenha = false;
+  var sheetUsers = ss.getSheetByName('Usuarios');
+  gravarCelulaTextoSeguro(sheetUsers, alvo.rowIndex, 10, novoHash);
+  gravarCelulaTextoSeguro(sheetUsers, alvo.rowIndex, 13, JSON.stringify(prefs));
+  registrarLog_(ss, alvo.nome + ' (' + alvo.matricula + ')', 'ALTERAR_SENHA', alvo.matricula, 'Senha pessoal atualizada com hash SHA-256.');
+  return { success: true };
+}
+
+function acaoSalvarPreferencias_(ss, sess, req) {
+  var usuarios = lerTodosUsuariosInterno_(ss);
+  var alvo = null;
+  for (var i = 0; i < usuarios.length; i++) {
+    if (usuarios[i].id === sess.id) {
+      alvo = usuarios[i];
+      break;
+    }
+  }
+  if (!alvo) throw new Error('Usuário não encontrado.');
+  var prefs = alvo.preferencias || {};
+  var novas = req.preferencias || {};
+  var keys = Object.keys(novas);
+  for (var k = 0; k < keys.length; k++) {
+    var chave = keys[k];
+    if (chave === 'perfilSgrh') continue; // perfil só pode ser alterado por Admin
+    prefs[chave] = novas[chave];
+  }
+  var sheetUsers = ss.getSheetByName('Usuarios');
+  gravarCelulaTextoSeguro(sheetUsers, alvo.rowIndex, 13, JSON.stringify(prefs));
+  return { success: true, preferencias: prefs };
+}
+
+function acaoAdminSalvarUsuario_(ss, adminSess, req) {
+  var u = req.usuario || {};
+  var nome = String(u.nome || '').trim();
+  var matricula = normalizarMatricula_(u.matricula);
+  if (nome.length < 2 || !matricula) {
+    throw new Error('Nome e Matrícula são obrigatórios.');
+  }
+  var nivel = String(u.nivel || 'PADRAO').toUpperCase();
+  if (nivel !== 'ADMIN' && nivel !== 'RH' && nivel !== 'PADRAO') nivel = 'PADRAO';
+
+  var sheetUsers = garantirAbaComCabecalho_(ss, 'Usuarios', USUARIOS_HEADERS);
+  var usuarios = lerTodosUsuariosInterno_(ss);
+  var alvo = null;
+  for (var i = 0; i < usuarios.length; i++) {
+    if ((u.id && usuarios[i].id === u.id) || usuarios[i].matricula === matricula) {
+      alvo = usuarios[i];
+      break;
+    }
+  }
+
+  var ativoStr = u.ativo ? 'SIM' : 'NAO';
+  if (alvo) {
+    var prefs = alvo.preferencias || {};
+    if (u.preferencias && typeof u.preferencias === 'object') {
+      if (u.preferencias.perfilSgrh) prefs.perfilSgrh = u.preferencias.perfilSgrh;
+      if (u.preferencias.email !== undefined) prefs.email = u.preferencias.email;
+    }
+    var hashFinal = alvo.senhaHash;
+    if (u.senhaProvisoria && String(u.senhaProvisoria).trim().length >= 4) {
+      hashFinal = gerarHashSenha_(String(u.senhaProvisoria).trim());
+      prefs.senhaProvisoria = true;
+      prefs.solicitacaoResetSenha = false;
+    }
+    var rowUpdate = [
+      alvo.id,
+      nome.substring(0, 160),
+      matricula,
+      nivel,
+      String(u.secretaria || '').trim().substring(0, 120),
+      String(u.departamento || '').trim().substring(0, 120),
+      String(u.cargo || '').trim().substring(0, 120),
+      String(u.funcaoGratificada || '').trim().substring(0, 120),
+      ativoStr,
+      hashFinal,
+      '0',
+      '',
+      JSON.stringify(prefs)
+    ];
+    gravarLinhaTextoSeguro_(sheetUsers, alvo.rowIndex, rowUpdate);
+    registrarLog_(ss, adminSess.nome + ' (' + adminSess.matricula + ')', 'ADMIN_ATUALIZAR_USUARIO', matricula, 'Atualizado nível=' + nivel + ', ativo=' + ativoStr);
+    alvo.nome = rowUpdate[1];
+    alvo.matricula = matricula;
+    alvo.nivel = nivel;
+    alvo.secretaria = rowUpdate[4];
+    alvo.departamento = rowUpdate[5];
+    alvo.cargo = rowUpdate[6];
+    alvo.funcaoGratificada = rowUpdate[7];
+    alvo.ativo = u.ativo;
+    alvo.senhaHash = hashFinal;
+    alvo.falhasLogin = 0;
+    alvo.bloqueadoAte = '';
+    alvo.preferencias = prefs;
+    return { success: true, user: sanitizarUsuarioSaida_(alvo) };
+  }
+
+  var senhaInit = String(u.senhaProvisoria || '').trim();
+  if (senhaInit.length < 4) {
+    throw new Error('Informe uma senha provisória (mínimo 4 caracteres) para o novo servidor.');
+  }
+  var novoId = 'usr_' + Date.now().toString(36) + '_' + gerarHexAleatorio_(6);
+  var hashNovo = gerarHashSenha_(senhaInit);
+  var prefsNovo = {
+    perfilSgrh: (u.preferencias && u.preferencias.perfilSgrh) || (nivel === 'ADMIN' ? 'admin_rh' : nivel === 'RH' ? 'operador_concursos' : 'consulta_secretaria'),
+    email: (u.preferencias && u.preferencias.email) || '',
+    senhaProvisoria: true
+  };
+  var rowNovo = [
+    novoId,
+    nome.substring(0, 160),
+    matricula,
+    nivel,
+    String(u.secretaria || '').trim().substring(0, 120),
+    String(u.departamento || '').trim().substring(0, 120),
+    String(u.cargo || '').trim().substring(0, 120),
+    String(u.funcaoGratificada || '').trim().substring(0, 120),
+    ativoStr,
+    hashNovo,
+    '0',
+    '',
+    JSON.stringify(prefsNovo)
+  ];
+  var nextRow = Math.max(2, sheetUsers.getLastRow() + 1);
+  gravarLinhaTextoSeguro_(sheetUsers, nextRow, rowNovo);
+  registrarLog_(ss, adminSess.nome + ' (' + adminSess.matricula + ')', 'ADMIN_CRIAR_USUARIO', matricula, 'Criado usuário ' + nome + ' (' + nivel + ')');
+  return {
+    success: true,
+    user: sanitizarUsuarioSaida_({
+      id: novoId, nome: rowNovo[1], matricula: matricula, nivel: nivel,
+      secretaria: rowNovo[4], departamento: rowNovo[5], cargo: rowNovo[6],
+      funcaoGratificada: rowNovo[7], ativo: u.ativo, senhaHash: hashNovo,
+      falhasLogin: 0, bloqueadoAte: '', preferencias: prefsNovo
+    })
+  };
+}
+
+function acaoAdminRedefinirSenha_(ss, adminSess, req) {
+  var userId = String(req.userId || '').trim();
+  var novaSenha = String(req.novaSenhaProvisoria || '').trim();
+  if (!userId || novaSenha.length < 4) {
+    throw new Error('Informe o usuário e uma senha provisória com ao menos 4 caracteres.');
+  }
+  var usuarios = lerTodosUsuariosInterno_(ss);
+  var alvo = null;
+  for (var i = 0; i < usuarios.length; i++) {
+    if (usuarios[i].id === userId) { alvo = usuarios[i]; break; }
+  }
+  if (!alvo) throw new Error('Usuário não encontrado.');
+
+  var hash = gerarHashSenha_(novaSenha);
+  var prefs = alvo.preferencias || {};
+  prefs.senhaProvisoria = true;
+  prefs.solicitacaoResetSenha = false;
+  var sheetUsers = ss.getSheetByName('Usuarios');
+  gravarCelulaTextoSeguro(sheetUsers, alvo.rowIndex, 10, hash);
+  gravarCelulaTextoSeguro(sheetUsers, alvo.rowIndex, 11, '0');
+  gravarCelulaTextoSeguro(sheetUsers, alvo.rowIndex, 12, '');
+  gravarCelulaTextoSeguro(sheetUsers, alvo.rowIndex, 13, JSON.stringify(prefs));
+  registrarLog_(ss, adminSess.nome + ' (' + adminSess.matricula + ')', 'ADMIN_RESET_SENHA', alvo.matricula, 'Senha provisória redefinida pelo Admin.');
+  return { success: true };
+}
+
+function acaoAdminExcluirUsuario_(ss, adminSess, req) {
+  var userId = String(req.userId || '').trim();
+  if (!userId) throw new Error('ID do usuário obrigatório.');
+  if (userId === adminSess.id) {
+    throw new Error('Não é permitido excluir o próprio usuário administrador logado.');
+  }
+  var usuarios = lerTodosUsuariosInterno_(ss);
+  var alvo = null;
+  for (var i = 0; i < usuarios.length; i++) {
+    if (usuarios[i].id === userId) { alvo = usuarios[i]; break; }
+  }
+  if (!alvo) throw new Error('Usuário não encontrado.');
+  ss.getSheetByName('Usuarios').deleteRow(alvo.rowIndex);
+  registrarLog_(ss, adminSess.nome + ' (' + adminSess.matricula + ')', 'ADMIN_EXCLUIR_USUARIO', alvo.matricula, 'Usuário removido: ' + alvo.nome);
+  return { success: true };
+}
+
+// ============================================================================
+// 7. MOTOR GENÉRICO DE LEITURA, UPSERT, LOTE E EXCLUSÃO EM ABAS DE NEGÓCIO
+// ============================================================================
+
+function lerColecaoInterna_(ss, nomeColecao, mapaPartes) {
+  var def = COLECOES_SCHEMA[nomeColecao];
+  if (!def) return [];
+  var sheet = ss.getSheetByName(def.sheet);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  var jsonColIdx = def.headers.indexOf('DadosJSON');
+  var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, def.headers.length).getValues();
+  var items = [];
+  for (var i = 0; i < values.length; i++) {
+    var id = limparPrefixoFormula_(values[i][0]).trim();
+    if (!id) continue;
+    var rawJson = remontarSeParticionado_(values[i][jsonColIdx], mapaPartes);
+    if (rawJson) {
+      try {
+        var obj = JSON.parse(rawJson);
+        obj.id = obj.id || id;
+        items.push(obj);
+      } catch (e) {
+        items.push({ id: id });
+      }
+    }
+  }
+  return items;
+}
+
+function lerConfigSistema_(ss, mapaPartes) {
+  var sheet = ss.getSheetByName('ConfigSistema');
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, CONFIG_HEADERS.length).getValues();
+  var out = [];
+  for (var i = 0; i < values.length; i++) {
+    var chave = limparPrefixoFormula_(values[i][0]).trim();
+    if (!chave) continue;
+    var valRaw = remontarSeParticionado_(values[i][1], mapaPartes);
+    try {
+      var parsed = JSON.parse(valRaw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parsed.id = parsed.id || chave;
+        parsed.chave = parsed.chave || chave;
+        out.push(parsed);
+        continue;
+      }
+    } catch (e) {}
+    out.push({
+      id: chave,
+      chave: chave,
+      titulo: limparPrefixoFormula_(values[i][2]),
+      textoConteudo: valRaw,
+      updatedBy: limparPrefixoFormula_(values[i][3]),
+      updatedAt: limparPrefixoFormula_(values[i][4])
+    });
+  }
+  return out;
+}
+
+function upsertConfigSistema_(ss, sess, chave, record, merge) {
+  var sheet = garantirAbaComCabecalho_(ss, 'ConfigSistema', CONFIG_HEADERS);
+  var mapaPartes = carregarMapaPartes_(ss);
+  var lastRow = sheet.getLastRow();
+  var foundRow = -1;
+  var existingObj = {};
+  if (lastRow >= 2) {
+    var values = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
+    for (var i = 0; i < values.length; i++) {
+      if (limparPrefixoFormula_(values[i][0]).trim() === chave) {
+        foundRow = i + 2;
+        var prevRaw = remontarSeParticionado_(values[i][1], mapaPartes);
+        try { existingObj = JSON.parse(prevRaw) || {}; } catch (e) { existingObj = {}; }
+        break;
+      }
+    }
+  }
+  var nowIso = agoraIso_();
+  var finalObj = merge ? mesclarObjetos_(existingObj, record) : mesclarObjetos_({}, record);
+  finalObj.id = chave;
+  finalObj.chave = chave;
+  finalObj.updatedBy = finalObj.updatedBy || sess.id;
+  finalObj.createdAt = finalObj.createdAt || existingObj.createdAt || nowIso;
+  finalObj.updatedAt = nowIso;
+
+  var jsonStr = empacotarComParticionamento_(ss, 'cfg_' + chave, JSON.stringify(finalObj));
+  var rowArr = [
+    chave,
+    jsonStr,
+    String(finalObj.titulo || chave),
+    sess.nome + ' (' + sess.matricula + ')',
+    agoraFormatado_()
+  ];
+  var targetRow = foundRow > 0 ? foundRow : Math.max(2, lastRow + 1);
+  gravarLinhaTextoSeguro_(sheet, targetRow, rowArr);
+}
+
+function mesclarObjetos_(base, patch) {
+  var out = {};
+  var kBase = Object.keys(base || {});
+  for (var i = 0; i < kBase.length; i++) {
+    out[kBase[i]] = base[kBase[i]];
+  }
+  var kPatch = Object.keys(patch || {});
+  for (var j = 0; j < kPatch.length; j++) {
+    var k = kPatch[j];
+    if (patch[k] === '__DELETE_FIELD__' || patch[k] === undefined) {
+      delete out[k];
+    } else {
+      out[k] = patch[k];
+    }
+  }
+  return out;
+}
+
+function acaoUpsertRegistro_(ss, sess, req) {
+  var colecao = String(req.colecao || '');
+  var id = String(req.id || '').trim();
+  var record = req.record || {};
+  var merge = req.merge !== false;
+  if (!id) throw new Error('ID do registro obrigatório.');
+
+  if (colecao === 'configuracoes_rh') {
+    upsertConfigSistema_(ss, sess, id, record, merge);
+    return { success: true, id: id };
+  }
+  var def = COLECOES_SCHEMA[colecao];
+  if (!def) throw new Error('Coleção inválida: ' + colecao);
+
+  aplicarLoteEmAba_(ss, sess, colecao, [{ id: id, record: record, merge: merge }]);
+  return { success: true, id: id };
+}
+
+function acaoBatchUpsert_(ss, sess, req) {
+  var ops = Array.isArray(req.operations) ? req.operations : [];
+  if (ops.length === 0) return { success: true, count: 0 };
+
+  var porColecao = {};
+  for (var i = 0; i < ops.length; i++) {
+    var op = ops[i];
+    if (!op || !op.colecao || !op.id) continue;
+    if (op.colecao === 'configuracoes_rh') {
+      upsertConfigSistema_(ss, sess, String(op.id), op.record || {}, op.merge !== false);
+      continue;
+    }
+    if (!porColecao[op.colecao]) porColecao[op.colecao] = [];
+    porColecao[op.colecao].push({
+      id: String(op.id),
+      record: op.record || {},
+      merge: op.merge !== false
+    });
+  }
+
+  var nomes = Object.keys(porColecao);
+  for (var j = 0; j < nomes.length; j++) {
+    aplicarLoteEmAba_(ss, sess, nomes[j], porColecao[nomes[j]]);
+  }
+  return { success: true, count: ops.length };
+}
+
+function aplicarLoteEmAba_(ss, sess, colecao, itens) {
+  var def = COLECOES_SCHEMA[colecao];
+  if (!def || !itens || itens.length === 0) return;
+
+  var sheet = garantirAbaComCabecalho_(ss, def.sheet, def.headers);
+  var jsonColIdx = def.headers.indexOf('DadosJSON');
+  var lastRow = sheet.getLastRow();
+  var mapaPartes = carregarMapaPartes_(ss);
+  var indexById = {};
+  var existingObjs = {};
+
+  if (lastRow >= 2) {
+    var curValues = sheet.getRange(2, 1, lastRow - 1, def.headers.length).getValues();
+    for (var r = 0; r < curValues.length; r++) {
+      var rid = limparPrefixoFormula_(curValues[r][0]).trim();
+      if (rid) {
+        indexById[rid] = r + 2;
+        var jRaw = remontarSeParticionado_(curValues[r][jsonColIdx], mapaPartes);
+        if (jRaw) {
+          try { existingObjs[rid] = JSON.parse(jRaw) || {}; } catch (e) { existingObjs[rid] = {}; }
+        }
+      }
+    }
+  }
+
+  var nowIso = agoraIso_();
+  var nowBr = agoraFormatado_();
+  var novasLinhas = [];
+
+  for (var i = 0; i < itens.length; i++) {
+    var it = itens[i];
+    var prev = existingObjs[it.id] || {};
+    var finalObj = it.merge ? mesclarObjetos_(prev, it.record) : mesclarObjetos_({}, it.record);
+    finalObj.id = it.id;
+    finalObj.createdBy = finalObj.createdBy || prev.createdBy || sess.id;
+    finalObj.createdAt = finalObj.createdAt || prev.createdAt || nowIso;
+    finalObj.updatedAt = nowIso;
+
+    var rowArr = def.project(it.id, finalObj, nowBr);
+    rowArr[jsonColIdx] = empacotarComParticionamento_(ss, colecao + '_' + it.id, JSON.stringify(finalObj));
+
+    var existingRow = indexById[it.id];
+    if (existingRow) {
+      gravarLinhaTextoSeguro_(sheet, existingRow, rowArr);
+      existingObjs[it.id] = finalObj;
+    } else {
+      novasLinhas.push(rowArr);
+      existingObjs[it.id] = finalObj;
+      indexById[it.id] = Math.max(2, lastRow + 1) + novasLinhas.length - 1;
+    }
+  }
+
+  if (novasLinhas.length > 0) {
+    var startRow = Math.max(2, sheet.getLastRow() + 1);
+    gravarMatrizTextoSeguro_(sheet, startRow, novasLinhas);
+  }
+}
+
+function acaoDeleteRegistro_(ss, sess, req) {
+  return acaoBatchDelete_(ss, sess, { colecao: req.colecao, ids: [req.id] });
+}
+
+function acaoBatchDelete_(ss, sess, req) {
+  var colecao = String(req.colecao || '');
+  var ids = Array.isArray(req.ids) ? req.ids : [];
+  var def = COLECOES_SCHEMA[colecao];
+  if (!def) throw new Error('Coleção inválida para exclusão: ' + colecao);
+
+  var sheet = ss.getSheetByName(def.sheet);
+  if (!sheet || sheet.getLastRow() < 2) return { success: true, deleted: 0 };
+
+  var idSet = {};
+  for (var i = 0; i < ids.length; i++) {
+    if (ids[i]) idSet[String(ids[i])] = true;
+  }
+
+  var lastRow = sheet.getLastRow();
+  var values = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  var sheetPartes = ss.getSheetByName('Documento_Partes');
+  var deleted = 0;
+
+  for (var r = values.length - 1; r >= 0; r--) {
+    var rid = limparPrefixoFormula_(values[r][0]).trim();
+    if (idSet[rid]) {
+      sheet.deleteRow(r + 2);
+      if (sheetPartes) {
+        removerPartesDaChave_(sheetPartes, colecao + '_' + rid);
+      }
+      deleted++;
+    }
+  }
+  return { success: true, deleted: deleted };
+}
+
+function acaoIncrementField_(ss, sess, req) {
+  var colecao = String(req.colecao || '');
+  var id = String(req.id || '').trim();
+  var field = String(req.field || '').trim();
+  var delta = Number(req.delta || 0);
+  var def = COLECOES_SCHEMA[colecao];
+  if (!def || !id || !field) throw new Error('Parâmetros inválidos para incremento.');
+
+  var mapa = carregarMapaPartes_(ss);
+  var items = lerColecaoInterna_(ss, colecao, mapa);
+  var alvo = null;
+  for (var i = 0; i < items.length; i++) {
+    if (items[i].id === id) { alvo = items[i]; break; }
+  }
+  if (!alvo) throw new Error('Registro não encontrado para incremento.');
+  alvo[field] = Math.max(0, Number(alvo[field] || 0) + delta);
+  aplicarLoteEmAba_(ss, sess, colecao, [{ id: id, record: alvo, merge: true }]);
+  return { success: true, value: alvo[field] };
+}
+
+// ============================================================================
+// 8. TRILHA DE AUDITORIA (LOGS)
+// ============================================================================
+
+function registrarLog_(ss, usuario, acao, referencia, detalhes) {
+  try {
+    var sheet = garantirAbaComCabecalho_(ss, 'Logs', LOGS_HEADERS);
+    var nextRow = Math.max(2, sheet.getLastRow() + 1);
+    gravarLinhaTextoSeguro_(sheet, nextRow, [
+      agoraFormatado_(),
+      String(usuario || 'SYSTEM').substring(0, 140),
+      String(acao || '').substring(0, 60),
+      String(referencia || '').substring(0, 120),
+      String(detalhes || '').substring(0, 500)
+    ]);
+  } catch (e) {}
+}
+
+function lerLogs_(ss, maxRows) {
+  var sheet = ss.getSheetByName('Logs');
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  var lastRow = sheet.getLastRow();
+  var count = Math.min(lastRow - 1, maxRows || 120);
+  var startRow = lastRow - count + 1;
+  var values = sheet.getRange(startRow, 1, count, LOGS_HEADERS.length).getValues();
+  var out = [];
+  for (var i = values.length - 1; i >= 0; i--) {
+    out.push({
+      id: 'log_' + (startRow + i),
+      dataHora: limparPrefixoFormula_(values[i][0]),
+      usuario: limparPrefixoFormula_(values[i][1]),
+      acao: limparPrefixoFormula_(values[i][2]),
+      referencia: limparPrefixoFormula_(values[i][3]),
+      detalhes: limparPrefixoFormula_(values[i][4])
+    });
+  }
+  return out;
+}
+
+// ============================================================================
+// 9. GOOGLE DRIVE DOSSIÊS (COMPATÍVEL COM SGEP E DOCS PMRC)
+// ============================================================================
+
+function extrairIdPastaDrive_(input) {
+  var s = String(input || '').trim();
+  if (!s) return '';
+  var m = s.match(/folders\\/([a-zA-Z0-9_-]{15,})/);
+  if (m) return m[1];
+  var m2 = s.match(/[?&]id=([a-zA-Z0-9_-]{15,})/);
+  if (m2) return m2[1];
+  if (/^[a-zA-Z0-9_-]{15,}$/.test(s)) return s;
+  return '';
+}
+
+function acaoSalvarConfigDriveDossies_(ss, adminSess, req) {
+  var folderId = extrairIdPastaDrive_(req.folderId);
+  if (!folderId) {
+    throw new Error('Link ou ID da pasta do Google Drive inválido.');
+  }
+  var folder = DriveApp.getFolderById(folderId);
+  PropertiesService.getScriptProperties().setProperty(SCRIPT_PROP_DRIVE_FOLDER, folderId);
+  registrarLog_(ss, adminSess.nome + ' (' + adminSess.matricula + ')', 'CONFIG_DRIVE_DOSSIES', folderId, 'Pasta de dossiês vinculada: ' + folder.getName());
+  return {
+    success: true,
+    folderId: folderId,
+    folderName: folder.getName(),
+    folderUrl: folder.getUrl()
+  };
+}
+
+function obterOuCriarSubpastaServidor_(serverName, serverMatricula, criarSeAusente) {
+  var rootId = PropertiesService.getScriptProperties().getProperty(SCRIPT_PROP_DRIVE_FOLDER);
+  if (!rootId) {
+    throw new Error('Pasta raiz de Dossiês no Google Drive (SERVER_DOSSIERS_FOLDER_ID) ainda não foi configurada pelo Administrador.');
+  }
+  var root = DriveApp.getFolderById(rootId);
+  var nomeLimpo = String(serverName || 'Servidor').trim().replace(/[\\\\/:*?"<>|]/g, ' ').replace(/\\s+/g, ' ');
+  var matLimpa = String(serverMatricula || 'SEM_MATRICULA').trim().replace(/[\\\\/:*?"<>|]/g, '');
+  var nomeSubpasta = nomeLimpo + ' - ' + matLimpa;
+
+  var it = root.getFoldersByName(nomeSubpasta);
+  if (it.hasNext()) {
+    return it.next();
+  }
+  if (!criarSeAusente) return null;
+  return root.createFolder(nomeSubpasta);
+}
+
+function acaoArquivarPdfDrive_(ss, sess, req) {
+  var serverName = String(req.serverName || '').trim();
+  var serverMatricula = String(req.serverMatricula || '').trim();
+  var fileName = String(req.fileName || 'documento_sgrh.pdf').trim();
+  var pdfBase64 = String(req.pdfBase64 || '').trim();
+  if (!serverName || !pdfBase64) {
+    throw new Error('Informe serverName e pdfBase64 para arquivar no Google Drive.');
+  }
+
+  var pastaServidor = obterOuCriarSubpastaServidor_(serverName, serverMatricula, true);
+  var bytes = Utilities.base64Decode(pdfBase64);
+  var pdfName = fileName.toLowerCase().endsWith('.pdf') ? fileName : (fileName + '.pdf');
+  var pdfBlob = Utilities.newBlob(bytes, 'application/pdf', pdfName);
+  var zipName = pdfName.replace(/\\.pdf$/i, '') + '.zip';
+  var zipBlob = Utilities.zip([pdfBlob], zipName);
+  var arquivo = pastaServidor.createFile(zipBlob);
+
+  registrarLog_(
+    ss,
+    sess.nome + ' (' + sess.matricula + ')',
+    'ARQUIVAR_DRIVE_ZIP',
+    serverMatricula || serverName,
+    'Arquivado ' + zipName + ' na pasta "' + pastaServidor.getName() + '"'
+  );
+
+  return {
+    success: true,
+    zipName: zipName,
+    fileUrl: arquivo.getUrl(),
+    folderUrl: pastaServidor.getUrl()
+  };
+}
+
+function acaoListarPdfsDrive_(req) {
+  var pasta = obterOuCriarSubpastaServidor_(req.serverName, req.serverMatricula, false);
+  if (!pasta) {
+    return { success: true, folderUrl: '', files: [] };
+  }
+  var it = pasta.getFiles();
+  var files = [];
+  while (it.hasNext()) {
+    var f = it.next();
+    files.push({
+      id: f.getId(),
+      name: f.getName(),
+      url: f.getUrl(),
+      updatedAt: Utilities.formatDate(f.getLastUpdated(), TIMEZONE_SGRH, 'dd/MM/yyyy HH:mm'),
+      sizeBytes: f.getSize()
+    });
+  }
+  files.sort(function (a, b) { return b.updatedAt.localeCompare(a.updatedAt); });
+  return {
+    success: true,
+    folderUrl: pasta.getUrl(),
+    files: files
+  };
+}
+`;

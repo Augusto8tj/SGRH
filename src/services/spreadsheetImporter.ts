@@ -1,23 +1,12 @@
 import * as XLSX from 'xlsx';
 import {
-  collection,
-  doc,
-  documentId,
-  getDoc,
-  getDocs,
-  limit,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  startAfter,
-  updateDoc,
-  writeBatch,
-  type DocumentData,
-  type QueryDocumentSnapshot,
-  type QuerySnapshot,
-} from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+  gasBatchDelete,
+  gasBatchUpsert,
+  gasGetCollection,
+  getCurrentUser,
+  type ColecaoGas,
+  type GasBatchOperation,
+} from './gasApi.ts';
 import type { StatusCandidato, StatusSolicitacao } from '../types/database.ts';
 import {
   arredondar2,
@@ -1019,35 +1008,21 @@ function mesclarRegistroGenerico(
 }
 
 // =============================================================================
-// ANALISADOR INTELIGENTE COM RECONCILIAÇÃO AO VIVO NO FIRESTORE
+// ANALISADOR INTELIGENTE COM RECONCILIAÇÃO AO VIVO NA PLANILHA GOOGLE (GAS)
 // =============================================================================
 
 async function carregarTodosDocumentosColecao(
   colecao: string,
   maxDocs = 25000
 ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
-  const PAGE_SIZE = 2500;
+  const registros = await gasGetCollection<Record<string, unknown>>(colecao as ColecaoGas);
   const resultados: Array<{ id: string; data: Record<string, unknown> }> = [];
-  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
-
-  while (resultados.length < maxDocs) {
-    const colRef = collection(db, colecao);
-    const snap: QuerySnapshot<DocumentData> = cursor
-      ? await getDocs(query(colRef, orderBy(documentId()), startAfter(cursor), limit(PAGE_SIZE)))
-      : await getDocs(query(colRef, orderBy(documentId()), limit(PAGE_SIZE)));
-    if (snap.empty) break;
-
-    for (const d of snap.docs) {
-      resultados.push({
-        id: d.id,
-        data: d.data() as Record<string, unknown>,
-      });
-    }
-
-    if (snap.docs.length < PAGE_SIZE) break;
-    cursor = snap.docs[snap.docs.length - 1];
+  for (const r of registros) {
+    if (resultados.length >= maxDocs) break;
+    const id = String(r.id || '').trim();
+    if (!id) continue;
+    resultados.push({ id, data: r });
   }
-
   return resultados;
 }
 
@@ -1975,7 +1950,7 @@ export async function executarSincronizacaoPlanilha(params: {
   podeRemoverDuplicatas?: boolean;
   onProgress?: (mensagem: string) => void;
 }): Promise<ResultadoExecucaoImportacao> {
-  const user = auth.currentUser;
+  const user = getCurrentUser();
   if (!user) throw new Error('Faça login para importar registros.');
 
   const { previa, removerDuplicatasAntigas = false, podeRemoverDuplicatas = false } = params;
@@ -1997,6 +1972,7 @@ export async function executarSincronizacaoPlanilha(params: {
   let atualizados = 0;
   let itensProcessoGravados = 0;
   let duplicatasRemovidas = 0;
+  const nowIso = new Date().toISOString();
 
   const montarPayloadLimpo = (dadosMapeados: Record<string, unknown>) => {
     const limpo: Record<string, unknown> = {};
@@ -2007,158 +1983,99 @@ export async function executarSincronizacaoPlanilha(params: {
     return limpo;
   };
 
-  try {
-    const CHUNK_SIZE = 200;
-    for (let i = 0; i < alvos.length; i += CHUNK_SIZE) {
-      const slice = alvos.slice(i, i + CHUNK_SIZE);
-      params.onProgress?.(
-        `Sincronizando registros ${i + 1} a ${Math.min(i + slice.length, alvos.length)} de ${alvos.length}...`
-      );
-      const batch = writeBatch(db);
-      let ops = 0;
-      let novosChunk = 0;
-      let atualizadosChunk = 0;
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < alvos.length; i += CHUNK_SIZE) {
+    const slice = alvos.slice(i, i + CHUNK_SIZE);
+    params.onProgress?.(
+      `Sincronizando registros ${i + 1} a ${Math.min(i + slice.length, alvos.length)} de ${alvos.length}...`
+    );
+    const ops: GasBatchOperation[] = [];
+    let novosChunk = 0;
+    let atualizadosChunk = 0;
 
-      for (const item of slice) {
-        const ref = doc(db, previa.destino, item.docIdDestino);
-        if (item.acao === 'novo') {
-          const limpo = montarPayloadLimpo(item.dadosMapeados);
-          batch.set(ref, {
+    for (const item of slice) {
+      if (item.acao === 'novo') {
+        const limpo = montarPayloadLimpo(item.dadosMapeados);
+        ops.push({
+          colecao: previa.destino as ColecaoGas,
+          id: item.docIdDestino,
+          record: {
             ...limpo,
             createdBy: user.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          novosChunk++;
-          ops++;
-        } else if (
-          item.acao === 'atualizar' &&
-          item.patchAtualizacao &&
-          Object.keys(item.patchAtualizacao).length > 0
-        ) {
-          batch.update(ref, {
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+          merge: true,
+        });
+        novosChunk++;
+      } else if (
+        item.acao === 'atualizar' &&
+        item.patchAtualizacao &&
+        Object.keys(item.patchAtualizacao).length > 0
+      ) {
+        ops.push({
+          colecao: previa.destino as ColecaoGas,
+          id: item.docIdDestino,
+          record: {
             ...item.patchAtualizacao,
-            updatedAt: serverTimestamp(),
-          });
-          atualizadosChunk++;
-          ops++;
-        } else if (item.acao === 'atualizar' && previa.destino === 'solicitacoes') {
-          atualizadosChunk++;
-        }
-      }
-
-      if (ops > 0) {
-        try {
-          await batch.commit();
-          novos += novosChunk;
-          atualizados += atualizadosChunk;
-        } catch (batchErr) {
-          // Fallback resiliente por registro: se algum documento já existia (ex.: corrida entre prévia e gravação)
-          // converte set -> update sem sobrescrever createdAt/createdBy, evitando PERMISSION_DENIED no lote inteiro.
-          console.warn(
-            `[Importador] Lote ${i + 1}-${i + slice.length} rejeitado em bloco; executando reconciliação individual...`,
-            batchErr
-          );
-          for (const item of slice) {
-            const ref = doc(db, previa.destino, item.docIdDestino);
-            if (item.acao === 'novo') {
-              const limpo = montarPayloadLimpo(item.dadosMapeados);
-              const snap = await getDoc(ref);
-              if (snap.exists()) {
-                await updateDoc(ref, {
-                  ...limpo,
-                  updatedAt: serverTimestamp(),
-                });
-                atualizados++;
-              } else {
-                await setDoc(ref, {
-                  ...limpo,
-                  createdBy: user.uid,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-                novos++;
-              }
-            } else if (
-              item.acao === 'atualizar' &&
-              item.patchAtualizacao &&
-              Object.keys(item.patchAtualizacao).length > 0
-            ) {
-              const snap = await getDoc(ref);
-              if (snap.exists()) {
-                const atual = snap.data() as Record<string, unknown>;
-                const patchFinal: Record<string, unknown> = { ...item.patchAtualizacao };
-                // Garante invariante Firestore de exclusividade mútua em candidatos ao mesclar com doc real
-                if (previa.destino === 'candidatos') {
-                  const compFinal = Boolean(
-                    'compareceu' in patchFinal ? patchFinal.compareceu : atual.compareceu
-                  );
-                  const docFinal = Boolean(
-                    'documentacaoOk' in patchFinal ? patchFinal.documentacaoOk : atual.documentacaoOk
-                  );
-                  const naoCompFinal = Boolean(
-                    'naoCompareceu' in patchFinal ? patchFinal.naoCompareceu : atual.naoCompareceu
-                  );
-                  if (naoCompFinal && (compFinal || docFinal)) {
-                    patchFinal.naoCompareceu = false;
-                  }
-                }
-                await updateDoc(ref, {
-                  ...patchFinal,
-                  updatedAt: serverTimestamp(),
-                });
-                atualizados++;
-              } else {
-                const limpo = montarPayloadLimpo(item.dadosMapeados);
-                await setDoc(ref, {
-                  ...limpo,
-                  createdBy: user.uid,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-                novos++;
-              }
-            } else if (item.acao === 'atualizar' && previa.destino === 'solicitacoes') {
-              atualizados++;
-            }
-          }
-        }
-      } else {
-        atualizados += atualizadosChunk;
+            updatedAt: nowIso,
+          },
+          merge: true,
+        });
+        atualizadosChunk++;
+      } else if (item.acao === 'atualizar' && previa.destino === 'solicitacoes') {
+        atualizadosChunk++;
       }
     }
 
-    // Grava / mescla itens filhos das Solicitações de Secretarias
-    if (previa.destino === 'solicitacoes') {
-      for (const sol of alvos) {
-        if (!sol.itensProcesso || sol.itensProcesso.length === 0) continue;
-        const existSnap = await getDocs(
-          query(collection(db, 'solicitacoes', sol.docIdDestino, 'itens'), limit(200))
-        );
-        const existByCargo = new Map<string, { id: string; data: Record<string, unknown> }>();
-        existSnap.docs.forEach((d) => {
-          const data = d.data() as Record<string, unknown>;
-          existByCargo.set(normalizarChave(String(data.cargoNome || '')), { id: d.id, data });
-        });
+    if (ops.length > 0) {
+      await gasBatchUpsert(ops);
+    }
+    novos += novosChunk;
+    atualizados += atualizadosChunk;
+  }
 
-        const batch = writeBatch(db);
-        let ops = 0;
-        for (const it of sol.itensProcesso) {
-          const exist = existByCargo.get(normalizarChave(it.cargoNome));
-          if (exist) {
-            const qtdAtFinal =
-              previa.modo === 'sobrescrever_tudo'
-                ? it.quantidadeAtendida
-                : Math.max(Number(exist.data.quantidadeAtendida || 0), it.quantidadeAtendida);
-            batch.update(doc(db, 'solicitacoes', sol.docIdDestino, 'itens', exist.id), {
+  // Grava / mescla itens filhos das Solicitações de Secretarias na aba solicitacoes_itens
+  if (previa.destino === 'solicitacoes') {
+    const todosItensExistentes = await gasGetCollection<Record<string, unknown>>('solicitacoes_itens');
+    const existPorSol = new Map<string, Map<string, { id: string; data: Record<string, unknown> }>>();
+    for (const it of todosItensExistentes) {
+      const solId = String(it.solicitacaoId || '');
+      const id = String(it.id || '');
+      if (!solId || !id) continue;
+      const mapa = existPorSol.get(solId) ?? new Map();
+      mapa.set(normalizarChave(String(it.cargoNome || '')), { id, data: it });
+      existPorSol.set(solId, mapa);
+    }
+
+    const itensOps: GasBatchOperation[] = [];
+    for (const sol of alvos) {
+      if (!sol.itensProcesso || sol.itensProcesso.length === 0) continue;
+      const existByCargo = existPorSol.get(sol.docIdDestino) ?? new Map();
+      for (const it of sol.itensProcesso) {
+        const exist = existByCargo.get(normalizarChave(it.cargoNome));
+        if (exist) {
+          const qtdAtFinal =
+            previa.modo === 'sobrescrever_tudo'
+              ? it.quantidadeAtendida
+              : Math.max(Number(exist.data.quantidadeAtendida || 0), it.quantidadeAtendida);
+          itensOps.push({
+            colecao: 'solicitacoes_itens',
+            id: exist.id,
+            record: {
+              solicitacaoId: sol.docIdDestino,
               quantidadeSolicitada: it.quantidadeSolicitada,
               quantidadeAtendida: qtdAtFinal,
-              updatedAt: serverTimestamp(),
-            });
-            ops++;
-            itensProcessoGravados++;
-          } else {
-            batch.set(doc(db, 'solicitacoes', sol.docIdDestino, 'itens', it.id), {
+              updatedAt: nowIso,
+            },
+            merge: true,
+          });
+          itensProcessoGravados++;
+        } else {
+          itensOps.push({
+            colecao: 'solicitacoes_itens',
+            id: it.id,
+            record: {
               solicitacaoId: sol.docIdDestino,
               cargoId: it.cargoId,
               cargoNome: it.cargoNome,
@@ -2166,47 +2083,39 @@ export async function executarSincronizacaoPlanilha(params: {
               quantidadeAtendida: it.quantidadeAtendida,
               tipoProvimento: it.tipoProvimento,
               createdBy: user.uid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-            ops++;
-            itensProcessoGravados++;
-          }
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+            merge: false,
+          });
+          itensProcessoGravados++;
         }
-        if (ops > 0) await batch.commit();
       }
     }
-
-    // Remoção opcional de duplicatas antigas detectadas no Firestore (admin_rh)
-    if (limparIds.length > 0) {
-      params.onProgress?.(`Removendo ${limparIds.length} registro(s) duplicado(s) antigo(s)...`);
-      for (let i = 0; i < limparIds.length; i += CHUNK_SIZE) {
-        const slice = limparIds.slice(i, i + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        for (const dupId of slice) {
-          batch.delete(doc(db, previa.destino, dupId));
-          duplicatasRemovidas++;
-        }
-        await batch.commit();
-      }
+    if (itensOps.length > 0) {
+      await gasBatchUpsert(itensOps);
     }
-
-    await registrarAuditoriaLGPD({
-      acao: 'importar_planilha',
-      entidade: previa.destino,
-      resumo: `Sincronização inteligente (${previa.modo}): ${novos} novo(s), ${atualizados} completado(s)/corrigido(s), ${previa.identicos} idêntico(s)${
-        duplicatasRemovidas > 0 ? `, ${duplicatasRemovidas} duplicata(s) antiga(s) removida(s)` : ''
-      }.`,
-    });
-
-    return {
-      novos,
-      atualizados,
-      identicos: previa.identicos,
-      duplicatasRemovidas,
-      itensProcessoGravados,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, previa.destino);
   }
+
+  // Remoção opcional de duplicatas antigas detectadas na planilha (admin_rh)
+  if (limparIds.length > 0) {
+    params.onProgress?.(`Removendo ${limparIds.length} registro(s) duplicado(s) antigo(s)...`);
+    duplicatasRemovidas = await gasBatchDelete(previa.destino as ColecaoGas, limparIds);
+  }
+
+  await registrarAuditoriaLGPD({
+    acao: 'importar_planilha',
+    entidade: previa.destino,
+    resumo: `Sincronização inteligente (${previa.modo}): ${novos} novo(s), ${atualizados} completado(s)/corrigido(s), ${previa.identicos} idêntico(s)${
+      duplicatasRemovidas > 0 ? `, ${duplicatasRemovidas} duplicata(s) antiga(s) removida(s)` : ''
+    }.`,
+  });
+
+  return {
+    novos,
+    atualizados,
+    identicos: previa.identicos,
+    duplicatasRemovidas,
+    itensProcessoGravados,
+  };
 }

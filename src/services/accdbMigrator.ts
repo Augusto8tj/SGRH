@@ -1,22 +1,11 @@
 import {
-  collection,
-  doc,
-  documentId,
-  getDoc,
-  getDocs,
-  limit,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  startAfter,
-  updateDoc,
-  writeBatch,
-  type DocumentData,
-  type QueryDocumentSnapshot,
-  type QuerySnapshot,
-} from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+  gasBatchUpsert,
+  gasGetCollection,
+  getCurrentUser,
+  getSessionToken,
+  type ColecaoGas,
+  type GasBatchOperation,
+} from './gasApi.ts';
 import type { PerfilUsuario } from '../types/database.ts';
 import {
   arredondar2,
@@ -362,8 +351,9 @@ export async function enviarArquivoAccdbParaLeitura(
   password?: string,
   onProgress?: (mensagem: string, percentual?: number) => void
 ): Promise<AccdbParseResponse> {
-  const user = auth.currentUser;
-  if (!user) {
+  const user = getCurrentUser();
+  const token = getSessionToken();
+  if (!user || !token) {
     throw new Error('Faça login para utilizar o Migrador Direto de Access (.accdb).');
   }
 
@@ -377,7 +367,6 @@ export async function enviarArquivoAccdbParaLeitura(
     );
   }
 
-  const token = await user.getIdToken();
   const baseHeaders: Record<string, string> = {
     Authorization: `Bearer ${token}`,
   };
@@ -1411,34 +1400,22 @@ export function mapearTabelaAccdb(
 // =============================================================================
 
 async function carregarTodosDocsAccdb(
-  caminhoColecao: string,
+  colecao: ColecaoGas,
   maxDocs = 25000
 ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
-  const PAGE_SIZE = 2500;
+  const registros = await gasGetCollection<Record<string, unknown>>(colecao);
   const out: Array<{ id: string; data: Record<string, unknown> }> = [];
-  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
-  while (out.length < maxDocs) {
-    const colRef = collection(db, caminhoColecao);
-    const snap: QuerySnapshot<DocumentData> = cursor
-      ? await getDocs(query(colRef, orderBy(documentId()), startAfter(cursor), limit(PAGE_SIZE)))
-      : await getDocs(query(colRef, orderBy(documentId()), limit(PAGE_SIZE)));
-    if (snap.empty) break;
-    for (const d of snap.docs) {
-      out.push({ id: d.id, data: d.data() as Record<string, unknown> });
-    }
-    if (snap.docs.length < PAGE_SIZE) break;
-    cursor = snap.docs[snap.docs.length - 1];
+  for (const r of registros) {
+    if (out.length >= maxDocs) break;
+    const id = String(r.id || '').trim();
+    if (!id) continue;
+    out.push({ id, data: r });
   }
   return out;
 }
 
-async function buscarIdsExistentesColecao(caminhoColecao: string): Promise<Set<string>> {
-  const docs = await carregarTodosDocsAccdb(caminhoColecao);
-  return new Set(docs.map((d) => d.id));
-}
-
 async function gravarColecaoComUpsert(params: {
-  colecao: string;
+  colecao: ColecaoGas;
   registros: RegistroMapeadoAccdb[];
   modo: ModoDuplicados;
   uid: string;
@@ -1465,105 +1442,59 @@ async function gravarColecaoComUpsert(params: {
   let novos = 0;
   let atualizados = 0;
   let pulados = 0;
+  const nowIso = new Date().toISOString();
+  const ops: GasBatchOperation[] = [];
 
-  const CHUNK = 200;
-  for (let i = 0; i < params.registros.length; i += CHUNK) {
-    const slice = params.registros.slice(i, i + CHUNK);
-    const batch = writeBatch(db);
-    let ops = 0;
-    let novosChunk = 0;
-    let atualizadosChunk = 0;
-    let puladosChunk = 0;
+  for (const reg of params.registros) {
+    let targetId = reg.id;
+    let jaExiste = existentes.has(reg.id);
 
-    const plano: Array<{ reg: RegistroMapeadoAccdb; targetId: string; acao: 'set' | 'update' | 'pular' }> = [];
-
-    for (const reg of slice) {
-      let targetId = reg.id;
-      let jaExiste = existentes.has(reg.id);
-
-      // Reconcilia candidatos importados anteriormente com IDs aleatórios pela chave natural CPF+Edital+Cargo (ou CPF+Cargo)
-      if (!jaExiste && params.colecao === 'candidatos') {
-        const cpf = limparDocumento(String(reg.payload.cpf || ''));
-        const ed = norm(String(reg.payload.editalCodigo || ''));
-        const cg = norm(String(reg.payload.cargoNome || ''));
-        const matchId = candByNatural.get(`${cpf}|${ed}|${cg}`) ?? candByFlex.get(`${cpf}|${cg}`);
-        if (matchId) {
-          targetId = matchId;
-          jaExiste = true;
-        }
-      }
-
-      const ref = doc(db, params.colecao, targetId);
-      if (jaExiste) {
-        if (params.modo === 'atualizar') {
-          batch.update(ref, {
-            ...reg.payload,
-            updatedAt: serverTimestamp(),
-          });
-          plano.push({ reg, targetId, acao: 'update' });
-          atualizadosChunk++;
-          ops++;
-        } else {
-          plano.push({ reg, targetId, acao: 'pular' });
-          puladosChunk++;
-        }
-      } else {
-        batch.set(ref, {
-          ...reg.payload,
-          createdBy: params.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        existentes.add(targetId);
-        plano.push({ reg, targetId, acao: 'set' });
-        novosChunk++;
-        ops++;
+    // Reconcilia candidatos importados anteriormente com IDs aleatórios pela chave natural CPF+Edital+Cargo (ou CPF+Cargo)
+    if (!jaExiste && params.colecao === 'candidatos') {
+      const cpf = limparDocumento(String(reg.payload.cpf || ''));
+      const ed = norm(String(reg.payload.editalCodigo || ''));
+      const cg = norm(String(reg.payload.cargoNome || ''));
+      const matchId = candByNatural.get(`${cpf}|${ed}|${cg}`) ?? candByFlex.get(`${cpf}|${cg}`);
+      if (matchId) {
+        targetId = matchId;
+        jaExiste = true;
       }
     }
 
-    if (ops > 0) {
-      try {
-        await batch.commit();
-        novos += novosChunk;
-        atualizados += atualizadosChunk;
-        pulados += puladosChunk;
-      } catch (batchErr) {
-        console.warn(
-          `[Migrador Access] Lote ${i + 1}-${i + slice.length} em ${params.colecao} falhou em bloco; reconciliando individualmente...`,
-          batchErr
-        );
-        for (const item of plano) {
-          if (item.acao === 'pular') {
-            pulados++;
-            continue;
-          }
-          const ref = doc(db, params.colecao, item.targetId);
-          const snap = await getDoc(ref);
-          if (snap.exists()) {
-            if (params.modo === 'atualizar' || item.acao === 'set') {
-              await updateDoc(ref, {
-                ...item.reg.payload,
-                updatedAt: serverTimestamp(),
-              });
-              atualizados++;
-            } else {
-              pulados++;
-            }
-          } else {
-            await setDoc(ref, {
-              ...item.reg.payload,
-              createdBy: params.uid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-            existentes.add(item.targetId);
-            novos++;
-          }
-        }
+    if (jaExiste) {
+      if (params.modo === 'atualizar') {
+        ops.push({
+          colecao: params.colecao,
+          id: targetId,
+          record: {
+            ...reg.payload,
+            updatedAt: nowIso,
+          },
+          merge: true,
+        });
+        atualizados++;
+      } else {
+        pulados++;
       }
     } else {
-      pulados += puladosChunk;
+      ops.push({
+        colecao: params.colecao,
+        id: targetId,
+        record: {
+          ...reg.payload,
+          createdBy: params.uid,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        merge: false,
+      });
+      existentes.add(targetId);
+      novos++;
     }
+  }
+
+  if (ops.length > 0) {
+    await gasBatchUpsert(ops);
   }
 
   return { novos, atualizados, pulados };
@@ -1574,7 +1505,7 @@ export async function executarMigracaoCompletaAccdb(params: {
   modoDuplicados: ModoDuplicados;
   onProgress?: (etapa: string) => void;
 }): Promise<ResultadoMigracaoAccdb> {
-  const user = auth.currentUser;
+  const user = getCurrentUser();
   if (!user) throw new Error('Faça login para executar a migração.');
 
   const ativas = params.previas
@@ -1582,8 +1513,9 @@ export async function executarMigracaoCompletaAccdb(params: {
     .sort((a, b) => DESTINO_ACCDB_META[a.destino].ordem - DESTINO_ACCDB_META[b.destino].ordem);
 
   const porTabela: ResumoMigracaoTabela[] = [];
+  const nowIso = new Date().toISOString();
 
-  // Índices relacionais para vincular subcoleções (Contratos -> Estagiários, Frequências -> Apenados)
+  // Índices relacionais para vincular tabelas filhas (Contratos -> Estagiários, Frequências -> Apenados)
   const estByLegacyId = new Map<string, string>();
   const estByCpf = new Map<string, string>();
   const estByName = new Map<string, string>();
@@ -1592,322 +1524,333 @@ export async function executarMigracaoCompletaAccdb(params: {
   const apenByCpf = new Map<string, string>();
   const apenByName = new Map<string, string>();
 
-  // Pré-indexa pais já existentes no Firestore (caso o usuário importe apenas Contratos ou Frequências)
+  // Pré-indexa pais já existentes na planilha
   const precisaIndiceEst = ativas.some((p) => p.destino === 'contratos_estagio');
   if (precisaIndiceEst) {
-    const snapEst = await getDocs(query(collection(db, 'estagiarios'), limit(2000)));
-    snapEst.docs.forEach((d) => {
-      const data = d.data() as { cpf?: string; nome?: string };
-      if (data.cpf) estByCpf.set(limparDocumento(data.cpf), d.id);
-      if (data.nome) estByName.set(norm(data.nome), d.id);
+    const ests = await carregarTodosDocsAccdb('estagiarios');
+    ests.forEach((d) => {
+      const cpf = String(d.data.cpf || '');
+      const nome = String(d.data.nome || '');
+      if (cpf) estByCpf.set(limparDocumento(cpf), d.id);
+      if (nome) estByName.set(norm(nome), d.id);
     });
   }
 
   const precisaIndiceApen = ativas.some((p) => p.destino === 'frequencias_apenados');
   if (precisaIndiceApen) {
-    const snapApen = await getDocs(query(collection(db, 'apenados'), limit(2000)));
-    snapApen.docs.forEach((d) => {
-      const data = d.data() as { cpf?: string; nome?: string };
-      if (data.cpf) apenByCpf.set(limparDocumento(data.cpf), d.id);
-      if (data.nome) apenByName.set(norm(data.nome), d.id);
+    const apens = await carregarTodosDocsAccdb('apenados');
+    apens.forEach((d) => {
+      const cpf = String(d.data.cpf || '');
+      const nome = String(d.data.nome || '');
+      if (cpf) apenByCpf.set(limparDocumento(cpf), d.id);
+      if (nome) apenByName.set(norm(nome), d.id);
     });
   }
 
-  try {
-    for (const previa of ativas) {
-      params.onProgress?.(
-        `Migrando "${previa.tableName}" → ${DESTINO_ACCDB_META[previa.destino].label} (${previa.registros.length} registros)...`
-      );
+  for (const previa of ativas) {
+    params.onProgress?.(
+      `Migrando "${previa.tableName}" → ${DESTINO_ACCDB_META[previa.destino].label} (${previa.registros.length} registros)...`
+    );
 
-      // 1. Coleções de topo padrão
-      if (
-        previa.destino === 'cargos_vagas' ||
-        previa.destino === 'tutores' ||
-        previa.destino === 'candidatos' ||
-        previa.destino === 'estagiarios' ||
-        previa.destino === 'oportunidades_estagio' ||
-        previa.destino === 'apenados' ||
-        previa.destino === 'documentos_rh'
-      ) {
-        const res = await gravarColecaoComUpsert({
-          colecao: previa.destino,
-          registros: previa.registros,
-          modo: params.modoDuplicados,
-          uid: user.uid,
-        });
+    // 1. Coleções de topo padrão
+    if (
+      previa.destino === 'cargos_vagas' ||
+      previa.destino === 'tutores' ||
+      previa.destino === 'candidatos' ||
+      previa.destino === 'estagiarios' ||
+      previa.destino === 'oportunidades_estagio' ||
+      previa.destino === 'apenados' ||
+      previa.destino === 'documentos_rh'
+    ) {
+      const res = await gravarColecaoComUpsert({
+        colecao: previa.destino as ColecaoGas,
+        registros: previa.registros,
+        modo: params.modoDuplicados,
+        uid: user.uid,
+      });
 
-        // Alimenta índices relacionais para subcoleções que virão em seguida
-        if (previa.destino === 'estagiarios') {
-          for (const r of previa.registros) {
-            if (r.legacyId) estByLegacyId.set(r.legacyId, r.id);
-            if (r.parentCpf) estByCpf.set(r.parentCpf, r.id);
-            if (r.parentName) estByName.set(norm(r.parentName), r.id);
-          }
-        }
-        if (previa.destino === 'apenados') {
-          for (const r of previa.registros) {
-            if (r.legacyId) apenByLegacyId.set(r.legacyId, r.id);
-            if (r.parentCpf) apenByCpf.set(r.parentCpf, r.id);
-            if (r.parentName) apenByName.set(norm(r.parentName), r.id);
-          }
-        }
-
-        porTabela.push({
-          tableName: previa.tableName,
-          destino: previa.destino,
-          novos: res.novos,
-          atualizados: res.atualizados,
-          pulados: res.pulados,
-          orfaosOuErros: previa.invalidos,
-        });
-        continue;
-      }
-
-      // 2. Solicitações + subcoleção itens
-      if (previa.destino === 'solicitacoes') {
-        const res = await gravarColecaoComUpsert({
-          colecao: 'solicitacoes',
-          registros: previa.registros,
-          modo: params.modoDuplicados,
-          uid: user.uid,
-        });
-
-        // Grava itens filhos após garantir que o documento pai existe
-        for (const sol of previa.registros) {
-          if (!sol.itensFilhos || sol.itensFilhos.length === 0) continue;
-          const subPath = `solicitacoes/${sol.id}/itens`;
-          const existItens = await buscarIdsExistentesColecao(subPath);
-          const batch = writeBatch(db);
-          let ops = 0;
-          for (const it of sol.itensFilhos) {
-            const ref = doc(db, 'solicitacoes', sol.id, 'itens', it.id);
-            if (existItens.has(it.id)) {
-              if (params.modoDuplicados === 'atualizar') {
-                batch.update(ref, { ...it.payload, updatedAt: serverTimestamp() });
-                ops++;
-              }
-            } else {
-              batch.set(ref, {
-                ...it.payload,
-                createdBy: user.uid,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-              ops++;
-            }
-          }
-          if (ops > 0) await batch.commit();
-        }
-
-        porTabela.push({
-          tableName: previa.tableName,
-          destino: previa.destino,
-          novos: res.novos,
-          atualizados: res.atualizados,
-          pulados: res.pulados,
-          orfaosOuErros: previa.invalidos,
-        });
-        continue;
-      }
-
-      // 3. Contratos de Estágio (subcoleção estagiarios/{id}/contratos + recálculo teto 24m)
-      if (previa.destino === 'contratos_estagio') {
-        let novos = 0;
-        let atualizados = 0;
-        let pulados = 0;
-        let orfaos = previa.invalidos;
-        const estAfetados = new Set<string>();
-
-        const porPai = new Map<string, RegistroMapeadoAccdb[]>();
+      if (previa.destino === 'estagiarios') {
         for (const r of previa.registros) {
-          const parentId =
-            (r.parentCpf && estByCpf.get(r.parentCpf)) ||
-            (r.parentLegacyId && estByLegacyId.get(r.parentLegacyId)) ||
-            (r.parentName && estByName.get(norm(r.parentName))) ||
-            undefined;
-          if (!parentId) {
-            orfaos++;
-            continue;
-          }
-          const arr = porPai.get(parentId) ?? [];
-          arr.push(r);
-          porPai.set(parentId, arr);
+          if (r.legacyId) estByLegacyId.set(r.legacyId, r.id);
+          if (r.parentCpf) estByCpf.set(r.parentCpf, r.id);
+          if (r.parentName) estByName.set(norm(r.parentName), r.id);
         }
-
-        for (const [estId, contratos] of porPai.entries()) {
-          const subPath = `estagiarios/${estId}/contratos`;
-          const existIds = await buscarIdsExistentesColecao(subPath);
-          const batch = writeBatch(db);
-          let ops = 0;
-          for (const ctr of contratos) {
-            const ref = doc(db, 'estagiarios', estId, 'contratos', ctr.id);
-            const payload = { ...ctr.payload, estagiarioId: estId };
-            if (existIds.has(ctr.id)) {
-              if (params.modoDuplicados === 'atualizar') {
-                batch.update(ref, { ...payload, updatedAt: serverTimestamp() });
-                atualizados++;
-                ops++;
-              } else {
-                pulados++;
-              }
-            } else {
-              batch.set(ref, {
-                ...payload,
-                createdBy: user.uid,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-              novos++;
-              ops++;
-            }
-          }
-          if (ops > 0) {
-            await batch.commit();
-            estAfetados.add(estId);
-          }
-        }
-
-        // Recalcula mesesAcumuladosCnpj nos estagiários afetados
-        for (const estId of estAfetados) {
-          const snapCtr = await getDocs(
-            query(collection(db, 'estagiarios', estId, 'contratos'), limit(100))
-          );
-          const totalMeses = Math.min(
-            120,
-            arredondar2(
-              snapCtr.docs.reduce((acc, d) => acc + Number((d.data() as { prazoMeses?: number }).prazoMeses || 0), 0)
-            )
-          );
-          const b = writeBatch(db);
-          b.update(doc(db, 'estagiarios', estId), {
-            mesesAcumuladosCnpj: totalMeses,
-            updatedAt: serverTimestamp(),
-          });
-          await b.commit();
-        }
-
-        porTabela.push({
-          tableName: previa.tableName,
-          destino: previa.destino,
-          novos,
-          atualizados,
-          pulados,
-          orfaosOuErros: orfaos,
-        });
-        continue;
       }
-
-      // 4. Frequências de Apenados (subcoleção apenados/{id}/frequencias + recálculo horas)
-      if (previa.destino === 'frequencias_apenados') {
-        let novos = 0;
-        let atualizados = 0;
-        let pulados = 0;
-        let orfaos = previa.invalidos;
-        const apenAfetados = new Set<string>();
-
-        const porPai = new Map<string, RegistroMapeadoAccdb[]>();
+      if (previa.destino === 'apenados') {
         for (const r of previa.registros) {
-          const parentId =
-            (r.parentCpf && apenByCpf.get(r.parentCpf)) ||
-            (r.parentLegacyId && apenByLegacyId.get(r.parentLegacyId)) ||
-            (r.parentName && apenByName.get(norm(r.parentName))) ||
-            undefined;
-          if (!parentId) {
-            orfaos++;
-            continue;
-          }
-          const arr = porPai.get(parentId) ?? [];
-          arr.push(r);
-          porPai.set(parentId, arr);
+          if (r.legacyId) apenByLegacyId.set(r.legacyId, r.id);
+          if (r.parentCpf) apenByCpf.set(r.parentCpf, r.id);
+          if (r.parentName) apenByName.set(norm(r.parentName), r.id);
         }
-
-        for (const [apenId, freqs] of porPai.entries()) {
-          const subPath = `apenados/${apenId}/frequencias`;
-          const existIds = await buscarIdsExistentesColecao(subPath);
-          const batch = writeBatch(db);
-          let ops = 0;
-          for (const f of freqs) {
-            const freqDocId = f.id.split('__')[0];
-            const ref = doc(db, 'apenados', apenId, 'frequencias', freqDocId);
-            const payload = { ...f.payload, apenadoId: apenId };
-            if (existIds.has(freqDocId)) {
-              if (params.modoDuplicados === 'atualizar') {
-                batch.update(ref, { ...payload, updatedAt: serverTimestamp() });
-                atualizados++;
-                ops++;
-              } else {
-                pulados++;
-              }
-            } else {
-              batch.set(ref, {
-                ...payload,
-                createdBy: user.uid,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-              novos++;
-              ops++;
-            }
-          }
-          if (ops > 0) {
-            await batch.commit();
-            apenAfetados.add(apenId);
-          }
-        }
-
-        // Recalcula horasCumpridasTotal nos apenados afetados
-        for (const apenId of apenAfetados) {
-          const snapF = await getDocs(
-            query(collection(db, 'apenados', apenId, 'frequencias'), limit(200))
-          );
-          const totalHoras = Math.min(
-            50000,
-            arredondar2(
-              snapF.docs.reduce(
-                (acc, d) => acc + Number((d.data() as { horasTrabalhadas?: number }).horasTrabalhadas || 0),
-                0
-              )
-            )
-          );
-          const b = writeBatch(db);
-          b.update(doc(db, 'apenados', apenId), {
-            horasCumpridasTotal: totalHoras,
-            updatedAt: serverTimestamp(),
-          });
-          await b.commit();
-        }
-
-        porTabela.push({
-          tableName: previa.tableName,
-          destino: previa.destino,
-          novos,
-          atualizados,
-          pulados,
-          orfaosOuErros: orfaos,
-        });
       }
+
+      porTabela.push({
+        tableName: previa.tableName,
+        destino: previa.destino,
+        novos: res.novos,
+        atualizados: res.atualizados,
+        pulados: res.pulados,
+        orfaosOuErros: previa.invalidos,
+      });
+      continue;
     }
 
-    const totalNovos = porTabela.reduce((a, b) => a + b.novos, 0);
-    const totalAtualizados = porTabela.reduce((a, b) => a + b.atualizados, 0);
-    const totalPulados = porTabela.reduce((a, b) => a + b.pulados, 0);
-    const totalOrfaosOuErros = porTabela.reduce((a, b) => a + b.orfaosOuErros, 0);
+    // 2. Solicitações + itens (aba solicitacoes_itens)
+    if (previa.destino === 'solicitacoes') {
+      const res = await gravarColecaoComUpsert({
+        colecao: 'solicitacoes',
+        registros: previa.registros,
+        modo: params.modoDuplicados,
+        uid: user.uid,
+      });
 
-    clearRepoCache();
-    await registrarAuditoriaLGPD({
-      acao: 'importar_planilha',
-      entidade: 'accdb_migration',
-      resumo: `Migração Access (.accdb): ${porTabela.length} tabela(s) · ${totalNovos} novos, ${totalAtualizados} atualizados, ${totalPulados} pulados.`,
-    });
+      const existItensDocs = await carregarTodosDocsAccdb('solicitacoes_itens');
+      const existItens = new Set(existItensDocs.map((d) => d.id));
+      const itensOps: GasBatchOperation[] = [];
 
-    return {
-      totalNovos,
-      totalAtualizados,
-      totalPulados,
-      totalOrfaosOuErros,
-      porTabela,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'accdb_migration');
+      for (const sol of previa.registros) {
+        if (!sol.itensFilhos || sol.itensFilhos.length === 0) continue;
+        for (const it of sol.itensFilhos) {
+          if (existItens.has(it.id)) {
+            if (params.modoDuplicados === 'atualizar') {
+              itensOps.push({
+                colecao: 'solicitacoes_itens',
+                id: it.id,
+                record: { ...it.payload, solicitacaoId: sol.id, updatedAt: nowIso },
+                merge: true,
+              });
+            }
+          } else {
+            itensOps.push({
+              colecao: 'solicitacoes_itens',
+              id: it.id,
+              record: {
+                ...it.payload,
+                solicitacaoId: sol.id,
+                createdBy: user.uid,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              },
+              merge: false,
+            });
+            existItens.add(it.id);
+          }
+        }
+      }
+      if (itensOps.length > 0) await gasBatchUpsert(itensOps);
+
+      porTabela.push({
+        tableName: previa.tableName,
+        destino: previa.destino,
+        novos: res.novos,
+        atualizados: res.atualizados,
+        pulados: res.pulados,
+        orfaosOuErros: previa.invalidos,
+      });
+      continue;
+    }
+
+    // 3. Contratos de Estágio (aba contratos_estagio + recálculo teto 24m)
+    if (previa.destino === 'contratos_estagio') {
+      let novos = 0;
+      let atualizados = 0;
+      let pulados = 0;
+      let orfaos = previa.invalidos;
+      const estAfetados = new Set<string>();
+
+      const existCtrDocs = await carregarTodosDocsAccdb('contratos_estagio');
+      const existIds = new Set(existCtrDocs.map((d) => d.id));
+      const ctrOps: GasBatchOperation[] = [];
+
+      for (const r of previa.registros) {
+        const parentId =
+          (r.parentCpf && estByCpf.get(r.parentCpf)) ||
+          (r.parentLegacyId && estByLegacyId.get(r.parentLegacyId)) ||
+          (r.parentName && estByName.get(norm(r.parentName))) ||
+          undefined;
+        if (!parentId) {
+          orfaos++;
+          continue;
+        }
+        const payload = { ...r.payload, estagiarioId: parentId };
+        if (existIds.has(r.id)) {
+          if (params.modoDuplicados === 'atualizar') {
+            ctrOps.push({
+              colecao: 'contratos_estagio',
+              id: r.id,
+              record: { ...payload, updatedAt: nowIso },
+              merge: true,
+            });
+            atualizados++;
+            estAfetados.add(parentId);
+          } else {
+            pulados++;
+          }
+        } else {
+          ctrOps.push({
+            colecao: 'contratos_estagio',
+            id: r.id,
+            record: {
+              ...payload,
+              createdBy: user.uid,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+            merge: false,
+          });
+          existIds.add(r.id);
+          novos++;
+          estAfetados.add(parentId);
+        }
+      }
+
+      if (ctrOps.length > 0) {
+        await gasBatchUpsert(ctrOps);
+      }
+
+      // Recalcula mesesAcumuladosCnpj nos estagiários afetados
+      if (estAfetados.size > 0) {
+        const todosContratos = await carregarTodosDocsAccdb('contratos_estagio');
+        const somaPorEst = new Map<string, number>();
+        for (const c of todosContratos) {
+          const estId = String(c.data.estagiarioId || '');
+          if (!estId || !estAfetados.has(estId)) continue;
+          somaPorEst.set(estId, (somaPorEst.get(estId) || 0) + Number(c.data.prazoMeses || 0));
+        }
+        const estUpdates: GasBatchOperation[] = Array.from(estAfetados).map((estId) => ({
+          colecao: 'estagiarios',
+          id: estId,
+          record: {
+            mesesAcumuladosCnpj: Math.min(120, arredondar2(somaPorEst.get(estId) || 0)),
+            updatedAt: nowIso,
+          },
+          merge: true,
+        }));
+        await gasBatchUpsert(estUpdates);
+      }
+
+      porTabela.push({
+        tableName: previa.tableName,
+        destino: previa.destino,
+        novos,
+        atualizados,
+        pulados,
+        orfaosOuErros: orfaos,
+      });
+      continue;
+    }
+
+    // 4. Frequências de Apenados (aba apenados_frequencias + recálculo horas)
+    if (previa.destino === 'frequencias_apenados') {
+      let novos = 0;
+      let atualizados = 0;
+      let pulados = 0;
+      let orfaos = previa.invalidos;
+      const apenAfetados = new Set<string>();
+
+      const existFreqDocs = await carregarTodosDocsAccdb('apenados_frequencias');
+      const existIds = new Set(existFreqDocs.map((d) => d.id));
+      const freqOps: GasBatchOperation[] = [];
+
+      for (const r of previa.registros) {
+        const parentId =
+          (r.parentCpf && apenByCpf.get(r.parentCpf)) ||
+          (r.parentLegacyId && apenByLegacyId.get(r.parentLegacyId)) ||
+          (r.parentName && apenByName.get(norm(r.parentName))) ||
+          undefined;
+        if (!parentId) {
+          orfaos++;
+          continue;
+        }
+        const freqDocId = `${parentId}__${r.id.split('__')[0]}`;
+        const payload = { ...r.payload, apenadoId: parentId };
+        if (existIds.has(freqDocId)) {
+          if (params.modoDuplicados === 'atualizar') {
+            freqOps.push({
+              colecao: 'apenados_frequencias',
+              id: freqDocId,
+              record: { ...payload, updatedAt: nowIso },
+              merge: true,
+            });
+            atualizados++;
+            apenAfetados.add(parentId);
+          } else {
+            pulados++;
+          }
+        } else {
+          freqOps.push({
+            colecao: 'apenados_frequencias',
+            id: freqDocId,
+            record: {
+              ...payload,
+              createdBy: user.uid,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+            merge: false,
+          });
+          existIds.add(freqDocId);
+          novos++;
+          apenAfetados.add(parentId);
+        }
+      }
+
+      if (freqOps.length > 0) {
+        await gasBatchUpsert(freqOps);
+      }
+
+      // Recalcula horasCumpridasTotal nos apenados afetados
+      if (apenAfetados.size > 0) {
+        const todasFreqs = await carregarTodosDocsAccdb('apenados_frequencias');
+        const somaPorApen = new Map<string, number>();
+        for (const f of todasFreqs) {
+          const apenId = String(f.data.apenadoId || '');
+          if (!apenId || !apenAfetados.has(apenId)) continue;
+          somaPorApen.set(
+            apenId,
+            (somaPorApen.get(apenId) || 0) + Number(f.data.horasTrabalhadas || 0)
+          );
+        }
+        const apenUpdates: GasBatchOperation[] = Array.from(apenAfetados).map((apenId) => ({
+          colecao: 'apenados',
+          id: apenId,
+          record: {
+            horasCumpridasTotal: Math.min(50000, arredondar2(somaPorApen.get(apenId) || 0)),
+            updatedAt: nowIso,
+          },
+          merge: true,
+        }));
+        await gasBatchUpsert(apenUpdates);
+      }
+
+      porTabela.push({
+        tableName: previa.tableName,
+        destino: previa.destino,
+        novos,
+        atualizados,
+        pulados,
+        orfaosOuErros: orfaos,
+      });
+    }
   }
+
+  const totalNovos = porTabela.reduce((a, b) => a + b.novos, 0);
+  const totalAtualizados = porTabela.reduce((a, b) => a + b.atualizados, 0);
+  const totalPulados = porTabela.reduce((a, b) => a + b.pulados, 0);
+  const totalOrfaosOuErros = porTabela.reduce((a, b) => a + b.orfaosOuErros, 0);
+
+  clearRepoCache();
+  await registrarAuditoriaLGPD({
+    acao: 'importar_planilha',
+    entidade: 'accdb_migration',
+    resumo: `Migração Access (.accdb): ${porTabela.length} tabela(s) · ${totalNovos} novos, ${totalAtualizados} atualizados, ${totalPulados} pulados.`,
+  });
+
+  return {
+    totalNovos,
+    totalAtualizados,
+    totalPulados,
+    totalOrfaosOuErros,
+    porTabela,
+  };
 }

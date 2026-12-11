@@ -1,4 +1,4 @@
-import { auth } from '../lib/firebase.ts';
+import { getCurrentUser, getSessionToken } from './gasApi.ts';
 
 export interface AskAiHistoryEntry {
   role: 'user' | 'assistant';
@@ -152,12 +152,12 @@ export async function consultarAssistenteRH(params: {
   history?: AskAiHistoryEntry[];
   screen?: string;
 }): Promise<AskAiSuccessResponse> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Faça login com sua conta Google para consultar o Assistente do RH.');
+  const user = getCurrentUser();
+  const token = getSessionToken();
+  if (!user || !token) {
+    throw new Error('Faça login com sua Matrícula e Senha para consultar o Assistente do RH.');
   }
 
-  const token = await user.getIdToken();
   const sanitizedPrompt = maskPII(params.prompt.trim());
   const sanitizedHistory = (params.history ?? []).slice(-6).map((item) => ({
     role: item.role,

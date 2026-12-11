@@ -1,29 +1,21 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Clock, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
 import {
-  AlertTriangle,
-  Clock,
-  ExternalLink,
-  Loader2,
-  LogOut,
-  RefreshCw,
-  ShieldCheck,
-  X,
-} from 'lucide-react';
-import {
-  auth,
   extrairMensagemErroAmigavel,
-  FIRESTORE_PRICING_URL,
-  FIRESTORE_UPGRADE_URL,
-  isFirestoreQuotaError,
-  logoutFirebase,
-  testFirestoreConnection,
-} from './lib/firebase.ts';
-import type { UsuarioPerfil } from './types/database.ts';
-import { clearRepoCache, garantirPerfilUsuario } from './services/rhRepository.ts';
+  getSessionState,
+  getTempoBloqueioInatividadeMin,
+  logoutSessaoGas,
+  salvarPreferenciasUsuarioGas,
+  setTempoBloqueioInatividadeLocal,
+  subscribeSession,
+  type GasSessionState,
+} from './services/gasApi.ts';
+import { clearRepoCache, sincronizarBaseCompletaGas } from './services/rhRepository.ts';
 import { BRASAO_PMRC_URL } from './services/templatesCatalog.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
+import { AlterarSenhaModal } from './components/AlterarSenhaModal.tsx';
+import { InactivityLockOverlay } from './components/InactivityLockOverlay.tsx';
 import { NAV_ITEMS, SidebarLayout, type NavSectionId } from './components/SidebarLayout.tsx';
 import { HelpGuideProvider } from './components/FloatingTips.tsx';
 import { SuporteIAWidget } from './components/SuporteIAWidget.tsx';
@@ -43,16 +35,23 @@ import { ImportadorPage } from './pages/ImportadorPage.tsx';
 import { ConfiguracoesPage } from './pages/ConfiguracoesPage.tsx';
 
 function SgrhApplication() {
-  const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [perfil, setPerfil] = useState<UsuarioPerfil | null>(null);
-  const [loadingPerfil, setLoadingPerfil] = useState(false);
-  const [erroPerfil, setErroPerfil] = useState<string | null>(null);
-  const [erroPerfilQuota, setErroPerfilQuota] = useState(false);
-  const [quotaBannerOpen, setQuotaBannerOpen] = useState(false);
-
+  const [session, setSession] = useState<GasSessionState>(() => getSessionState());
   const [activeSection, setActiveSection] = useState<NavSectionId>('dashboard');
   const [guiaOpen, setGuiaOpen] = useState(false);
+  const [alterarSenhaOpen, setAlterarSenhaOpen] = useState(false);
+  const [sincronizandoManual, setSincronizandoManual] = useState(false);
+  const [syncRevision, setSyncRevision] = useState(0);
+
+  // Bloqueio automático por inatividade (computadores compartilhados)
+  const [tempoBloqueioMin, setTempoBloqueioMin] = useState<10 | 15 | 20 | 30>(() =>
+    getTempoBloqueioInatividadeMin()
+  );
+  const [segundosRestantes, setSegundosRestantes] = useState<number>(
+    () => getTempoBloqueioInatividadeMin() * 60
+  );
+  const [telaBloqueada, setTelaBloqueada] = useState(false);
+  const lastActivityRef = useRef<number>(Date.now());
+
   const [screenSummary, setScreenSummary] = useState(
     'Usuário autenticado no SGRH da Prefeitura Municipal de Rio Claro/RJ.'
   );
@@ -61,13 +60,7 @@ function SgrhApplication() {
 
   const handleNotify = useCallback((tipo: 'sucesso' | 'erro' | 'info', texto: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    let mensagemFinal = texto;
-    if (tipo === 'erro') {
-      if (isFirestoreQuotaError(texto)) {
-        setQuotaBannerOpen(true);
-      }
-      mensagemFinal = extrairMensagemErroAmigavel(texto, texto);
-    }
+    const mensagemFinal = tipo === 'erro' ? extrairMensagemErroAmigavel(texto, texto) : texto;
     setToast({ id, tipo, texto: mensagemFinal });
   }, []);
 
@@ -96,146 +89,119 @@ function SgrhApplication() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 5500);
-    return () => clearTimeout(timer);
+    const timer = window.setTimeout(() => setToast(null), 5500);
+    return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const carregarPerfilAtual = useCallback(async (forceRefresh = false) => {
-    setLoadingPerfil(true);
-    setErroPerfil(null);
-    setErroPerfilQuota(false);
-    try {
-      const userPerfil = await garantirPerfilUsuario(forceRefresh);
-      setPerfil(userPerfil);
-    } catch (err) {
-      setErroPerfilQuota(isFirestoreQuotaError(err));
-      setErroPerfil(
-        extrairMensagemErroAmigavel(
-          err,
-          'Não foi possível carregar o perfil institucional no Firestore.'
-        )
-      );
-    } finally {
-      setLoadingPerfil(false);
-      setAuthReady(true);
-    }
+  // Assina mudanças da sessão em memória (GAS)
+  useEffect(() => {
+    return subscribeSession((novoEstado) => {
+      setSession(novoEstado);
+      if (!novoEstado.token || !novoEstado.user) {
+        setTelaBloqueada(false);
+        setAlterarSenhaOpen(false);
+        setActiveSection('dashboard');
+      } else {
+        const prefMin = getTempoBloqueioInatividadeMin();
+        setTempoBloqueioMin(prefMin);
+        lastActivityRef.current = Date.now();
+        setSegundosRestantes(prefMin * 60);
+        if (novoEstado.senhaProvisoria) {
+          setAlterarSenhaOpen(true);
+        }
+      }
+    });
   }, []);
 
+  const perfil = session.user;
+  const autenticado = Boolean(session.token && perfil);
+
+  // Monitoramento de atividade do mouse/teclado/toque/rolagem para bloqueio automático
   useEffect(() => {
-    void testFirestoreConnection();
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      setErroPerfil(null);
-      setErroPerfilQuota(false);
-      if (!user) {
-        clearRepoCache();
-        setPerfil(null);
-        setAuthReady(true);
-        return;
+    if (!autenticado || !perfil?.ativo || telaBloqueada) return;
+
+    const resetActivity = () => {
+      lastActivityRef.current = Date.now();
+    };
+
+    const eventos: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'touchstart',
+      'scroll',
+    ];
+    for (const ev of eventos) {
+      window.addEventListener(ev, resetActivity, { passive: true });
+    }
+
+    lastActivityRef.current = Date.now();
+    setSegundosRestantes(tempoBloqueioMin * 60);
+
+    const interval = window.setInterval(() => {
+      const decorridos = Math.floor((Date.now() - lastActivityRef.current) / 1000);
+      const restante = Math.max(0, tempoBloqueioMin * 60 - decorridos);
+      setSegundosRestantes(restante);
+      if (restante <= 0) {
+        setTelaBloqueada(true);
       }
-      await carregarPerfilAtual(false);
-    });
-    return () => unsub();
-  }, [carregarPerfilAtual]);
+    }, 1000);
+
+    return () => {
+      window.clearInterval(interval);
+      for (const ev of eventos) {
+        window.removeEventListener(ev, resetActivity);
+      }
+    };
+  }, [autenticado, perfil?.ativo, telaBloqueada, tempoBloqueioMin]);
+
+  async function handleAlterarTempoBloqueio(minutos: 10 | 15 | 20 | 30) {
+    setTempoBloqueioMin(minutos);
+    setTempoBloqueioInatividadeLocal(minutos);
+    lastActivityRef.current = Date.now();
+    setSegundosRestantes(minutos * 60);
+    try {
+      await salvarPreferenciasUsuarioGas({ tempoBloqueioMin: minutos });
+      handleNotify('sucesso', `Bloqueio automático ajustado para ${minutos} minutos.`);
+    } catch {
+      handleNotify('info', `Bloqueio ajustado para ${minutos} minutos neste computador.`);
+    }
+  }
+
+  async function handleSyncManual() {
+    if (sincronizandoManual) return;
+    setSincronizandoManual(true);
+    try {
+      const res = await sincronizarBaseCompletaGas();
+      setSyncRevision((r) => r + 1);
+      handleNotify(
+        'sucesso',
+        `Planilha sincronizada com sucesso (${res.totalRegistros} registros atualizados).`
+      );
+    } catch (err) {
+      handleNotify(
+        'erro',
+        extrairMensagemErroAmigavel(err, 'Falha ao sincronizar com a Planilha Google.')
+      );
+    } finally {
+      setSincronizandoManual(false);
+    }
+  }
 
   async function handleLogout() {
     try {
       clearRepoCache();
-      setQuotaBannerOpen(false);
-      await logoutFirebase();
+      setTelaBloqueada(false);
+      setAlterarSenhaOpen(false);
+      await logoutSessaoGas();
       setActiveSection('dashboard');
     } catch {
       handleNotify('erro', 'Erro ao encerrar a sessão.');
     }
   }
 
-  if (!authReady || loadingPerfil) {
-    return (
-      <div className="min-h-screen bg-[var(--sgrh-canvas)] flex flex-col items-center justify-center p-6 gap-3">
-        <Loader2 className="w-7 h-7 animate-spin text-blue-900" />
-        <p className="text-sm font-medium text-slate-600">
-          Conectando ao SGRH — Prefeitura Municipal de Rio Claro/RJ...
-        </p>
-      </div>
-    );
-  }
-
-  if (!firebaseUser) {
+  if (!autenticado || !perfil) {
     return <LoginScreen />;
-  }
-
-  if (erroPerfil || !perfil) {
-    return (
-      <div className="min-h-screen bg-[var(--sgrh-canvas)] flex items-center justify-center p-6">
-        <div className="max-w-lg w-full bg-white border border-slate-200 rounded-xl p-8 space-y-5">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
-            <div className="space-y-1.5">
-              <h1 className="text-lg font-bold text-slate-900">
-                {erroPerfilQuota
-                  ? 'Cota diária gratuita do Firestore atingida'
-                  : 'Falha ao carregar perfil'}
-              </h1>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                {erroPerfil || 'Perfil não encontrado.'}
-              </p>
-            </div>
-          </div>
-
-          {erroPerfilQuota && (
-            <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-xs text-amber-900 space-y-2">
-              <p className="font-semibold">Como liberar o acesso imediatamente:</p>
-              <p>
-                Faça upgrade do banco de dados no Console do Firebase ou aguarde o reinício
-                automático da cota gratuita à meia-noite (horário do Pacífico).
-              </p>
-              <p>
-                Consulte os limites na coluna Spark (Enterprise Edition) em{' '}
-                <a
-                  href={FIRESTORE_PRICING_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="underline font-medium"
-                >
-                  firebase.google.com/pricing#cloud-firestore
-                </a>
-                .
-              </p>
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-end gap-2.5">
-            {erroPerfilQuota && (
-              <a
-                href={FIRESTORE_UPGRADE_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-lg"
-              >
-                <ExternalLink className="w-4 h-4" />
-                Fazer upgrade no Firebase
-              </a>
-            )}
-            <button
-              type="button"
-              onClick={() => void carregarPerfilAtual(true)}
-              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg"
-            >
-              <RefreshCw className="w-4 h-4" />
-              Tentar novamente
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
-            >
-              <LogOut className="w-4 h-4" />
-              Sair
-            </button>
-          </div>
-        </div>
-      </div>
-    );
   }
 
   if (!perfil.ativo) {
@@ -265,13 +231,12 @@ function SgrhApplication() {
           <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 flex items-start gap-3 text-sm text-amber-900">
             <Clock className="w-5 h-5 shrink-0 mt-0.5 text-amber-700" />
             <div className="space-y-1">
-              <p className="font-semibold">Seu cadastro foi criado e aguarda liberação do DRH.</p>
+              <p className="font-semibold">Seu cadastro aguarda liberação do Administrador do RH.</p>
               <p>
-                Conta autenticada: <span className="font-mono">{perfil.email}</span>
+                Matrícula: <span className="font-mono font-semibold">{perfil.matricula}</span>
               </p>
               <p className="text-xs text-amber-800">
-                Por conformidade com a LGPD, solicite ao Administrador de RH que ative seu usuário e
-                atribua seu perfil em Configurações → Usuários RBAC.
+                Solicite ao Administrador do RH que ative seu usuário em Configurações → Usuários.
               </p>
             </div>
           </div>
@@ -298,9 +263,11 @@ function SgrhApplication() {
   const currentNavItem =
     allowedSections.find((i) => i.id === safeSection) ?? allowedSections[0];
 
+  const emAvisoInatividade = !telaBloqueada && segundosRestantes > 0 && segundosRestantes <= 60;
+
   return (
     <HelpGuideProvider
-      userKey={perfil.uid || perfil.email}
+      userKey={perfil.matricula || perfil.uid}
       onNavigateSection={setActiveSection}
     >
       <SidebarLayout
@@ -308,91 +275,110 @@ function SgrhApplication() {
         onSelectSection={setActiveSection}
         perfil={perfil}
         onOpenGuide={() => setGuiaOpen(true)}
+        onSyncManual={() => void handleSyncManual()}
+        sincronizandoManual={sincronizandoManual}
+        onOpenChangePassword={() => setAlterarSenhaOpen(true)}
+        senhaProvisoria={session.senhaProvisoria}
+        segundosRestantesInatividade={segundosRestantes}
+        tempoBloqueioMin={tempoBloqueioMin}
+        onAlterarTempoBloqueioMin={(m) => void handleAlterarTempoBloqueio(m)}
+        onBloquearManual={() => setTelaBloqueada(true)}
         onLogout={() => void handleLogout()}
       >
-        {quotaBannerOpen && (
+        {/* Banner de aviso nos últimos 60 segundos antes do bloqueio automático */}
+        {emAvisoInatividade && (
           <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5 min-w-0 flex-1">
-              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-              <div className="space-y-0.5 text-xs sm:text-sm">
-                <p className="font-semibold">
-                  Cota diária gratuita de leituras do Firestore atingida.
-                </p>
-                <p className="text-amber-900/90">
-                  A cota reinicia à meia-noite (horário do Pacífico) ou pode ser liberada agora via
-                  upgrade no Console do Firebase.
-                </p>
-              </div>
+            <div className="flex items-center gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0" />
+              <p className="text-xs sm:text-sm font-medium">
+                A tela será bloqueada por inatividade em{' '}
+                <strong className="font-mono">{segundosRestantes}s</strong> (seus formulários
+                abertos serão preservados).
+              </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <a
-                href={FIRESTORE_UPGRADE_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg whitespace-nowrap"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Fazer upgrade
-              </a>
-              <button
-                type="button"
-                onClick={() => setQuotaBannerOpen(false)}
-                aria-label="Fechar aviso de cota"
-                className="p-1.5 rounded-lg text-amber-800 hover:bg-amber-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                lastActivityRef.current = Date.now();
+                setSegundosRestantes(tempoBloqueioMin * 60);
+              }}
+              className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg"
+            >
+              Continuar trabalhando
+            </button>
           </div>
         )}
-        {safeSection === 'dashboard' && (
-          <DashboardPage
-            perfil={perfil}
-            onNavigate={setActiveSection}
-            onNotify={handleNotify}
-            onContextSummary={setScreenSummary}
-          />
+
+        {/* Banner persistente se senha ainda for provisória */}
+        {session.senhaProvisoria && !alterarSenhaOpen && (
+          <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <KeyRound className="w-5 h-5 text-amber-700 shrink-0" />
+              <p className="text-xs sm:text-sm">
+                <strong>Senha provisória detectada:</strong> por segurança, defina uma nova senha
+                pessoal para sua matrícula <span className="font-mono">{perfil.matricula}</span>.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAlterarSenhaOpen(true)}
+              className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg"
+            >
+              Alterar Senha Agora
+            </button>
+          </div>
         )}
-        {safeSection === 'convocacoes' && (
-          <ConvocacoesPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
-        )}
-        {safeSection === 'concursos' && (
-          <ConcursosPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
-        )}
-        {safeSection === 'cargos_pleitos' && (
-          <CargosPleitosPage
-            perfil={perfil}
-            onNotify={handleNotify}
-            onContextSummary={setScreenSummary}
-          />
-        )}
-        {safeSection === 'documentos' && (
-          <CentralDocumentosPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
-        )}
-        {safeSection === 'estagios' && (
-          <EstagiosPage
-            perfil={perfil}
-            onNotify={handleNotify}
-            onContextSummary={setScreenSummary}
-          />
-        )}
-        {safeSection === 'apenados' && (
-          <ApenadosPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
-        )}
-        {safeSection === 'importador' && (
-          <ImportadorPage
-            perfil={perfil}
-            onNotify={handleNotify}
-            onContextSummary={setScreenSummary}
-          />
-        )}
-        {safeSection === 'configuracoes' && (
-          <ConfiguracoesPage
-            perfil={perfil}
-            onNotify={handleNotify}
-            onContextSummary={setScreenSummary}
-          />
-        )}
+
+        <div key={syncRevision}>
+          {safeSection === 'dashboard' && (
+            <DashboardPage
+              perfil={perfil}
+              onNavigate={setActiveSection}
+              onNotify={handleNotify}
+              onContextSummary={setScreenSummary}
+            />
+          )}
+          {safeSection === 'convocacoes' && (
+            <ConvocacoesPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
+          )}
+          {safeSection === 'concursos' && (
+            <ConcursosPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
+          )}
+          {safeSection === 'cargos_pleitos' && (
+            <CargosPleitosPage
+              perfil={perfil}
+              onNotify={handleNotify}
+              onContextSummary={setScreenSummary}
+            />
+          )}
+          {safeSection === 'documentos' && (
+            <CentralDocumentosPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
+          )}
+          {safeSection === 'estagios' && (
+            <EstagiosPage
+              perfil={perfil}
+              onNotify={handleNotify}
+              onContextSummary={setScreenSummary}
+            />
+          )}
+          {safeSection === 'apenados' && (
+            <ApenadosPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
+          )}
+          {safeSection === 'importador' && (
+            <ImportadorPage
+              perfil={perfil}
+              onNotify={handleNotify}
+              onContextSummary={setScreenSummary}
+            />
+          )}
+          {safeSection === 'configuracoes' && (
+            <ConfiguracoesPage
+              perfil={perfil}
+              onNotify={handleNotify}
+              onContextSummary={setScreenSummary}
+            />
+          )}
+        </div>
       </SidebarLayout>
 
       <SuporteIAWidget
@@ -413,6 +399,29 @@ function SgrhApplication() {
         perfil={perfil}
         onNotify={handleNotify}
       />
+
+      <AlterarSenhaModal
+        aberto={alterarSenhaOpen}
+        obrigatorio={session.senhaProvisoria}
+        matricula={perfil.matricula || perfil.uid}
+        onClose={() => setAlterarSenhaOpen(false)}
+        onSuccess={() => {
+          setAlterarSenhaOpen(false);
+          handleNotify('sucesso', 'Senha atualizada com segurança (hash SHA-256 com salt).');
+        }}
+      />
+
+      {telaBloqueada && (
+        <InactivityLockOverlay
+          perfil={perfil}
+          onUnlock={() => {
+            lastActivityRef.current = Date.now();
+            setSegundosRestantes(tempoBloqueioMin * 60);
+            setTelaBloqueada(false);
+          }}
+          onTrocarServidor={() => void handleLogout()}
+        />
+      )}
 
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
     </HelpGuideProvider>
