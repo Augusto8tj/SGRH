@@ -7,7 +7,12 @@ import {
   type ColecaoGas,
   type GasBatchOperation,
 } from './gasApi.ts';
-import type { StatusCandidato, StatusSolicitacao } from '../types/database.ts';
+import type {
+  StatusApenado,
+  StatusCandidato,
+  StatusSolicitacao,
+  TipoDocumentoApenado,
+} from '../types/database.ts';
 import {
   arredondar2,
   calcularDataFinalPena,
@@ -25,7 +30,8 @@ export type DestinoImportacao =
   | 'solicitacoes'
   | 'cargos_vagas'
   | 'estagiarios'
-  | 'apenados';
+  | 'apenados'
+  | 'apenados_documentos';
 
 export type ModoSincronizacaoPlanilha =
   | 'completar_e_corrigir'
@@ -284,6 +290,7 @@ const LABELS_CAMPOS: Record<string, string> = {
   tipoConvocacao: 'Tipo convocação',
   secretariaDestino: 'Secretaria',
   processoSolicitacao: 'Processo',
+  processoAdmissao: 'Proc. Admissão',
   seiNup: 'SEI',
   numeracaoConvocacao: 'Numeração',
   eventoComparecimento: 'Evento/Data',
@@ -292,6 +299,10 @@ const LABELS_CAMPOS: Record<string, string> = {
   rg: 'RG',
   dataNascimento: 'Nascimento',
   sexo: 'Sexo',
+  nomeMae: 'Nome da mãe',
+  escolaridade: 'Escolaridade',
+  contaBanco: 'Conta bancária',
+  cid: 'CID',
   email: 'E-mail',
   telefone: 'Telefone',
   endereco: 'Endereço',
@@ -310,13 +321,36 @@ const LABELS_CAMPOS: Record<string, string> = {
   salarioBase: 'Salário',
   totalSolicitado: 'Vagas solicitadas',
   secretaria: 'Secretaria',
+  setor: 'Setor',
   justificativa: 'Justificativa',
   curso: 'Curso',
   instituicaoEnsino: 'Instituição',
+  periodo: 'Período',
+  turno: 'Turno',
+  inscricaoCiee: 'Inscrição CIEE',
+  fotoEstagiario: 'Foto estagiário',
   mesesAcumuladosCnpj: 'Meses acum.',
   horasCumpridasTotal: 'Horas cumpridas',
   localLotacao: 'Local lotação',
   secretariaLotacao: 'Secretaria',
+  codigoLegado: 'Cód. Access',
+  processoPMRC: 'Proc. PMRC',
+  oficioTJ: 'Ofício TJ',
+  oficioPMRC: 'Ofício PMRC',
+  penaDescricao: 'Pena',
+  recebidaFrequencia: 'Receb. Freq.',
+  enviadaCarta: 'Env. Carta',
+  enviadaApresentacao: 'Env. Apres.',
+  apenadoId: 'Vínculo Apenado',
+  apenadoNome: 'Apenado',
+  processoReferencia: 'Processo ref.',
+  destinatario: 'Destinatário',
+  assunto: 'Assunto',
+  textoHtml: 'Texto',
+  dataEmissao: 'Data emissão',
+  numero: 'Número',
+  tratamento: 'Tratamento',
+  comentario: 'Comentário',
 };
 
 function formatarValorCurto(v: unknown): string {
@@ -364,6 +398,26 @@ export function detectarDestinoPlanilhaAutomatico(
   let sugerido: DestinoImportacao | null = null;
 
   if (
+    (nArq.includes('apenad') && nArq.includes('doc')) ||
+    nArq.includes('documentos1') ||
+    cols.has('codigodocumento') ||
+    cols.has('coddocumento') ||
+    (cols.has('tipodocumento') &&
+      (cols.has('destinatario') || cols.has('informarpena') || cols.has('numdocumento')))
+  ) {
+    sugerido = 'apenados_documentos';
+  } else if (
+    nArq.includes('apenad') ||
+    nArq.includes('servico_comunitario') ||
+    cols.has('processopj') ||
+    cols.has('processopmrc') ||
+    cols.has('processo_judicial') ||
+    cols.has('tempo_da_pena') ||
+    cols.has('tempodapena') ||
+    cols.has('tempo_pena_dias')
+  ) {
+    sugerido = 'apenados';
+  } else if (
     nArq.includes('processo') ||
     nArq.includes('solicitac') ||
     cols.has('cargosolicitado') ||
@@ -384,16 +438,10 @@ export function detectarDestinoPlanilhaAutomatico(
   ) {
     sugerido = 'cargos_vagas';
   } else if (
-    nArq.includes('apenad') ||
-    cols.has('processopj') ||
-    cols.has('processo_judicial') ||
-    cols.has('tempo_da_pena') ||
-    cols.has('tempo_pena_dias')
-  ) {
-    sugerido = 'apenados';
-  } else if (
     nArq.includes('estagiari') ||
     cols.has('inscricao_ciee') ||
+    cols.has('inscricaociee') ||
+    cols.has('fotoestagiario') ||
     cols.has('meses_acumulados') ||
     cols.has('valorbolsaestagio')
   ) {
@@ -444,6 +492,50 @@ function normalizarStatusCandidato(raw: string): StatusCandidato | null {
   return null;
 }
 
+function normalizarStatusApenado(raw: string): StatusApenado {
+  const s = normalizarChave(raw);
+  if (!s) return 'ativo';
+  if (
+    s.includes('conclu') ||
+    s.includes('encerr') ||
+    s.includes('cumprid') ||
+    s.includes('extint') ||
+    s.includes('arquiv') ||
+    s.includes('finaliz')
+  ) {
+    return 'concluido';
+  }
+  if (
+    s.includes('devolv') ||
+    s.includes('descumpr') ||
+    s.includes('revog') ||
+    s.includes('aband') ||
+    s.includes('tj')
+  ) {
+    return 'devolvido_tj';
+  }
+  if (s.includes('susp') || s.includes('sobrest') || s.includes('paralis')) {
+    return 'suspenso';
+  }
+  return 'ativo';
+}
+
+function normalizarTipoDocumentoApenado(raw: string): TipoDocumentoApenado {
+  const s = normalizarChave(raw);
+  if (s.includes('frequenc') && s.includes('oficio')) return 'oficio_frequencia';
+  if (s.includes('folha') || s.includes('frequenc')) return 'folha_frequencia';
+  if (s.includes('oficio') || s.includes('of_')) return 'oficio';
+  if (s.includes('memo')) return 'memorando';
+  if (s.includes('telegram') || s.includes('carta') || s.includes('notific')) return 'telegrama';
+  if (s.includes('termo') || s.includes('compromiss') || s.includes('apresent')) {
+    return 'termo_compromisso';
+  }
+  if (s.includes('capa') || s.includes('envelope') || s.includes('etiquet')) {
+    return 'capa_envelope';
+  }
+  return 'despacho';
+}
+
 function montarEnderecoPlanilha(norm: Record<string, unknown>): string {
   const completo = pegarCampo(norm, [
     'enderecocompleto',
@@ -452,11 +544,11 @@ function montarEnderecoPlanilha(norm: Record<string, unknown>): string {
   ]);
   if (completo) return completo;
 
-  const rua = pegarCampo(norm, ['endereco', 'logradouro', 'rua']);
+  const rua = pegarCampo(norm, ['endereco', 'logradouro', 'rua', 'ruanum', 'rua_num']);
   const num = pegarCampo(norm, ['num', 'numero', 'numero_end']);
   const comp = pegarCampo(norm, ['complemento', 'comp']);
   const bairro = pegarCampo(norm, ['bairro']);
-  const mun = pegarCampo(norm, ['municipio', 'cidade']);
+  const mun = pegarCampo(norm, ['municipio', 'cidade', 'cidadeestado', 'cidade_estado']);
   const uf = pegarCampo(norm, ['uf', 'estado']);
   const cep = pegarCampo(norm, ['cep']);
 
@@ -744,10 +836,18 @@ function montarCandidatoDeLinha(
     documentacaoOk,
     tipoConvocacao,
     processoSolicitacao: processoSolicitacao.slice(0, 80) || undefined,
+    processoAdmissao: processoAdmissao.slice(0, 80) || undefined,
     seiNup: seiNup.slice(0, 60) || undefined,
     secretariaDestino: secretariaDestino.slice(0, 160) || undefined,
     numeracaoConvocacao: numeracaoConvocacao.slice(0, 60) || undefined,
     eventoComparecimento: eventoComparecimento.slice(0, 120) || undefined,
+    nomeMae:
+      pegarCampo(norm, ['nomemae', 'nome_mae', 'nome_da_mae', 'mae']).slice(0, 160) || undefined,
+    escolaridade:
+      pegarCampo(norm, ['escolaridade', 'nivel_escolaridade']).slice(0, 120) || undefined,
+    contaBanco:
+      pegarCampo(norm, ['contabanco', 'conta_banco', 'conta_bancaria']).slice(0, 80) || undefined,
+    cid: pegarCampo(norm, ['cid']).slice(0, 40) || undefined,
     observacoes: observacoes || undefined,
     fotoArquivo: fotos.fotoArquivo,
     fotoDocFrente: fotos.fotoDocFrente,
@@ -790,10 +890,15 @@ function mesclarCandidatoInteligente(
     'telefone',
     'endereco',
     'processoSolicitacao',
+    'processoAdmissao',
     'seiNup',
     'secretariaDestino',
     'numeracaoConvocacao',
     'eventoComparecimento',
+    'nomeMae',
+    'escolaridade',
+    'contaBanco',
+    'cid',
     'editalCodigo',
     'nome',
     'cargoNome',
@@ -1044,9 +1149,17 @@ export async function analisarSincronizacaoPlanilha(params: {
   // 1. Carrega TODOS os registros da coleção via paginação por documentId() (sem cortar em 5.000)
   const existentesDocs = await carregarTodosDocumentosColecao(destino);
 
-  // 2. Caso especial: PROCESSOS DE SECRETARIAS (agrupa várias linhas de cargos no mesmo processo)
+  // 2. Casos especiais com estrutura relacional própria
   if (destino === 'solicitacoes') {
     return analisarSincronizacaoSolicitacoes({
+      rows,
+      modo,
+      colunasDetectadas,
+      existentesDocs,
+    });
+  }
+  if (destino === 'apenados_documentos') {
+    return analisarSincronizacaoDocumentosApenados({
       rows,
       modo,
       colunasDetectadas,
@@ -1093,8 +1206,15 @@ export async function analisarSincronizacaoPlanilha(params: {
       if (cpf) addIndex(indexExato, cpf, item);
     } else if (destino === 'apenados') {
       const cpf = limparDocumento(String(d.cpf || ''));
-      const proc = normalizarChave(String(d.processoJudicial || ''));
-      if (cpf && proc) addIndex(indexExato, `${cpf}|${proc}`, item);
+      const procPj = normalizarChave(String(d.processoJudicial || ''));
+      const procPmrc = normalizarChave(String(d.processoPMRC || ''));
+      const nomeNorm = normalizarChave(String(d.nome || ''));
+      if (cpf && procPj) addIndex(indexExato, `${cpf}|${procPj}`, item);
+      if (cpf && procPmrc) addIndex(indexExato, `${cpf}|${procPmrc}`, item);
+      if (procPj && nomeNorm) addIndex(indexExato, `proc|${procPj}|${nomeNorm}`, item);
+      if (procPmrc && nomeNorm) addIndex(indexExato, `proc|${procPmrc}|${nomeNorm}`, item);
+      if (procPj) addIndex(indexFlex, procPj, item);
+      if (procPmrc) addIndex(indexFlex, procPmrc, item);
       if (cpf) addIndex(indexFlex, cpf, item);
     }
   }
@@ -1303,17 +1423,27 @@ export async function analisarSincronizacaoPlanilha(params: {
           endereco: montarEnderecoPlanilha(norm).slice(0, 300) || undefined,
           curso: pegarCampo(norm, ['curso', 'formacao']).slice(0, 160) || undefined,
           instituicaoEnsino:
-            pegarCampo(norm, ['instituicao', 'instituicao_ensino', 'escola', 'faculdade']).slice(0, 180) ||
+            pegarCampo(norm, ['instituicao', 'instituicao_ensino', 'polo', 'escola', 'faculdade']).slice(0, 180) ||
             undefined,
           nivel: 'superior',
+          periodo: pegarCampo(norm, ['periodo']).slice(0, 60) || undefined,
+          turno: pegarCampo(norm, ['turno']).slice(0, 40) || undefined,
           secretaria: secretaria.slice(0, 160),
-          tutorNome: pegarCampo(norm, ['tutor_nome', 'tutor', 'supervisor']).slice(0, 160) || undefined,
-          tipoRemuneracao: pegarCampo(norm, ['tipo_remuneracao', 'tiporenumeracao', 'regime'])
+          setor: pegarCampo(norm, ['setor', 'localestagio', 'local_estagio']).slice(0, 160) || undefined,
+          tutorNome: pegarCampo(norm, ['tutor_nome', 'tutornome', 'tutor', 'supervisor']).slice(0, 160) || undefined,
+          tipoRemuneracao: pegarCampo(norm, ['tipo_remuneracao', 'tiporenumeracao', 'tiporenumeracao', 'regime'])
             .toLowerCase()
             .includes('nao')
             ? 'nao_remunerado'
             : 'remunerado',
           status,
+          inscricaoCiee:
+            pegarCampo(norm, ['inscricaociee', 'inscricao_ciee', 'ciee']).slice(0, 60) || undefined,
+          contaBanco:
+            pegarCampo(norm, ['contabanco', 'conta_banco', 'conta_bancaria']).slice(0, 80) ||
+            undefined,
+          fotoEstagiario:
+            pegarCaminhoFoto(norm, ['fotoestagiario', 'foto_estagiario', 'foto']) || undefined,
           mesesAcumuladosCnpj: Math.min(
             120,
             Math.max(0, arredondar2(pegarNumero(norm, ['meses', 'meses_acumulados', 'meses_acumulados_cnpj'], 0)))
@@ -1324,34 +1454,37 @@ export async function analisarSincronizacaoPlanilha(params: {
       return;
     }
 
-    // apenados
+    // apenados (Serviço Comunitário — compatível com 04_Apenados_Servico_Comunitario.xlsx)
     const nome = pegarCampo(norm, ['nome', 'apenado', 'prestador']);
     const cpfRaw = pegarCampo(norm, ['cpf']);
-    const cpf = limparDocumento(cpfRaw).padStart(11, '0');
-    const processoJudicial = pegarCampo(norm, [
-      'processo',
-      'processo_judicial',
+    const cpfLimpo = limparDocumento(cpfRaw);
+    const cpfValido = cpfLimpo.length > 0 && validarCPF(cpfLimpo.padStart(11, '0'));
+    const cpf = cpfValido ? cpfLimpo.padStart(11, '0') : '';
+    const processoPMRC = pegarCampo(norm, ['processopmrc', 'processo_pmrc']);
+    const processoPJ = pegarCampo(norm, [
       'processopj',
+      'processo_judicial',
+      'processo',
       'num_processo',
     ]);
+    const processoJudicial = processoPJ || processoPMRC;
     const dataInicio = normalizarDataISO(
       pegarCampo(norm, ['dt_inicio', 'dtinicio', 'data_inicio', 'inicio']),
       hojeISO()
     );
     const tempoPenaDias = Math.max(
       0,
-      Math.min(10000, Math.round(pegarNumero(norm, ['tempo_da_pena', 'tempodapena', 'tempo_pena_dias', 'dias_pena'], 180)))
+      Math.min(
+        10000,
+        Math.round(pegarNumero(norm, ['tempo_da_pena', 'tempodapena', 'tempo_pena_dias', 'dias_pena'], 180))
+      )
     );
 
-    if (!nome || !validarCPF(cpf) || !processoJudicial) {
+    if (!nome || !processoJudicial) {
       linhasInvalidas.push({
         linha,
         valido: false,
-        erro: !nome
-          ? 'Nome ausente'
-          : !processoJudicial
-            ? 'Processo judicial ausente'
-            : `CPF inválido (${cpfRaw || 'vazio'})`,
+        erro: !nome ? 'Nome ausente' : 'Processo judicial / PMRC ausente',
         chaveNatural: '',
         docIdDestino: '',
         acao: 'invalido',
@@ -1361,31 +1494,49 @@ export async function analisarSincronizacaoPlanilha(params: {
       return;
     }
 
-    const chaveNatural = `${cpf}|${normalizarChave(processoJudicial)}`;
-    const docIdPadrao = idDeterministico('apen', cpf, processoJudicial);
+    const procNorm = normalizarChave(processoJudicial);
+    const chaveNatural = cpf
+      ? `${cpf}|${procNorm}`
+      : `proc|${procNorm}|${normalizarChave(nome)}`;
+    const chaveFlexivel = procNorm || normalizarChave(processoPMRC) || cpf;
+    const docIdPadrao = cpf
+      ? idDeterministico('apen', cpf, processoJudicial)
+      : idDeterministico('apen', processoJudicial, nome);
+
+    const statusApenado = normalizarStatusApenado(pegarCampo(norm, ['status', 'situacao']));
+    const penaDescricao = pegarCampo(norm, ['pena', 'pena_descricao', 'descricao_pena']).slice(0, 2000);
+
     if (mapaUnicos.has(chaveNatural)) duplicadasNoArquivo++;
     mapaUnicos.set(chaveNatural, {
       linha,
       chaveNatural,
-      chaveFlexivel: cpf,
+      chaveFlexivel,
       docIdPadrao,
       dados: limparCamposVazios({
+        codigoLegado: pegarCampo(norm, ['codigolegado', 'codigo_legado', 'cod', 'codigo']).slice(0, 40) || undefined,
         nome: nome.slice(0, 180),
-        cpf,
-        cpfMascarado: mascararCPF(cpf),
+        cpf: cpf || '',
+        cpfMascarado: cpf ? mascararCPF(cpf) : 'Não informado',
         rg: pegarCampo(norm, ['rg']).slice(0, 30) || undefined,
+        dataNascimento:
+          normalizarDataISO(pegarCampo(norm, ['dtnascimento', 'dt_nascimento', 'data_nascimento', 'nascimento'])) ||
+          undefined,
         processoJudicial: processoJudicial.slice(0, 80),
+        processoPMRC: processoPMRC.slice(0, 80) || undefined,
+        oficioTJ: pegarCampo(norm, ['oficiotj', 'oficio_tj']).slice(0, 80) || undefined,
+        oficioPMRC: pegarCampo(norm, ['oficiopmrc', 'oficio_pmrc']).slice(0, 80) || undefined,
         varaComarca:
           pegarCampo(norm, ['vara', 'comarca', 'vara_comarca']).slice(0, 160) ||
           'Comarca de Rio Claro / TJ-RJ',
         secretariaLotacao:
           pegarCampo(norm, ['secretaria', 'secretaria_lotacao']).slice(0, 160) || undefined,
         localLotacao:
-          pegarCampo(norm, ['local', 'local_lotacao', 'localprestacao', 'lotacao']).slice(0, 180) ||
+          pegarCampo(norm, ['localprestacao', 'local_prestacao', 'local', 'local_lotacao', 'lotacao']).slice(0, 180) ||
           undefined,
         responsavelLocal:
-          pegarCampo(norm, ['chefiaimediata', 'responsavel', 'responsavel_local']).slice(0, 160) ||
+          pegarCampo(norm, ['chefiaimediata', 'chefia_imediata', 'responsavel', 'responsavel_local']).slice(0, 160) ||
           undefined,
+        penaDescricao: penaDescricao || undefined,
         dataInicio,
         tempoPenaDias,
         dataFinalPrevista:
@@ -1399,10 +1550,13 @@ export async function analisarSincronizacaoPlanilha(params: {
           0,
           Math.min(50000, arredondar2(pegarNumero(norm, ['horas_cumpridas', 'horas_cumpridas_total'], 0)))
         ),
+        recebidaFrequencia: pegarBool(norm, ['recebidafrequencia', 'recebida_frequencia'], false),
+        enviadaCarta: pegarBool(norm, ['enviadacarta', 'enviada_carta'], false),
+        enviadaApresentacao: pegarBool(norm, ['enviadaapresentacao', 'enviada_apresentacao'], false),
         telefone: pegarCampo(norm, ['telefone', 'celular']).slice(0, 40) || undefined,
         endereco: montarEnderecoPlanilha(norm).slice(0, 300) || undefined,
         observacoes: pegarCampo(norm, ['observacoes', 'obs']).slice(0, 2000) || undefined,
-        status: 'ativo',
+        status: statusApenado,
       }),
     });
   });
@@ -1512,8 +1666,14 @@ export async function analisarSincronizacaoPlanilha(params: {
         'endereco',
         'curso',
         'instituicaoEnsino',
+        'periodo',
+        'turno',
         'secretaria',
+        'setor',
         'tutorNome',
+        'inscricaoCiee',
+        'contaBanco',
+        'fotoEstagiario',
         'status',
         'mesesAcumuladosCnpj',
         'observacoes',
@@ -1522,15 +1682,28 @@ export async function analisarSincronizacaoPlanilha(params: {
       alteracoes = m.alteracoes;
     } else {
       const m = mesclarRegistroGenerico(principal.data, item.dados, modo, [
+        'codigoLegado',
+        'cpf',
+        'cpfMascarado',
         'rg',
+        'dataNascimento',
+        'processoJudicial',
+        'processoPMRC',
+        'oficioTJ',
+        'oficioPMRC',
         'varaComarca',
         'secretariaLotacao',
         'localLotacao',
         'responsavelLocal',
+        'penaDescricao',
         'tempoPenaDias',
         'dataFinalPrevista',
         'cargaHorariaTotalPena',
         'horasCumpridasTotal',
+        'recebidaFrequencia',
+        'enviadaCarta',
+        'enviadaApresentacao',
+        'status',
         'telefone',
         'endereco',
         'observacoes',
@@ -1940,6 +2113,243 @@ async function analisarSincronizacaoSolicitacoes(params: {
   };
 }
 
+async function analisarSincronizacaoDocumentosApenados(params: {
+  rows: Record<string, unknown>[];
+  modo: ModoSincronizacaoPlanilha;
+  colunasDetectadas: string[];
+  existentesDocs: Array<{ id: string; data: Record<string, unknown> }>;
+}): Promise<ResultadoPreviaImportacao> {
+  const { rows, modo, colunasDetectadas, existentesDocs } = params;
+
+  // Carrega apenados existentes para vincular cada expediente ao registro real do prestador
+  const apenadosDocs = await carregarTodosDocumentosColecao('apenados');
+  const apenadoPorProc = new Map<string, { id: string; nome: string }>();
+  const apenadoPorCpf = new Map<string, { id: string; nome: string }>();
+  const apenadoPorNome = new Map<string, { id: string; nome: string }>();
+
+  for (const ap of apenadosDocs) {
+    const info = { id: ap.id, nome: String(ap.data.nome || '') };
+    const pPmrc = normalizarChave(String(ap.data.processoPMRC || ''));
+    const pPj = normalizarChave(String(ap.data.processoJudicial || ''));
+    const cpf = limparDocumento(String(ap.data.cpf || ''));
+    const nome = normalizarChave(info.nome);
+    if (pPmrc) apenadoPorProc.set(pPmrc, info);
+    if (pPj) apenadoPorProc.set(pPj, info);
+    if (cpf) apenadoPorCpf.set(cpf, info);
+    if (nome) apenadoPorNome.set(nome, info);
+  }
+
+  const indexById = new Map<string, { id: string; data: Record<string, unknown> }>();
+  for (const d of existentesDocs) {
+    indexById.set(d.id, d);
+  }
+
+  const linhasValidadas: LinhaValidadaImportacao[] = [];
+  const linhasInvalidas: LinhaValidadaImportacao[] = [];
+  const vistos = new Set<string>();
+  let duplicadasNoArquivo = 0;
+  let novos = 0;
+  let atualizar = 0;
+  let identicos = 0;
+
+  rows.forEach((rawRow, idx) => {
+    const linha = idx + 2;
+    const norm: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rawRow)) {
+      norm[normalizarChave(k)] = v;
+    }
+
+    const codDoc = pegarCampo(norm, ['codigodocumento', 'coddocumento', 'codigo', 'id']);
+    const tipoOrig = pegarCampo(norm, ['tipodocumento', 'tipo_documento', 'tipo']);
+    const numDoc = pegarCampo(norm, ['numdocumento', 'num_documento', 'numero', 'numeracao']);
+    const dataEmissao = normalizarDataISO(
+      pegarCampo(norm, ['datadocumento', 'data_documento', 'dataemissao', 'data_emissao', 'data']),
+      hojeISO()
+    );
+    const procRef = pegarCampo(norm, ['processo', 'processoreferencia', 'processo_referencia']);
+    const procPj = pegarCampo(norm, ['processopj', 'processo_pj', 'processo_judicial']);
+    const apenadoNomePlanilha = pegarCampo(norm, ['apenadonome', 'apenado_nome', 'nome']);
+    const apenadoCpf = limparDocumento(pegarCampo(norm, ['apenadocpf', 'apenado_cpf', 'cpf']));
+    const destinatario = pegarCampo(norm, ['destinatario']);
+    const tratamento = pegarCampo(norm, ['tratamento']);
+    const texto = pegarCampo(norm, ['texto', 'textohtml', 'texto_html', 'conteudo']);
+    const comentario = pegarCampo(norm, ['comentario', 'observacoes', 'obs']);
+
+    if (!tipoOrig && !texto && !procRef && !destinatario) {
+      linhasInvalidas.push({
+        linha,
+        valido: false,
+        erro: 'Linha vazia sem tipo de documento, texto ou processo',
+        chaveNatural: '',
+        docIdDestino: '',
+        acao: 'invalido',
+        alteracoes: [],
+        dadosMapeados: {},
+      });
+      return;
+    }
+
+    const matchApenado =
+      (procRef ? apenadoPorProc.get(normalizarChave(procRef)) : undefined) ??
+      (procPj ? apenadoPorProc.get(normalizarChave(procPj)) : undefined) ??
+      (apenadoCpf ? apenadoPorCpf.get(apenadoCpf) : undefined) ??
+      (apenadoNomePlanilha ? apenadoPorNome.get(normalizarChave(apenadoNomePlanilha)) : undefined);
+
+    const apenadoId =
+      matchApenado?.id ||
+      idDeterministico('apen_ref', procRef || procPj || apenadoNomePlanilha || codDoc || String(linha));
+    const apenadoNomeFinal = matchApenado?.nome || apenadoNomePlanilha || undefined;
+    const processoFinal = procRef || procPj || undefined;
+    const tipoDocumento = normalizarTipoDocumentoApenado(tipoOrig);
+    const anoExtraido = Number(dataEmissao.slice(0, 4)) || new Date().getFullYear();
+    const assunto = [
+      tipoOrig || tipoDocumento,
+      numDoc ? `nº ${numDoc}` : '',
+      processoFinal ? `Proc. ${processoFinal}` : '',
+      apenadoNomeFinal ? `— ${apenadoNomeFinal}` : '',
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 240);
+
+    const chaveNatural = codDoc
+      ? `doc_${normalizarChave(codDoc)}`
+      : `${normalizarChave(processoFinal || '')}|${normalizarChave(tipoOrig)}|${normalizarChave(numDoc)}|${dataEmissao}|${normalizarChave(destinatario).slice(0, 20)}`;
+
+    if (vistos.has(chaveNatural)) {
+      duplicadasNoArquivo++;
+      return;
+    }
+    vistos.add(chaveNatural);
+
+    const docIdDestino = idDeterministico('docap', chaveNatural);
+    const payload = limparCamposVazios({
+      apenadoId,
+      apenadoNome: apenadoNomeFinal?.slice(0, 180),
+      processoReferencia: processoFinal?.slice(0, 80),
+      tipoDocumento,
+      tipoDocumentoOriginal: tipoOrig.slice(0, 120) || undefined,
+      numero: numDoc.slice(0, 60) || undefined,
+      ano: anoExtraido,
+      destinatario: destinatario.slice(0, 220) || undefined,
+      tratamento: tratamento.slice(0, 120) || undefined,
+      informarPena: pegarBool(norm, ['informarpena', 'informar_pena'], false),
+      assunto,
+      textoHtml: texto.slice(0, 30000) || assunto,
+      comentario: comentario.slice(0, 1500) || undefined,
+      dataEmissao,
+    });
+
+    const resumoDisplay = {
+      ...payload,
+      nome: `${tipoOrig || tipoDocumento}${numDoc ? ` nº ${numDoc}` : ''}${
+        apenadoNomeFinal ? ` — ${apenadoNomeFinal}` : ''
+      }`,
+      processoJudicial: processoFinal,
+    };
+
+    const existing = indexById.get(docIdDestino);
+    if (!existing) {
+      novos++;
+      linhasValidadas.push({
+        linha,
+        valido: true,
+        chaveNatural,
+        docIdDestino,
+        acao: 'novo',
+        alteracoes: [],
+        dadosMapeados: resumoDisplay,
+      });
+    } else if (modo === 'apenas_novos') {
+      identicos++;
+      linhasValidadas.push({
+        linha,
+        valido: true,
+        chaveNatural,
+        docIdDestino: existing.id,
+        acao: 'identico',
+        alteracoes: [],
+        dadosMapeados: resumoDisplay,
+      });
+    } else {
+      const m = mesclarRegistroGenerico(existing.data, payload, modo, [
+        'apenadoNome',
+        'processoReferencia',
+        'destinatario',
+        'tratamento',
+        'assunto',
+        'textoHtml',
+        'comentario',
+        'dataEmissao',
+        'numero',
+      ]);
+      // Se antes estava com vínculo provisório apen_ref_ e agora achou o apenado real, atualiza apenadoId
+      if (
+        matchApenado?.id &&
+        String(existing.data.apenadoId || '').startsWith('apen_ref_') &&
+        existing.data.apenadoId !== matchApenado.id
+      ) {
+        m.patch.apenadoId = matchApenado.id;
+        m.alteracoes.push({
+          campo: 'Vínculo Apenado',
+          antes: 'pendente',
+          depois: matchApenado.nome || matchApenado.id,
+        });
+      }
+      if (Object.keys(m.patch).length > 0) {
+        atualizar++;
+        linhasValidadas.push({
+          linha,
+          valido: true,
+          chaveNatural,
+          docIdDestino: existing.id,
+          acao: 'atualizar',
+          alteracoes: m.alteracoes,
+          dadosMapeados: resumoDisplay,
+          patchAtualizacao: m.patch,
+        });
+      } else {
+        identicos++;
+        linhasValidadas.push({
+          linha,
+          valido: true,
+          chaveNatural,
+          docIdDestino: existing.id,
+          acao: 'identico',
+          alteracoes: [],
+          dadosMapeados: resumoDisplay,
+        });
+      }
+    }
+  });
+
+  const ordemAcao: Record<AcaoLinhaSync, number> = {
+    atualizar: 1,
+    novo: 2,
+    invalido: 3,
+    identico: 4,
+  };
+  const todasLinhas = [...linhasValidadas, ...linhasInvalidas].sort(
+    (a, b) => ordemAcao[a.acao] - ordemAcao[b.acao] || a.linha - b.linha
+  );
+
+  return {
+    destino: 'apenados_documentos',
+    modo,
+    colunasDetectadas,
+    totalLinhas: rows.length,
+    validas: linhasValidadas.length,
+    invalidas: linhasInvalidas.length,
+    duplicadasNoArquivo,
+    novos,
+    atualizar,
+    identicos,
+    duplicatasNoBanco: 0,
+    mudancasStatusConvocacao: 0,
+    linhas: todasLinhas,
+  };
+}
+
 // =============================================================================
 // EXECUTOR EM LOTE COM UPSERT INTELIGENTE E LIMPEZA OPCIONAL DE DUPLICATAS
 // =============================================================================
@@ -1977,7 +2387,12 @@ export async function executarSincronizacaoPlanilha(params: {
   const montarPayloadLimpo = (dadosMapeados: Record<string, unknown>) => {
     const limpo: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(dadosMapeados)) {
-      if (previa.destino === 'solicitacoes' && k === 'nome') continue;
+      if ((previa.destino === 'solicitacoes' || previa.destino === 'apenados_documentos') && k === 'nome') {
+        continue;
+      }
+      if (previa.destino === 'apenados_documentos' && k === 'processoJudicial') {
+        continue;
+      }
       if (v !== undefined && v !== null && v !== '') limpo[k] = v;
     }
     return limpo;

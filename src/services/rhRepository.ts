@@ -1109,11 +1109,19 @@ export async function salvarCandidato(
     exameMedicoOk: dados.exameMedicoOk,
     tipoConvocacao: dados.tipoConvocacao,
     processoSolicitacao: dados.processoSolicitacao?.trim().slice(0, 80),
+    processoAdmissao: dados.processoAdmissao?.trim().slice(0, 80),
     seiNup: dados.seiNup?.trim().slice(0, 60),
     secretariaDestino: dados.secretariaDestino?.trim().slice(0, 160),
     numeracaoConvocacao: dados.numeracaoConvocacao?.trim().slice(0, 60),
     eventoComparecimento: dados.eventoComparecimento?.trim().slice(0, 120),
+    nomeMae: dados.nomeMae?.trim().slice(0, 180),
+    escolaridade: dados.escolaridade?.trim().slice(0, 120),
+    contaBanco: dados.contaBanco?.trim().slice(0, 80),
+    cid: dados.cid?.trim().slice(0, 60),
     observacoes: dados.observacoes?.trim().slice(0, 2000),
+    fotoArquivo: dados.fotoArquivo?.trim().slice(0, 260),
+    fotoDocFrente: dados.fotoDocFrente?.trim().slice(0, 260),
+    fotoDocVerso: dados.fotoDocVerso?.trim().slice(0, 260),
     updatedAt: agora,
     ...(candidatoId ? {} : { createdBy: user.uid, createdAt: agora }),
   });
@@ -1160,6 +1168,9 @@ export interface AtualizacaoConvocacaoInput {
   telefone: string;
   email: string;
   observacoes: string;
+  fotoArquivo?: string;
+  fotoDocFrente?: string;
+  fotoDocVerso?: string;
 }
 
 export async function atualizarDadosConvocacaoCandidato(params: {
@@ -1230,6 +1241,18 @@ export async function atualizarDadosConvocacaoCandidato(params: {
   if (params.dados.inscricao !== undefined) {
     patch.inscricao = params.dados.inscricao.trim().slice(0, 40);
     payloadGas.inscricao = patch.inscricao;
+  }
+  if (params.dados.fotoArquivo !== undefined) {
+    patch.fotoArquivo = params.dados.fotoArquivo.trim().slice(0, 260);
+    payloadGas.fotoArquivo = patch.fotoArquivo;
+  }
+  if (params.dados.fotoDocFrente !== undefined) {
+    patch.fotoDocFrente = params.dados.fotoDocFrente.trim().slice(0, 260);
+    payloadGas.fotoDocFrente = patch.fotoDocFrente;
+  }
+  if (params.dados.fotoDocVerso !== undefined) {
+    patch.fotoDocVerso = params.dados.fotoDocVerso.trim().slice(0, 260);
+    payloadGas.fotoDocVerso = patch.fotoDocVerso;
   }
 
   const aplicarIntOpcional = (
@@ -1546,6 +1569,11 @@ export async function salvarEstagiario(
     mesesAcumuladosCnpj: arredondar2(Math.max(0, dados.mesesAcumuladosCnpj)),
     ultimaFolhaPonto: dados.ultimaFolhaPonto?.trim().slice(0, 10),
     seiNup: dados.seiNup?.trim().slice(0, 60),
+    inscricaoCiee: dados.inscricaoCiee?.trim().slice(0, 60),
+    contaBanco: dados.contaBanco?.trim().slice(0, 80),
+    periodo: dados.periodo?.trim().slice(0, 60),
+    turno: dados.turno?.trim().slice(0, 40),
+    fotoEstagiario: dados.fotoEstagiario?.trim().slice(0, 260),
     observacoes: dados.observacoes?.trim().slice(0, 2000),
     updatedAt: agora,
     ...(estagiarioId ? {} : { createdBy: user.uid, createdAt: agora }),
@@ -2028,9 +2056,12 @@ export async function salvarApenado(
   apenadoId?: string
 ): Promise<string> {
   const user = exigirUsuarioAutenticado();
-  const cpfLimpo = limparDocumento(dados.cpf);
-  if (!validarCPF(cpfLimpo)) {
+  const cpfLimpo = limparDocumento(dados.cpf || '');
+  if (cpfLimpo && !validarCPF(cpfLimpo)) {
     throw new Error('CPF do apenado inválido.');
+  }
+  if (!cpfLimpo && !dados.processoJudicial?.trim() && !dados.processoPMRC?.trim()) {
+    throw new Error('Informe o CPF ou o número do Processo Judicial / PMRC do apenado.');
   }
 
   const id = apenadoId || gerarIdSeguro('apen');
@@ -2038,13 +2069,19 @@ export async function salvarApenado(
   const dataFinalPrevista = calcularDataFinalPena(dados.dataInicio, dados.tempoPenaDias);
 
   const payload = limparUndefined({
+    codigoLegado: dados.codigoLegado?.trim().slice(0, 40),
     nome: dados.nome.trim().slice(0, 180),
     cpf: cpfLimpo,
-    cpfMascarado: mascararCPF(cpfLimpo),
+    cpfMascarado: cpfLimpo ? mascararCPF(cpfLimpo) : 'Não informado',
     rg: dados.rg?.trim().slice(0, 30),
+    dataNascimento: dados.dataNascimento?.trim().slice(0, 10),
     processoJudicial: dados.processoJudicial.trim().slice(0, 80),
+    processoPMRC: dados.processoPMRC?.trim().slice(0, 80),
     varaComarca: dados.varaComarca?.trim().slice(0, 160),
     seiNup: dados.seiNup?.trim().slice(0, 60),
+    oficioTJ: dados.oficioTJ?.trim().slice(0, 60),
+    oficioPMRC: dados.oficioPMRC?.trim().slice(0, 60),
+    penaDescricao: dados.penaDescricao?.trim().slice(0, 2000),
     secretariaLotacao: dados.secretariaLotacao?.trim().slice(0, 160),
     localLotacao: dados.localLotacao?.trim().slice(0, 180),
     responsavelLocal: dados.responsavelLocal?.trim().slice(0, 160),
@@ -2053,6 +2090,9 @@ export async function salvarApenado(
     dataFinalPrevista,
     cargaHorariaTotalPena: arredondar2(Math.max(0, dados.cargaHorariaTotalPena)),
     horasCumpridasTotal: arredondar2(Math.max(0, dados.horasCumpridasTotal)),
+    recebidaFrequencia: dados.recebidaFrequencia,
+    enviadaCarta: dados.enviadaCarta,
+    enviadaApresentacao: dados.enviadaApresentacao,
     status: dados.status,
     telefone: dados.telefone?.trim().slice(0, 40),
     endereco: dados.endereco?.trim().slice(0, 300),

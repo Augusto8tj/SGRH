@@ -145,6 +145,9 @@ const EMPTY_FORM = {
   numeracaoConvocacao: '',
   eventoComparecimento: '',
   observacoes: '',
+  fotoArquivo: '',
+  fotoDocFrente: '',
+  fotoDocVerso: '',
 };
 
 export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps) {
@@ -546,6 +549,9 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
       numeracaoConvocacao: c.numeracaoConvocacao ?? '',
       eventoComparecimento: c.eventoComparecimento ?? '',
       observacoes: c.observacoes ?? '',
+      fotoArquivo: c.fotoArquivo ?? '',
+      fotoDocFrente: c.fotoDocFrente ?? '',
+      fotoDocVerso: c.fotoDocVerso ?? '',
     });
     setModalAberto(true);
   }
@@ -615,6 +621,9 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
           numeracaoConvocacao: form.numeracaoConvocacao || undefined,
           eventoComparecimento: form.eventoComparecimento || undefined,
           observacoes: form.observacoes || undefined,
+          fotoArquivo: form.fotoArquivo.trim() || undefined,
+          fotoDocFrente: form.fotoDocFrente.trim() || undefined,
+          fotoDocVerso: form.fotoDocVerso.trim() || undefined,
         },
         editId
       );
@@ -1653,23 +1662,36 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">CPF *</label>
-                  <input
-                    required
-                    value={form.cpf}
-                    onChange={(e) => setForm({ ...form, cpf: e.target.value })}
-                    placeholder="000.000.000-00"
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">RG</label>
-                  <input
-                    value={form.rg}
-                    onChange={(e) => setForm({ ...form, rg: e.target.value })}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:col-span-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">CPF *</label>
+                    <input
+                      required
+                      value={form.cpf}
+                      onChange={(e) => setForm({ ...form, cpf: e.target.value })}
+                      placeholder="000.000.000-00"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">RG</label>
+                    <input
+                      value={form.rg}
+                      onChange={(e) => setForm({ ...form, rg: e.target.value })}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Nº Inscrição
+                    </label>
+                    <input
+                      value={form.inscricao}
+                      onChange={(e) => setForm({ ...form, inscricao: e.target.value })}
+                      placeholder="Ex: 001234"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -1789,6 +1811,55 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
                     placeholder="Ex: Evento 07/02 às 09h"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
+                </div>
+              </div>
+
+              {/* Referências de Fotos e Documentos no Google Drive */}
+              <div className="border-t border-slate-200 pt-4 space-y-3">
+                <div>
+                  <p className="text-xs font-semibold text-slate-700">
+                    Fotos e Documentos (Google Drive)
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Informe o número ou nome do arquivo da foto na pasta do Google Drive (ex.:{' '}
+                    <span className="font-mono">12345.jpg</span> ou apenas{' '}
+                    <span className="font-mono">12345</span>).
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Foto 3x4 (cli_ima)
+                    </label>
+                    <input
+                      value={form.fotoArquivo}
+                      onChange={(e) => setForm({ ...form, fotoArquivo: e.target.value })}
+                      placeholder="Ex: 12345.jpg"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Doc. Frente (Foto Doc F)
+                    </label>
+                    <input
+                      value={form.fotoDocFrente}
+                      onChange={(e) => setForm({ ...form, fotoDocFrente: e.target.value })}
+                      placeholder="Ex: 12345_f.jpg"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Doc. Verso (Foto Doc V)
+                    </label>
+                    <input
+                      value={form.fotoDocVerso}
+                      onChange={(e) => setForm({ ...form, fotoDocVerso: e.target.value })}
+                      placeholder="Ex: 12345_v.jpg"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
                 </div>
               </div>
 

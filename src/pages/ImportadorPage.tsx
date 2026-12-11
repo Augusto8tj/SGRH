@@ -5,7 +5,10 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Code2,
+  Copy,
   Database,
+  Download,
   FileSpreadsheet,
   KeyRound,
   Loader2,
@@ -15,6 +18,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { SGRH_ACCESS_2010_VBA_EXTRATOR } from '../codeSnippets.ts';
 import { DatabaseSanitizerPanel } from '../components/DatabaseSanitizerPanel.tsx';
 import type { PerfilUsuario, UsuarioPerfil } from '../types/database.ts';
 import {
@@ -85,17 +89,28 @@ const DESTINOS_PLANILHA: DestinoMeta[] = [
   {
     id: 'estagiarios',
     titulo: 'Estagiários (CIEE)',
-    descricao: 'Sincroniza cadastro de estagiários por CPF completando dados faltantes.',
+    descricao:
+      'Compatível com 06_Estagiarios_Completo.xlsx (VBA Access v3.0). Sincroniza por CPF incluindo Inscrição CIEE, Conta Bancária, Período, Turno e fotoEstagiario.',
     colunasExemplo:
-      'Nome, CPF, Secretaria, Curso, Instituicao, PcD, Regime, Meses Acumulados, Telefone, Endereco',
+      'Nome, CPF, Secretaria, Setor, Curso, Instituicao, Periodo, Turno, InscricaoCiee, ContaBanco, fotoEstagiario, PcD, Regime',
     roles: ['admin_rh', 'operador_estagios'],
   },
   {
     id: 'apenados',
-    titulo: 'Serviços Comunitários (Apenados TJ-RJ)',
-    descricao: 'Sincroniza prestadores por CPF + Processo Judicial com cálculo da data final prevista.',
+    titulo: 'Serviços Comunitários — Apenados (TJ-RJ)',
+    descricao:
+      'Compatível com 04_Apenados_Servico_Comunitario.xlsx (VBA Access v3.0). Sincroniza por CPF/Processo PJ/Processo PMRC, aceitando registros legados sem CPF.',
     colunasExemplo:
-      'Nome, CPF, Processo, Vara, Secretaria, Local, Dt Inicio, Tempo da Pena, Carga Horaria, Horas Cumpridas',
+      'CodigoLegado, processoPMRC, processoPJ, Nome, CPF, RG, dtNascimento, Pena, LocalPrestacao, ChefiaImediata, DtInicio, TempoDaPena, DtFinal, Status, OficioTJ, OficioPMRC',
+    roles: ['admin_rh', 'operador_comunitario'],
+  },
+  {
+    id: 'apenados_documentos',
+    titulo: 'Serviços Comunitários — Documentos / Ofícios (Documentos1)',
+    descricao:
+      'Compatível com 05_Apenados_Documentos.xlsx (VBA Access v3.0). Importa o histórico de ofícios, despachos, memorandos e cartas vinculando automaticamente ao apenado pelo processo.',
+    colunasExemplo:
+      'CodigoDocumento, Numeracao, TipoDocumento, NumDocumento, DataDocumento, Processo, ProcessoPJ, ApenadoNome, ApenadoCPF, Destinatario, Tratamento, Texto',
     roles: ['admin_rh', 'operador_comunitario'],
   },
 ];
@@ -105,9 +120,10 @@ const DESTINOS_ACCDB_LISTA = Object.keys(DESTINO_ACCDB_META) as DestinoAccdb[];
 type FiltroPreviaPlanilha = 'todos' | AcaoLinhaSync;
 
 export function ImportadorPage({ perfil, onNotify, onContextSummary }: ImportadorPageProps) {
-  const [modoImportador, setModoImportador] = useState<'planilha' | 'accdb' | 'higienizacao'>(
+  const [modoImportador, setModoImportador] = useState<'planilha' | 'vba' | 'accdb' | 'higienizacao'>(
     'planilha'
   );
+  const [vbaCopiado, setVbaCopiado] = useState(false);
 
   // =========================================================================
   // ESTADO: MIGRADOR DIRETO DE ACCESS (.accdb / .mdb)
@@ -198,6 +214,10 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
     if (modoImportador === 'higienizacao') {
       onContextSummary(
         'Higienização do Banco de Candidatos: diagnóstico de editais antigos, backup em Excel e exclusão segura em lote.'
+      );
+    } else if (modoImportador === 'vba') {
+      onContextSummary(
+        'Extrator VBA Access 2010 (v3.0): gera as 6 planilhas completas (.xlsx) com fotos de candidatos, processos, cargos, Serviço Comunitário (Apenados + Documentos1) e Estagiários.'
       );
     } else if (modoImportador === 'accdb') {
       onContextSummary(
@@ -455,6 +475,18 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
           </button>
           <button
             type="button"
+            onClick={() => setModoImportador('vba')}
+            className={`px-3.5 py-2 text-xs sm:text-sm font-medium rounded-md inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+              modoImportador === 'vba'
+                ? 'bg-blue-900 text-white'
+                : 'text-blue-900 hover:bg-blue-50'
+            }`}
+          >
+            <Code2 className="w-4 h-4 shrink-0" />
+            Extrator VBA Access (v3.0)
+          </button>
+          <button
+            type="button"
             onClick={() => setModoImportador('accdb')}
             className={`px-3.5 py-2 text-xs sm:text-sm font-medium rounded-md inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
               modoImportador === 'accdb'
@@ -676,11 +708,19 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
                 <div>
                   <p className="text-sm font-semibold text-slate-900">
                     {nomeArquivoPlanilha ||
-                      'Selecione 01_Candidatos_Completo.xlsx, 02_Processos_Secretarias_Completo.xlsx ou 03_Cargos_Vagas.xlsx'}
+                      'Selecione qualquer planilha do Extrator VBA v3.0 (01_Candidatos a 06_Estagiarios)'}
                   </p>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    O importador compara cada linha com o banco atual antes de gravar, mostra
-                    exatamente quais campos serão completados ou corrigidos e evita duplicidades.
+                    O importador detecta o destino automaticamente (Candidatos + Fotos, Processos,
+                    Cargos, Serviço Comunitário — Apenados e Documentos1, ou Estagiários) e mostra
+                    exatamente o que será completado ou corrigido antes de gravar.{' '}
+                    <button
+                      type="button"
+                      onClick={() => setModoImportador('vba')}
+                      className="text-blue-900 font-semibold hover:underline"
+                    >
+                      Copiar novo VBA Access 2010 v3.0 →
+                    </button>
                   </p>
                 </div>
               </div>
@@ -1001,6 +1041,147 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* ABA 1B: EXTRATOR VBA ACCESS 2010 (v3.0 — 6 PLANILHAS COMPLETAS)     */}
+      {/* =================================================================== */}
+      {modoImportador === 'vba' && (
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-slate-900">
+                  Extrator VBA Completo para Microsoft Access 2010 (v3.0)
+                </h3>
+                <p className="text-xs text-slate-600 max-w-3xl">
+                  Atualizado com base no esquema real do <span className="font-mono">Sistema do RH_be.accdb</span>.
+                  Corrige a extração das fotos de candidatos (cruzando <span className="font-mono">BaseConcurso</span> +{' '}
+                  <span className="font-mono">CaminhoFotos</span> para exportar <span className="font-mono">FOTO</span>,{' '}
+                  <span className="font-mono">cli_ima</span>, <span className="font-mono">Foto Doc F</span>,{' '}
+                  <span className="font-mono">Foto Doc V</span> e <span className="font-mono">Inscricao</span> como texto) e
+                  inclui a extração integral do módulo de <strong>Serviço Comunitário</strong> (
+                  <span className="font-mono">Apenados</span> + <span className="font-mono">Documentos1</span>) e{' '}
+                  <strong>Estagiários</strong>.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(SGRH_ACCESS_2010_VBA_EXTRATOR);
+                      setVbaCopiado(true);
+                      onNotify('sucesso', 'Código VBA v3.0 copiado! Cole em um Módulo no Access 2010 (Alt+F11).');
+                      setTimeout(() => setVbaCopiado(false), 3000);
+                    } catch {
+                      onNotify('erro', 'Não foi possível copiar automaticamente. Selecione o código abaixo e pressione Ctrl+C.');
+                    }
+                  }}
+                  className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap"
+                >
+                  {vbaCopiado ? <CheckCircle2 className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                  {vbaCopiado ? 'VBA Copiado!' : 'Copiar Código VBA'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const blob = new Blob([SGRH_ACCESS_2010_VBA_EXTRATOR], {
+                      type: 'text/plain;charset=utf-8',
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'ModExtratorSGRH_v3.bas';
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(url);
+                    onNotify('sucesso', 'Arquivo ModExtratorSGRH_v3.bas baixado.');
+                  }}
+                  className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg whitespace-nowrap"
+                >
+                  <Download className="w-4 h-4" />
+                  Baixar .bas
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+              {[
+                {
+                  arquivo: '01_Candidatos_Completo.xlsx',
+                  detalhe:
+                    'BaseConcurso + CaminhoFotos + Documentos + TextoDocAdmissao (incl. FOTO, cli_ima, Foto Doc F, Foto Doc V, Inscricao, NomeMae, ContaBanco, CID).',
+                },
+                {
+                  arquivo: '02_Processos_Secretarias_Completo.xlsx',
+                  detalhe: 'Solicitacoes + DetalhesSolicitacao (protocolos, memos, editais e vagas por cargo).',
+                },
+                {
+                  arquivo: '03_Cargos_Vagas.xlsx',
+                  detalhe: 'TabelaCargosVagas (totais, ocupadas, carga horária, escolaridade).',
+                },
+                {
+                  arquivo: '04_Apenados_Servico_Comunitario.xlsx',
+                  detalhe:
+                    'Tabela Apenados completa (processoPMRC, processoPJ, dtNascimento, Pena, LocalPrestacao, ChefiaImediata, OficioTJ, OficioPMRC, Status e flags).',
+                },
+                {
+                  arquivo: '05_Apenados_Documentos.xlsx',
+                  detalhe:
+                    'Tabela Documentos1 cruzada com Apenados (todos os ofícios, despachos, memorandos, destinatários e textos históricos).',
+                },
+                {
+                  arquivo: '06_Estagiarios_Completo.xlsx',
+                  detalhe: 'Tabela Estagiarios completa (incl. fotoEstagiario, Inscrição CIEE, ContaBanco, Período e Turno).',
+                },
+              ].map((item) => (
+                <div key={item.arquivo} className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1">
+                  <p className="font-mono font-semibold text-blue-950 break-all">{item.arquivo}</p>
+                  <p className="text-slate-600 leading-relaxed">{item.detalhe}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-4 text-xs text-blue-950 space-y-1.5">
+              <p className="font-bold">Passo a passo rápido no Access 2010:</p>
+              <ol className="list-decimal list-inside space-y-1">
+                <li>
+                  Abra o banco do RH no Access 2010 e pressione <span className="font-mono font-semibold">Alt + F11</span>.
+                </li>
+                <li>
+                  Clique em <strong>Inserir → Módulo</strong> (ou <strong>Arquivo → Importar Arquivo</strong> com o{' '}
+                  <span className="font-mono">.bas</span>) e cole o código abaixo.
+                </li>
+                <li>
+                  Posicione o cursor em <span className="font-mono font-semibold">ExportarTudoParaSGRH</span> e pressione{' '}
+                  <span className="font-mono font-semibold">F5</span>. Os 6 arquivos serão salvos em{' '}
+                  <span className="font-mono">Área de Trabalho\SGRH_Exportacao_Access\</span>.
+                </li>
+                <li>
+                  Volte para a aba <strong>Planilhas (.xlsx / .csv)</strong> acima e importe primeiro{' '}
+                  <span className="font-mono">01_Candidatos_Completo.xlsx</span>, depois{' '}
+                  <span className="font-mono">04_Apenados_Servico_Comunitario.xlsx</span> e por último{' '}
+                  <span className="font-mono">05_Apenados_Documentos.xlsx</span> (modo <strong>Completar vazios e corrigir status</strong>).
+                </li>
+              </ol>
+            </div>
+
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-900 text-slate-200 text-xs font-mono flex items-center justify-between">
+                <span>ModExtratorSGRH_v3.bas — VBA Microsoft Access 2010</span>
+                <span className="text-slate-400">
+                  {SGRH_ACCESS_2010_VBA_EXTRATOR.split('\n').length} linhas
+                </span>
+              </div>
+              <pre className="p-4 bg-slate-950 text-slate-100 text-xs font-mono overflow-x-auto max-h-[460px] overflow-y-auto leading-relaxed">
+                {SGRH_ACCESS_2010_VBA_EXTRATOR}
+              </pre>
+            </div>
+          </div>
         </div>
       )}
 

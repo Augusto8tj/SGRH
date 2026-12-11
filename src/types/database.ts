@@ -198,10 +198,15 @@ export interface Candidato {
   exameMedicoOk?: boolean;
   tipoConvocacao: TipoConvocacao;
   processoSolicitacao?: string;
+  processoAdmissao?: string;
   seiNup?: string;
   secretariaDestino?: string;
   numeracaoConvocacao?: string;
   eventoComparecimento?: string;
+  nomeMae?: string;
+  escolaridade?: string;
+  contaBanco?: string;
+  cid?: string;
   observacoes?: string;
   fotoArquivo?: string;
   fotoDocFrente?: string;
@@ -281,6 +286,11 @@ export interface Estagiario {
   mesesAcumuladosCnpj: number;
   ultimaFolhaPonto?: string;
   seiNup?: string;
+  inscricaoCiee?: string;
+  contaBanco?: string;
+  periodo?: string;
+  turno?: string;
+  fotoEstagiario?: string;
   observacoes?: string;
   createdBy: string;
   createdAt: FirestoreDate;
@@ -388,13 +398,19 @@ export type StatusApenado = 'ativo' | 'concluido' | 'devolvido_tj' | 'suspenso';
 
 export interface Apenado {
   id?: string;
+  codigoLegado?: string;
   nome: string;
   cpf: string;
   cpfMascarado: string;
   rg?: string;
+  dataNascimento?: string;
   processoJudicial: string;
+  processoPMRC?: string;
   varaComarca?: string;
   seiNup?: string;
+  oficioTJ?: string;
+  oficioPMRC?: string;
+  penaDescricao?: string;
   secretariaLotacao?: string;
   localLotacao?: string;
   responsavelLocal?: string;
@@ -403,6 +419,9 @@ export interface Apenado {
   dataFinalPrevista: string;
   cargaHorariaTotalPena: number;
   horasCumpridasTotal: number;
+  recebidaFrequencia?: boolean;
+  enviadaCarta?: boolean;
+  enviadaApresentacao?: boolean;
   status: StatusApenado;
   telefone?: string;
   endereco?: string;
@@ -440,13 +459,19 @@ export type TipoDocumentoApenado =
 export interface DocumentoApenado {
   id?: string;
   apenadoId: string;
+  apenadoNome?: string;
+  processoReferencia?: string;
   tipoDocumento: TipoDocumentoApenado;
+  tipoDocumentoOriginal?: string;
   numero?: string;
   ano: number;
   seiNup?: string;
   destinatario?: string;
+  tratamento?: string;
+  informarPena?: boolean;
   assunto: string;
   textoHtml?: string;
+  comentario?: string;
   dataEmissao: string;
   createdBy: string;
   createdAt: FirestoreDate;

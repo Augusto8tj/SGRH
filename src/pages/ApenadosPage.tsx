@@ -96,19 +96,28 @@ const TIPOS_EXPEDIENTE_APENADO: Array<{
 ];
 
 const EMPTY_APENADO = {
+  codigoLegado: '',
   nome: '',
   cpf: '',
   rg: '',
+  dataNascimento: '',
   processoJudicial: '',
+  processoPMRC: '',
+  oficioTJ: '',
+  oficioPMRC: '',
   varaComarca: 'Comarca de Rio Claro / TJ-RJ',
   seiNup: '',
   secretariaLotacao: '',
   localLotacao: '',
   responsavelLocal: '',
+  penaDescricao: '',
   dataInicio: hojeISO(),
   tempoPenaDias: 180,
   cargaHorariaTotalPena: 120,
   horasCumpridasTotal: 0,
+  recebidaFrequencia: false,
+  enviadaCarta: false,
+  enviadaApresentacao: false,
   status: 'ativo' as StatusApenado,
   telefone: '',
   endereco: '',
@@ -193,6 +202,9 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
       return (
         a.nome.toLowerCase().includes(q) ||
         a.processoJudicial.toLowerCase().includes(q) ||
+        (a.processoPMRC || '').toLowerCase().includes(q) ||
+        (a.oficioTJ || '').toLowerCase().includes(q) ||
+        (a.oficioPMRC || '').toLowerCase().includes(q) ||
         (a.localLotacao || '').toLowerCase().includes(q) ||
         (a.secretariaLotacao || '').toLowerCase().includes(q)
       );
@@ -222,19 +234,28 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
   function abrirModalEditar(ap: Apenado) {
     setEditId(ap.id);
     setFormApenado({
+      codigoLegado: ap.codigoLegado || '',
       nome: ap.nome,
-      cpf: formatarCPF(ap.cpf),
+      cpf: ap.cpf ? formatarCPF(ap.cpf) : '',
       rg: ap.rg || '',
+      dataNascimento: ap.dataNascimento || '',
       processoJudicial: ap.processoJudicial,
+      processoPMRC: ap.processoPMRC || '',
+      oficioTJ: ap.oficioTJ || '',
+      oficioPMRC: ap.oficioPMRC || '',
       varaComarca: ap.varaComarca || 'Comarca de Rio Claro / TJ-RJ',
       seiNup: ap.seiNup || '',
       secretariaLotacao: ap.secretariaLotacao || '',
       localLotacao: ap.localLotacao || '',
       responsavelLocal: ap.responsavelLocal || '',
+      penaDescricao: ap.penaDescricao || '',
       dataInicio: ap.dataInicio,
       tempoPenaDias: ap.tempoPenaDias,
       cargaHorariaTotalPena: ap.cargaHorariaTotalPena,
       horasCumpridasTotal: ap.horasCumpridasTotal,
+      recebidaFrequencia: Boolean(ap.recebidaFrequencia),
+      enviadaCarta: Boolean(ap.enviadaCarta),
+      enviadaApresentacao: Boolean(ap.enviadaApresentacao),
       status: ap.status,
       telefone: ap.telefone || '',
       endereco: ap.endereco || '',
@@ -249,19 +270,28 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
     try {
       await salvarApenado(
         {
+          codigoLegado: formApenado.codigoLegado || undefined,
           nome: formApenado.nome,
           cpf: formApenado.cpf,
           rg: formApenado.rg || undefined,
+          dataNascimento: formApenado.dataNascimento || undefined,
           processoJudicial: formApenado.processoJudicial,
+          processoPMRC: formApenado.processoPMRC || undefined,
+          oficioTJ: formApenado.oficioTJ || undefined,
+          oficioPMRC: formApenado.oficioPMRC || undefined,
           varaComarca: formApenado.varaComarca || undefined,
           seiNup: formApenado.seiNup || undefined,
           secretariaLotacao: formApenado.secretariaLotacao || undefined,
           localLotacao: formApenado.localLotacao || undefined,
           responsavelLocal: formApenado.responsavelLocal || undefined,
+          penaDescricao: formApenado.penaDescricao || undefined,
           dataInicio: formApenado.dataInicio,
           tempoPenaDias: Number(formApenado.tempoPenaDias) || 0,
           cargaHorariaTotalPena: Number(formApenado.cargaHorariaTotalPena) || 0,
           horasCumpridasTotal: Number(formApenado.horasCumpridasTotal) || 0,
+          recebidaFrequencia: formApenado.recebidaFrequencia,
+          enviadaCarta: formApenado.enviadaCarta,
+          enviadaApresentacao: formApenado.enviadaApresentacao,
           status: formApenado.status,
           telefone: formApenado.telefone || undefined,
           endereco: formApenado.endereco || undefined,
@@ -663,23 +693,30 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
                         <p className="font-semibold text-slate-900">{ap.nome}</p>
                         <p className="text-xs font-mono text-slate-500 mt-0.5">
                           Proc. {ap.processoJudicial}
+                          {ap.processoPMRC && ap.processoPMRC !== ap.processoJudicial
+                            ? ` · PMRC ${ap.processoPMRC}`
+                            : ''}
                           {ap.seiNup ? ` · SEI ${ap.seiNup}` : ''}
                         </p>
                       </td>
                       <td className="py-3.5 px-4">
-                        <div className="inline-flex items-center gap-2 font-mono text-xs text-slate-700 tabular-nums">
-                          <span>
-                            {revelado ? formatarCPF(ap.cpf) : ap.cpfMascarado || mascararCPF(ap.cpf)}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => void alternarRevelarCpf(ap)}
-                            aria-label={revelado ? 'Ocultar CPF' : 'Revelar CPF completo'}
-                            className="p-1 text-slate-400 hover:text-blue-900 rounded"
-                          >
-                            {revelado ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                          </button>
-                        </div>
+                        {ap.cpf ? (
+                          <div className="inline-flex items-center gap-2 font-mono text-xs text-slate-700 tabular-nums">
+                            <span>
+                              {revelado ? formatarCPF(ap.cpf) : ap.cpfMascarado || mascararCPF(ap.cpf)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void alternarRevelarCpf(ap)}
+                              aria-label={revelado ? 'Ocultar CPF' : 'Revelar CPF completo'}
+                              className="p-1 text-slate-400 hover:text-blue-900 rounded"
+                            >
+                              {revelado ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-slate-400">Não informado</span>
+                        )}
                       </td>
                       <td className="py-3.5 px-4">
                         <p className="text-slate-900">{ap.localLotacao || 'Lotação a definir'}</p>
@@ -795,9 +832,10 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">CPF * (obrigatório p/ frequência)</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    CPF (opcional p/ legado)
+                  </label>
                   <input
-                    required
                     type="text"
                     value={formApenado.cpf}
                     onChange={(e) => setFormApenado({ ...formApenado, cpf: e.target.value })}
@@ -806,7 +844,16 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Processo Judicial *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Data de nascimento</label>
+                  <input
+                    type="date"
+                    value={formApenado.dataNascimento}
+                    onChange={(e) => setFormApenado({ ...formApenado, dataNascimento: e.target.value })}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Processo Judicial (TJ) *</label>
                   <input
                     required
                     type="text"
@@ -814,6 +861,33 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
                     onChange={(e) =>
                       setFormApenado({ ...formApenado, processoJudicial: e.target.value })
                     }
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Processo PMRC</label>
+                  <input
+                    type="text"
+                    value={formApenado.processoPMRC}
+                    onChange={(e) => setFormApenado({ ...formApenado, processoPMRC: e.target.value })}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Ofício TJ</label>
+                  <input
+                    type="text"
+                    value={formApenado.oficioTJ}
+                    onChange={(e) => setFormApenado({ ...formApenado, oficioTJ: e.target.value })}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Ofício PMRC</label>
+                  <input
+                    type="text"
+                    value={formApenado.oficioPMRC}
+                    onChange={(e) => setFormApenado({ ...formApenado, oficioPMRC: e.target.value })}
                     className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
                   />
                 </div>
@@ -937,6 +1011,61 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
                     value={formApenado.endereco}
                     onChange={(e) => setFormApenado({ ...formApenado, endereco: e.target.value })}
                     className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Descrição da pena / sentença (Access: campo pena)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={formApenado.penaDescricao}
+                    onChange={(e) => setFormApenado({ ...formApenado, penaDescricao: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="sm:col-span-2 flex flex-wrap gap-4 pt-1 text-xs text-slate-700">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formApenado.recebidaFrequencia}
+                      onChange={(e) =>
+                        setFormApenado({ ...formApenado, recebidaFrequencia: e.target.checked })
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    Recebida frequência
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formApenado.enviadaCarta}
+                      onChange={(e) =>
+                        setFormApenado({ ...formApenado, enviadaCarta: e.target.checked })
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    Enviada carta
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formApenado.enviadaApresentacao}
+                      onChange={(e) =>
+                        setFormApenado({ ...formApenado, enviadaApresentacao: e.target.checked })
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    Enviada apresentação
+                  </label>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Observações</label>
+                  <textarea
+                    rows={2}
+                    value={formApenado.observacoes}
+                    onChange={(e) => setFormApenado({ ...formApenado, observacoes: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
               </div>
