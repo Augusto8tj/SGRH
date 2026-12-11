@@ -51,10 +51,13 @@ import {
   type PmrcBridgeDraftInput,
   type RespostaEnvioDocsPmrc,
 } from '../services/docsPmrcBridge.ts';
+import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
 
 interface CentralDocumentosPageProps {
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
   onContextSummary: (summary: string) => void;
+  initialIntent?: CentralDocumentosIntent | null;
+  onIntentConsumed?: () => void;
 }
 
 const TIPOS_DOCUMENTO = [
@@ -77,6 +80,8 @@ const TIPOS_DOCUMENTO = [
 export function CentralDocumentosPage({
   onNotify,
   onContextSummary,
+  initialIntent = null,
+  onIntentConsumed,
 }: CentralDocumentosPageProps) {
   const [abaAtiva, setAbaAtiva] = useState<'estudio' | 'expedientes'>('estudio');
   const [loading, setLoading] = useState(true);
@@ -129,7 +134,7 @@ export function CentralDocumentosPage({
       setCandidatos(resCands.itens);
       setConfigs(cfgs);
       onContextSummary(
-        `Central de Documentos PMRC com 35 formulários e relatórios oficiais, visualizador de PDF na tela, 4 pacotes ZIP e ${docs.length} expedientes registrados.`
+        `Central de Documentos PMRC com 39 formulários e relatórios oficiais, visualizador de PDF na tela, 5 pacotes ZIP e ${docs.length} expedientes registrados.`
       );
     } catch (err) {
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao carregar documentos.');
@@ -141,6 +146,15 @@ export function CentralDocumentosPage({
   useEffect(() => {
     void carregar();
   }, []);
+
+  useEffect(() => {
+    if (!initialIntent) return;
+    if (initialIntent.aba) {
+      setAbaAtiva(initialIntent.aba);
+    } else if (initialIntent.formId || initialIntent.categoria) {
+      setAbaAtiva('estudio');
+    }
+  }, [initialIntent]);
 
   const documentosFiltrados = useMemo(() => {
     const termo = buscaHistorico.trim().toLowerCase();
@@ -468,7 +482,7 @@ export function CentralDocumentosPage({
             Central de Documentos, Formulários &amp; Relatórios PMRC
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            35 formulários e relatórios institucionais com visualizador de PDF na tela, kits ZIP em
+            40 formulários e relatórios institucionais com visualizador de PDF na tela, 6 kits ZIP em
             1 clique, preenchimento automático e cópia limpa para o SEI.
           </p>
         </div>
@@ -486,7 +500,7 @@ export function CentralDocumentosPage({
               }`}
             >
               <Layers className="w-3.5 h-3.5" />
-              Estúdio &amp; Visualizador (35)
+              Estúdio &amp; Visualizador (40)
             </button>
             <button
               type="button"
@@ -524,6 +538,8 @@ export function CentralDocumentosPage({
           onDocumentoRegistrado={carregar}
           onAbrirDocsPmrc={(draft) => setPmrcDraft(draft)}
           envioVersao={envioVersao}
+          initialIntent={initialIntent}
+          onIntentConsumed={onIntentConsumed}
         />
       )}
 

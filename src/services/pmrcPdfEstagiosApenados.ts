@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import type { Apenado, Estagiario } from '../types/database.ts';
+import type { Apenado, ContratoEstagio, Estagiario } from '../types/database.ts';
 import {
   formatarCPF,
   formatarDataBR,
@@ -12,6 +12,7 @@ import {
 } from './domainRules.ts';
 import {
   aplicarRodapeInstitucional,
+  carregarBrasaoPmrc,
   desenharCabecalhoInstitucional,
   desenharDataEAssinaturaAutoridade,
   desenharParagrafosJustificados,
@@ -22,6 +23,32 @@ import {
   type PmrcFormId,
   type PmrcGeneratedDoc,
 } from './pmrcPdfPrimitives.ts';
+
+function formatarDataComDiaSemana(iso: string): string {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return formatarDataExtensoPTBR(iso, 'Rio Claro');
+  const d = new Date(`${iso}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return formatarDataExtensoPTBR(iso, 'Rio Claro');
+  const formatado = new Intl.DateTimeFormat('pt-BR', {
+    weekday: 'long',
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  }).format(d);
+  return `Rio Claro, ${formatado}`;
+}
+
+function normalizarSecretariaDestinatario(sec: string): string {
+  const limpo = sec.trim();
+  if (!limpo) return 'Secretaria Municipal de Administração';
+  if (/^secretaria\b/i.test(limpo)) return limpo;
+  return `Secretaria Municipal de ${limpo}`;
+}
+
+function truncarTexto(texto: string | undefined, max: number): string {
+  const limpo = (texto || '').trim();
+  if (!limpo) return '';
+  return limpo.length > max ? `${limpo.slice(0, max - 1)}…` : limpo;
+}
 
 function obterFinalY(doc: jsPDF, fallback: number): number {
   const last = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
@@ -97,6 +124,562 @@ export async function gerarPdfEstagioOuApenadoPmrc(
   const competenciaCodigo = `${ano}-${String(mes).padStart(2, '0')}`;
 
   switch (formId) {
+    // -------------------------------------------------------------------------
+    // 25A. FORMULÁRIO CIEE — ABERTURA DE VAGA / MARCAÇÃO DE CONTRATO (1 PÁG.)
+    // -------------------------------------------------------------------------
+    case 'ciee_abertura_vaga_estagio': {
+      const est = ctx.estagiario ?? estagiarioExemplo();
+      const contratoAtivo =
+        ctx.contratosEstagiario?.find((ct) => ct.ativo) ?? ctx.contratosEstagiario?.[0];
+      const tutor = (ctx.tutores || []).find(
+        (t) =>
+          (est.tutorId && t.id === est.tutorId) ||
+          (est.tutorNome && t.nome.trim().toLowerCase() === est.tutorNome.trim().toLowerCase())
+      );
+
+      const inst = configs?.institucional_prefeitura;
+      const cnpj = inst?.cnpj || '29.051.216/0001-68';
+      const razaoSocial = inst?.orgaoNome || 'Prefeitura Municipal de Rio Claro';
+      const localEstagio =
+        custom.estagioLocalSetor?.trim() ||
+        [est.setor, est.secretaria].filter(Boolean).join(' — ') ||
+        'Sede da Prefeitura Municipal de Rio Claro';
+      const dataInicio =
+        custom.estagioDataInicioIso || contratoAtivo?.dataInicio || '';
+      const ehMedio = est.nivel === 'medio' || est.nivel === 'tecnico';
+      const valorBolsa =
+        custom.cieeValorBolsa > 0
+          ? custom.cieeValorBolsa
+          : (configs?.parametros_estagio?.valorBolsa ?? (ehMedio ? 648.4 : 729.45));
+      const valorVt =
+        custom.cieeValorTransporte >= 0
+          ? custom.cieeValorTransporte
+          : (configs?.parametros_estagio?.valorTransporte ?? 81.05);
+
+      const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+      const brasao = await carregarBrasaoPmrc();
+
+      // Barra superior institucional
+      doc.setFillColor(...PMRC_COLORS.navy);
+      doc.rect(0, 0, 210, 2.8, 'F');
+
+      // Cabeçalho estilo CIEE + PMRC
+      if (brasao) {
+        try {
+          doc.addImage(brasao, 'PNG', 12, 6, 13, 16);
+        } catch {
+          // ignora se indisponível
+        }
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(...PMRC_COLORS.navyDark);
+      doc.text('CENTRO DE INTEGRAÇÃO EMPRESA-ESCOLA — CIEE', 28, 11.5);
+      doc.setFontSize(9);
+      doc.setTextColor(...PMRC_COLORS.navy);
+      doc.text('ABERTURA DE VAGA / MARCAÇÃO DE CONTRATO DE ESTÁGIO', 28, 16.8);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.4);
+      doc.setTextColor(...PMRC_COLORS.muted);
+      doc.text('Lei Federal nº 11.788/2008 • Sistema SGRH — Prefeitura Municipal de Rio Claro/RJ', 28, 21);
+
+      // Bloco CNPJ e Convênio à direita
+      doc.setFillColor(...PMRC_COLORS.surface);
+      doc.setDrawColor(...PMRC_COLORS.navy);
+      doc.setLineWidth(0.35);
+      doc.roundedRect(146, 6, 52, 16, 1.2, 1.2, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.3);
+      doc.setTextColor(...PMRC_COLORS.navyDark);
+      doc.text(`CNPJ: ${cnpj}`, 148.5, 11.5);
+      doc.setDrawColor(...PMRC_COLORS.border);
+      doc.setLineWidth(0.2);
+      doc.line(146, 14, 198, 14);
+      doc.text(`Nº CONVÊNIO: ${custom.cieeNumeroConvenio || '____________'}`, 148.5, 19);
+
+      let y = 25;
+
+      const desenharFaixaSecao = (titulo: string) => {
+        doc.setFillColor(...PMRC_COLORS.navy);
+        doc.rect(12, y, 186, 5.2, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor(255, 255, 255);
+        doc.text(titulo, 105, y + 3.6, { align: 'center' });
+        y += 5.2;
+      };
+
+      // 1. DADOS DA EMPRESA
+      desenharFaixaSecao('Dados da Empresa (Unidade Concedente)');
+      autoTable(doc, {
+        startY: y,
+        theme: 'grid',
+        styles: { fontSize: 7.4, cellPadding: 1.3, textColor: PMRC_COLORS.ink, lineColor: PMRC_COLORS.border },
+        body: [
+          [
+            { content: `Razão Social: ${razaoSocial}`, colSpan: 3, styles: { fontStyle: 'bold' } },
+          ],
+          [
+            { content: 'Endereço: Av. João Batista Portugal, nº 230', colSpan: 2 },
+            'Bairro: Centro',
+          ],
+          [
+            'CEP: 27460-000',
+            'Cidade: Rio Claro - RJ',
+            'Ponto de Referência: Sede PMRC',
+          ],
+          [
+            { content: `Responsável pela solicitação: ${custom.cieeResponsavelVaga || custom.chefeRhNome}`, colSpan: 2 },
+            'Setor: Recursos Humanos',
+          ],
+          [
+            `Telefone(s): ${custom.cieeResponsavelTelefone || '(24) 99983-9988'}`,
+            { content: `E-mail: ${custom.cieeResponsavelEmail || 'rh.pmrc@rioclaro.rj.gov.br'}`, colSpan: 2 },
+          ],
+        ],
+        margin: { left: 12, right: 12 },
+      });
+      y = obterFinalY(doc, y + 28) + 2;
+
+      // 2. DADOS DA OPORTUNIDADE
+      desenharFaixaSecao('Dados da Oportunidade');
+      const duracaoStr =
+        custom.cieeDuracaoMeses === '6'
+          ? '( X ) 6 meses   (   ) 12 meses'
+          : '(   ) 6 meses   ( X ) 12 meses';
+      const horarioStr =
+        custom.cieeTipoHorario === 'fixo'
+          ? `( X ) Fixo (${custom.cieeHorarioInicio}h às ${custom.cieeHorarioFim}h)   (   ) Flexível`
+          : `(   ) Fixo   ( X ) Flexível (${custom.cieeHorarioInicio}h às ${custom.cieeHorarioFim}h)`;
+      const escolaridadeStr = ehMedio
+        ? '( X ) Ensino Médio / Técnico   (   ) Ensino Superior'
+        : '(   ) Ensino Médio   ( X ) Ensino Superior';
+
+      autoTable(doc, {
+        startY: y,
+        theme: 'grid',
+        styles: { fontSize: 7.3, cellPadding: 1.25, textColor: PMRC_COLORS.ink, lineColor: PMRC_COLORS.border },
+        body: [
+          [
+            `Nº de vagas: ( ${custom.cieeNumeroVagas || 1} )`,
+            { content: 'Sexo:  (   ) Masculino   (   ) Feminino   ( X ) Ambos', colSpan: 2 },
+          ],
+          [
+            { content: `Curso solicitado (1ª opção): ${est.curso || '________________'}`, styles: { fontStyle: 'bold' } },
+            `Escolaridade: ${escolaridadeStr}`,
+            `Período/Ano: ${est.periodo || '______'}`,
+          ],
+          [
+            {
+              content: `Atividades a serem desenvolvidas (mínimo 3 atividades):\n${custom.cieeAtividades?.trim() || '1. Expedir documentos administrativos.\n2. Arquivamento e organização de processos.\n3. Protocolação, numeração e apoio técnico ao setor.'}`,
+              colSpan: 3,
+            },
+          ],
+          [
+            {
+              content: `Requisitos desejáveis: ${custom.cieeRequisitos?.trim() || 'Conhecimentos básicos de informática, redação oficial e organização documental.'}`,
+              colSpan: 3,
+            },
+          ],
+          [
+            `Duração do Estágio: ${duracaoStr}`,
+            `Horário: ${horarioStr}`,
+            `Carga Diária: ${custom.estagioCargaHorariaDiaria || '4 Horas'} • Dias úteis: ${custom.cieeDiasUteis || '5 Dias'}`,
+          ],
+          [
+            { content: `Endereço / Local do Estágio: ${localEstagio}`, colSpan: 3 },
+          ],
+          [
+            { content: `Valor da Bolsa-Auxílio: ${formatarMoedaBRL(valorBolsa)}`, styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.navyLight } },
+            { content: `Auxílio-Transporte: ${formatarMoedaBRL(valorVt)}   (   ) dia   ( X ) mês`, styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.navyLight } },
+            { content: `Total Mensal: ${formatarMoedaBRL(valorBolsa + valorVt)}`, styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.navyLight, textColor: PMRC_COLORS.navyDark } },
+          ],
+          [
+            {
+              content: `Contato com a empresa: ( X ) comparecer diretamente / (   ) enviar currículo • Procurar: ${custom.cieeResponsavelVaga.split(' ')[0] || 'RH'} • Tel.: ${custom.cieeResponsavelTelefone || '(24) 99983-9988'}`,
+              colSpan: 2,
+            },
+            `Obs.: ${custom.cieeObservacoes?.trim() || '—'}`,
+          ],
+        ],
+        margin: { left: 12, right: 12 },
+      });
+      y = obterFinalY(doc, y + 66) + 2;
+
+      // 3. DADOS DO SUPERVISOR DE ESTÁGIO (TUTOR)
+      desenharFaixaSecao('Dados do Supervisor de Estágio (Tutor)');
+      autoTable(doc, {
+        startY: y,
+        theme: 'grid',
+        styles: { fontSize: 7.3, cellPadding: 1.25, textColor: PMRC_COLORS.ink, lineColor: PMRC_COLORS.border },
+        body: [
+          [
+            { content: `Nome: ${tutor?.nome || est.tutorNome || '__________________________________'}`, colSpan: 2, styles: { fontStyle: 'bold' } },
+            `Telefone / Celular: ${tutor?.telefone || '____________________'}`,
+          ],
+          [
+            `Cargo: ${tutor?.cargo || '______________________'}`,
+            { content: `CPF (imprescindível): ${custom.cieeSupervisorCpf?.trim() || '___________________'}`, styles: { textColor: PMRC_COLORS.navyDark, fontStyle: 'bold' } },
+            `Matrícula: ${tutor?.matricula || '______________'}`,
+          ],
+          [
+            `Formação Acadêmica: ${tutor?.formacao || '______________________'}`,
+            `Nº Registro Conselho (CR): ${tutor?.registroConselho || '______________'}`,
+            `E-mail: ${tutor?.email || '______________________'}`,
+          ],
+        ],
+        margin: { left: 12, right: 12 },
+      });
+      y = obterFinalY(doc, y + 24) + 2;
+
+      // 4. DADOS DO ESTUDANTE (EM CASO DE APROVAÇÃO)
+      desenharFaixaSecao('Dados do Estudante (em caso de aprovação)');
+      autoTable(doc, {
+        startY: y,
+        theme: 'grid',
+        styles: { fontSize: 7.3, cellPadding: 1.25, textColor: PMRC_COLORS.ink, lineColor: PMRC_COLORS.border },
+        body: [
+          [
+            { content: `Nome: ${est.nome}`, colSpan: 2, styles: { fontStyle: 'bold' } },
+            { content: `Inscrição CIEE: ${est.inscricaoCiee || '______________'}`, styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.amberBg } },
+          ],
+          [
+            `CPF: ${formatarCPF(est.cpf)}`,
+            `RG: ${est.rg || '__________________'}`,
+            `Data de Nascimento: ${formatarDataBR(est.dataNascimento) || '____/____/______'}`,
+          ],
+          [
+            { content: `Endereço: ${est.endereco || '_____________________________________________'}`, colSpan: 2 },
+            `Cidade / CEP: Rio Claro-RJ • 27460-000`,
+          ],
+          [
+            `Telefone(s): ${est.telefone || '__________________'}`,
+            { content: `E-mail: ${est.email || '_____________________________'}`, colSpan: 2 },
+          ],
+          [
+            `Instituição de Ensino: ${est.instituicaoEnsino || '__________________'}`,
+            `Período/Ano: ${est.periodo || '______'}`,
+            `Turno: ${est.turno || '__________'}`,
+          ],
+          [
+            { content: `Curso: ${est.curso || '______________________'}`, colSpan: 2, styles: { fontStyle: 'bold' } },
+            `Previsão de Formatura: ${custom.cieePrevisaoFormatura || '____/______'}`,
+          ],
+        ],
+        margin: { left: 12, right: 12 },
+      });
+      y = obterFinalY(doc, y + 40) + 2;
+
+      // 5. INFORMAÇÕES COMPLEMENTARES & ASSINATURA
+      desenharFaixaSecao('Informações Complementares');
+      doc.setFillColor(...PMRC_COLORS.surface);
+      doc.setDrawColor(...PMRC_COLORS.border);
+      doc.rect(12, y, 186, 10.5, 'FD');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.1);
+      doc.setTextColor(...PMRC_COLORS.ink);
+      const avisoCiee = doc.splitTextToSize(
+        'O estudante aprovado deverá comparecer a uma unidade de atendimento do CIEE com RG e CPF (original e cópia) e Declaração da Instituição de Ensino original e atualizada, constando matrícula, curso, turno e período.',
+        180
+      );
+      doc.text(avisoCiee, 15, y + 4.1);
+      y += 12;
+
+      autoTable(doc, {
+        startY: y,
+        theme: 'grid',
+        head: [['CARIMBO E ASSINATURA DA CONCEDENTE DE ESTÁGIO', 'DATA DA APROVAÇÃO', 'DATA DE INÍCIO DO ESTÁGIO']],
+        body: [[
+          `${custom.prefeitoNome} — ${custom.prefeitoCargo}`,
+          formatarDataBR(dataIso),
+          dataInicio ? formatarDataBR(dataInicio) : '____/____/______',
+        ]],
+        headStyles: { fillColor: [226, 232, 240], textColor: PMRC_COLORS.navyDark, fontSize: 6.9, halign: 'center', fontStyle: 'bold' },
+        bodyStyles: { fontSize: 8.4, fontStyle: 'bold', halign: 'center', cellPadding: 3.5, textColor: PMRC_COLORS.ink },
+        columnStyles: {
+          0: { cellWidth: 102 },
+          1: { cellWidth: 42 },
+          2: { cellWidth: 42 },
+        },
+        margin: { left: 12, right: 12 },
+      });
+      y = obterFinalY(doc, y + 18) + 4;
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.8);
+      doc.setTextColor(...PMRC_COLORS.rose);
+      doc.text('* TODOS OS ITENS SÃO DE PREENCHIMENTO OBRIGATÓRIO! *', 105, y, { align: 'center' });
+
+      aplicarRodapeInstitucional(doc, dataIso, `CIEE — Abertura de Vaga / Marcação de Contrato (${est.nome})`);
+
+      return {
+        blob: doc.output('blob'),
+        nomeArquivo: `CIEE_AberturaVaga_${sanitizarNomeArquivo(est.nome)}_${dataIso}.pdf`,
+        titulo: 'Formulário CIEE — Abertura de Vaga / Marcação de Contrato',
+        subtitulo: `${est.nome} • ${est.curso || 'Estágio'} (${est.secretaria})`,
+        textoSei: `FORMULÁRIO CIEE — ABERTURA DE VAGA / MARCAÇÃO DE CONTRATO\nConcedente: ${razaoSocial} (CNPJ ${cnpj})\nEstudante: ${est.nome} | CPF: ${formatarCPF(est.cpf)} | CIEE: ${est.inscricaoCiee || '—'}\nCurso: ${est.curso} (${est.instituicaoEnsino || '—'}) | Local: ${localEstagio}\nSupervisor: ${tutor?.nome || est.tutorNome || '—'}\nBolsa-Auxílio: ${formatarMoedaBRL(valorBolsa)} + VT ${formatarMoedaBRL(valorVt)} | Início: ${dataInicio ? formatarDataBR(dataInicio) : 'A definir'}`,
+        paginas: doc.getNumberOfPages(),
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // 25B. CARTA DE APRESENTAÇÃO DE ESTAGIÁRIO (AO SECRETÁRIO MUNICIPAL)
+    // -------------------------------------------------------------------------
+    case 'carta_apresentacao_estagiario': {
+      const est = ctx.estagiario ?? estagiarioExemplo();
+      const contratoAtivo =
+        ctx.contratosEstagiario?.find((ct) => ct.ativo) ?? ctx.contratosEstagiario?.[0];
+      const secDestino = normalizarSecretariaDestinatario(
+        custom.secretariaDestino || est.secretaria
+      );
+      const localSetor = custom.estagioLocalSetor?.trim() || est.setor || est.secretaria || 'Recursos Humanos';
+      const tutorNome = est.tutorNome?.trim() || '_______________________________';
+      const rgTexto = est.rg?.trim() || formatarCPF(est.cpf);
+      const cpfTexto = formatarCPF(est.cpf);
+      const inicioIso = custom.estagioDataInicioIso || contratoAtivo?.dataInicio || '';
+      const fimIso = custom.estagioDataFimIso || contratoAtivo?.dataFinal || '';
+      const inicioTxt = inicioIso ? formatarDataBR(inicioIso) : '____/____/______';
+      const fimTxt = fimIso ? formatarDataBR(fimIso) : '____/____/______';
+      const cargaSemanal = custom.estagioCargaHorariaSemanal || 20;
+      const cargaDiaria = custom.estagioCargaHorariaDiaria || '4 Horas';
+
+      const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+      let y = await desenharCabecalhoInstitucional(doc, {
+        titulo: 'Carta de Apresentação',
+        subtitulo: 'Encaminhamento de Estagiário(a) — Lei Federal nº 11.788/2008',
+        etiquetaCodigo: 'DRH • ESTÁGIO',
+        departamentoLinha: 'Secretaria Municipal de Administração • Departamento de Recursos Humanos',
+        configs,
+      });
+
+      // Destinatário
+      doc.setFillColor(...PMRC_COLORS.navyLight);
+      doc.setDrawColor(...PMRC_COLORS.navyBorder);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(15, y, 180, 14, 1.8, 1.8, 'FD');
+      doc.setFillColor(...PMRC_COLORS.navy);
+      doc.rect(15, y, 2.2, 14, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(...PMRC_COLORS.navyDark);
+      doc.text(`Ao(À) Secretário(a) da ${secDestino}`, 22, y + 8.6);
+      y += 20;
+
+      // Cartão compacto de referência do estagiário
+      autoTable(doc, {
+        startY: y,
+        theme: 'grid',
+        styles: { fontSize: 8.4, cellPadding: 2.1, textColor: PMRC_COLORS.ink, lineColor: PMRC_COLORS.border },
+        body: [
+          [
+            { content: `Estagiário(a): ${est.nome.toUpperCase()}`, colSpan: 2, styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.surface } },
+            { content: `Inscrição CIEE: ${est.inscricaoCiee || '—'}`, styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.amberBg } },
+          ],
+          [
+            `Identidade (RG): ${rgTexto}`,
+            `CPF: ${cpfTexto}`,
+            `Curso: ${est.curso || '—'}`,
+          ],
+          [
+            `Supervisor / Tutor: ${tutorNome}`,
+            `Vigência: ${inicioTxt} a ${fimTxt}`,
+            `Local / Setor: ${localSetor}`,
+          ],
+        ],
+        margin: { left: 15, right: 15 },
+      });
+      y = obterFinalY(doc, y + 26) + 8;
+
+      const p1 = `Sirvo-me do presente para apresentar o(a) Sr.(ª) ${est.nome}, Número de Identidade: ${rgTexto}, CPF: ${cpfTexto}, estagiário(a) no curso de ${est.curso || '________________'}, sendo o(a) Tutor(a) o(a) Sr.(ª) ${tutorNome}, tendo o presente contrato iniciado em ${inicioTxt}, com término previsto para ${fimTxt}, para atuar no local: ${localSetor}, na sua Secretaria.`;
+      const p2 = `Informo que, por força de lei (Art. 10 da Lei Federal nº 11.788/2008), a carga horária do estágio não pode ser superior a 6 (seis) horas diárias e 30 (trinta) horas semanais, ficando definido que o(a) estagiário(a) deverá cumprir ${cargaSemanal} (${cargaSemanal}) horas semanais (${cargaDiaria} diárias).`;
+      const p3 =
+        'Solicitamos a gentileza do acompanhamento regular das atividades previstas no Termo de Compromisso de Estágio e o encaminhamento tempestivo da Folha de Frequência mensal a esta Divisão de Recursos Humanos.';
+
+      y = desenharParagrafosJustificados(doc, y, [p1, p2, p3], {
+        recuo: true,
+        fontSize: 10.6,
+        lineHeight: 6,
+        gap: 5,
+      });
+      y += 14;
+
+      // Data com dia da semana (fiel ao modelo oficial PMRC) + assinatura
+      const dataDiaSemana = formatarDataComDiaSemana(dataIso);
+      y = garantirEspacoPagina(doc, y, 34);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9.8);
+      doc.setTextColor(...PMRC_COLORS.ink);
+      doc.text(dataDiaSemana, 105, y + 4, { align: 'center' });
+
+      const sigY = y + 22;
+      doc.setDrawColor(...PMRC_COLORS.ink);
+      doc.setLineWidth(0.35);
+      doc.line(52, sigY, 158, sigY);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.text(custom.chefeRhNome, 105, sigY + 5, { align: 'center' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(...PMRC_COLORS.slate);
+      doc.text(custom.chefeRhCargo, 105, sigY + 9.4, { align: 'center' });
+
+      aplicarRodapeInstitucional(doc, dataIso, `Carta de Apresentação — Estagiário (${est.nome})`);
+
+      return {
+        blob: doc.output('blob'),
+        nomeArquivo: `CartaApresentacao_Estagiario_${sanitizarNomeArquivo(est.nome)}_${dataIso}.pdf`,
+        titulo: 'Carta de Apresentação de Estagiário',
+        subtitulo: `${est.nome} → ${secDestino}`,
+        textoSei: `CARTA DE APRESENTAÇÃO DE ESTAGIÁRIO\n\nAo(À) Secretário(a) da ${secDestino}\n\n${p1}\n\n${p2}\n\n${p3}\n\n${dataDiaSemana}\n\n${custom.chefeRhNome}\n${custom.chefeRhCargo}`,
+        paginas: doc.getNumberOfPages(),
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // 25C. SOLICITAÇÃO DE ABERTURA DE CONTA-SALÁRIO — ESTAGIÁRIO (BANCO DO BRASIL)
+    // -------------------------------------------------------------------------
+    case 'solicitacao_abertura_conta_estagiario': {
+      const est = ctx.estagiario ?? estagiarioExemplo();
+      const bancoNome = custom.bancoSalarioNome?.trim() || 'Banco do Brasil';
+      const agencia = custom.bancoSalarioAgencia?.trim() || '2539-9';
+      const ehMedio = est.nivel === 'medio' || est.nivel === 'tecnico';
+      const valorBolsa =
+        custom.cieeValorBolsa > 0
+          ? custom.cieeValorBolsa
+          : (configs?.parametros_estagio?.valorBolsa ?? (ehMedio ? 648.4 : 729.45));
+      const valorVt =
+        custom.cieeValorTransporte >= 0
+          ? custom.cieeValorTransporte
+          : (configs?.parametros_estagio?.valorTransporte ?? 81.05);
+      const valorTotalTexto =
+        custom.valorSalarioTexto?.trim() || formatarMoedaBRL(valorBolsa + valorVt);
+      const enderecoInst =
+        configs?.institucional_prefeitura?.enderecoInstitucional ||
+        'Av. João Batista Portugal, 230 — Centro, Rio Claro - RJ, 27460-000';
+      const assinanteNome = custom.assinanteContaNome?.trim() || custom.chefeRhNome;
+      const assinanteCargo = custom.assinanteContaCargo?.trim() || custom.chefeRhCargo;
+      const assinanteMat = custom.assinanteContaMatricula?.trim() || '';
+      const rgTexto = est.rg?.trim() || formatarCPF(est.cpf);
+      const orgaoRg = custom.orgaoExpedidorRg?.trim() || 'DETRAN-RJ';
+      const nascTexto = formatarDataBR(est.dataNascimento) || '____/____/______';
+      const cargoFuncao = `Estagiário(a) – ${est.curso || 'Nível Superior/Médio'}`;
+
+      const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+      let y = await desenharCabecalhoInstitucional(doc, {
+        titulo: 'Solicitação de Abertura de Conta-Salário',
+        subtitulo: `${enderecoInst} • Bolsa-Auxílio de Estágio`,
+        etiquetaCodigo: 'DRH • ESTÁGIO BB',
+        departamentoLinha: 'Departamento de Recursos Humanos • Secretaria Municipal de Administração',
+        configs,
+      });
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9.5);
+      doc.setTextColor(...PMRC_COLORS.slate);
+      doc.text(formatarDataExtensoPTBR(dataIso, 'Rio Claro - RJ'), 195, y + 2, { align: 'right' });
+      y += 8;
+
+      doc.setFillColor(...PMRC_COLORS.surface);
+      doc.setDrawColor(...PMRC_COLORS.border);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(15, y, 180, 17, 1.8, 1.8, 'FD');
+      doc.setFillColor(...PMRC_COLORS.navy);
+      doc.rect(15, y, 2.2, 17, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(...PMRC_COLORS.navyDark);
+      doc.text(`Ilmo(a). Sr(a). Gerente do ${bancoNome}`, 21, y + 7);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(...PMRC_COLORS.slate);
+      doc.text(`Agência: ${agencia}`, 21, y + 13);
+      y += 24;
+
+      const p1 =
+        'Declaramos, para os devidos fins, que a pessoa abaixo identificada encontra-se regularmente vinculada como estagiário(a) desta Prefeitura Municipal de Rio Claro/RJ e solicitamos a abertura de conta-salário nessa instituição financeira para depósito de seus proventos (bolsa-auxílio e auxílio-transporte).';
+
+      y = desenharParagrafosJustificados(doc, y, [p1], {
+        fontSize: 10.3,
+        lineHeight: 5.6,
+        gap: 5,
+      });
+
+      autoTable(doc, {
+        startY: y,
+        theme: 'grid',
+        styles: {
+          fontSize: 9.2,
+          cellPadding: 3,
+          textColor: PMRC_COLORS.ink,
+          lineColor: PMRC_COLORS.border,
+        },
+        body: [
+          [
+            { content: 'Nome Completo', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.surface, cellWidth: 42 } },
+            { content: est.nome, colSpan: 3, styles: { fontStyle: 'bold', fontSize: 10 } },
+          ],
+          [
+            { content: 'CPF', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.surface } },
+            { content: formatarCPF(est.cpf), styles: { fontStyle: 'bold' } },
+            { content: 'Identidade / Órgão', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.surface, cellWidth: 36 } },
+            { content: `${rgTexto} • ${orgaoRg}` },
+          ],
+          [
+            { content: 'Endereço', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.surface } },
+            { content: est.endereco || 'Rio Claro - RJ', colSpan: 3 },
+          ],
+          [
+            { content: 'Data de Nascimento', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.surface } },
+            { content: nascTexto, styles: { fontStyle: 'bold' } },
+            { content: 'Cargo / Função', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.surface } },
+            { content: cargoFuncao, styles: { fontStyle: 'bold' } },
+          ],
+          [
+            { content: 'Valor (Bolsa + VT)', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.navyLight, textColor: PMRC_COLORS.navyDark } },
+            {
+              content: valorTotalTexto,
+              colSpan: 3,
+              styles: { fontStyle: 'bold', fontSize: 10.5, fillColor: PMRC_COLORS.navyLight, textColor: PMRC_COLORS.navyDark },
+            },
+          ],
+        ],
+        margin: { left: 15, right: 15 },
+      });
+
+      y = obterFinalY(doc, y + 60) + 10;
+
+      const p2 =
+        'Responsabilizamo-nos por informar a essa instituição financeira a eventual rescisão da pessoa acima indicada dos nossos registros de estagiários.';
+      const p3 = 'Sem mais para o momento.';
+
+      y = desenharParagrafosJustificados(doc, y, [p2, p3], {
+        fontSize: 10.2,
+        lineHeight: 5.5,
+        gap: 4,
+      });
+      y += 14;
+
+      desenharDataEAssinaturaAutoridade(
+        doc,
+        y,
+        assinanteMat ? `${assinanteNome} — ${assinanteMat}` : assinanteNome,
+        assinanteCargo,
+        undefined,
+        dataIso
+      );
+      aplicarRodapeInstitucional(doc, dataIso, `Solicitação de Conta-Salário — Estagiário (${est.nome})`);
+
+      return {
+        blob: doc.output('blob'),
+        nomeArquivo: `SolicitacaoContaSalario_Estagiario_${sanitizarNomeArquivo(est.nome)}_${dataIso}.pdf`,
+        titulo: 'Solicitação de Abertura de Conta-Salário (Estagiário)',
+        subtitulo: `${bancoNome} Ag. ${agencia} — ${est.nome}`,
+        textoSei: `SOLICITAÇÃO DE ABERTURA DE CONTA-SALÁRIO (ESTAGIÁRIO)\n${enderecoInst}\n${formatarDataExtensoPTBR(dataIso, 'Rio Claro - RJ')}\n\nIlmo(a). Sr(a). Gerente do ${bancoNome}\nAgência: ${agencia}\n\n${p1}\n\nNome: ${est.nome}\nCPF: ${formatarCPF(est.cpf)}\nIdentidade: ${rgTexto} | Órgão emissor: ${orgaoRg}\nEndereço: ${est.endereco || 'Rio Claro - RJ'}\nData de nascimento: ${nascTexto}\nCargo/Função: ${cargoFuncao}\nValor do Salário (Bolsa + VT): ${valorTotalTexto}\n\n${p2}\n${p3}\n\n${assinanteNome}\n${assinanteCargo}`,
+        paginas: doc.getNumberOfPages(),
+      };
+    }
+
     // -------------------------------------------------------------------------
     // 25. FOLHA DE FREQUÊNCIA MENSAL DO ESTÁGIO (INDIVIDUAL OU LOTE SECRETARIA)
     // -------------------------------------------------------------------------
@@ -266,14 +849,366 @@ export async function gerarPdfEstagioOuApenadoPmrc(
 
     // -------------------------------------------------------------------------
     // 26. MEMORANDO DE FOLHA DE PAGAMENTO DOS ESTAGIÁRIOS (FoPag + TOTALIZADOR CIEE)
+    //     Suporta: 'cartoes_oficiais' (A4 Retrato padrão PMRC) e 'tabela_paisagem'
     // -------------------------------------------------------------------------
     case 'memorando_fopag_estagiarios': {
       const numMemo = custom.numeroDocumento || '___';
       const folha = ctx.folhaEstagio;
       const estMap = new Map((ctx.estagiarios || []).map((e) => [e.id, e]));
-      const lancs = (ctx.lancamentosFolha || []).filter((l) => !l.foraDaFolha);
+      const contratosList = ctx.contratosEstagiario || [];
+      const contratoById = new Map(contratosList.map((c) => [c.id, c]));
+      const contratoAtivoByEst = new Map<string, ContratoEstagio>();
+      for (const c of contratosList) {
+        if (!contratoAtivoByEst.has(c.estagiarioId) || c.ativo) {
+          contratoAtivoByEst.set(c.estagiarioId, c);
+        }
+      }
+      const lancs = (ctx.lancamentosFolha || [])
+        .filter((l) => !l.foraDaFolha)
+        .filter((l) =>
+          custom.filtroSecretariaEstagio ? l.secretaria === custom.filtroSecretariaEstagio : true
+        );
       const taxaUnit = folha?.valorTaxaCieePadrao ?? custom.valorTaxaCieeUnitario ?? 61.57;
 
+      const totalQt = lancs.length;
+      const totalBolsaVt = lancs.reduce((acc, l) => acc + (l.valorLiquido || 0), 0);
+      const totalCiee = lancs.reduce((acc, l) => acc + (l.taxaCiee || 0), 0);
+      const custoGlobal = totalBolsaVt + totalCiee;
+
+      if (custom.layoutMemoFopag !== 'tabela_paisagem') {
+        // LAYOUT OFICIAL PMRC — CARTÕES ANALÍTICOS EM A4 RETRATO (3 LINHAS POR ESTAGIÁRIO)
+        const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+        const brasao = await carregarBrasaoPmrc();
+        const inst = configs?.institucional_prefeitura;
+        const orgaoNome = (inst?.orgaoNome || 'PREFEITURA MUNICIPAL DE RIO CLARO').toUpperCase();
+        const cnpj = inst?.cnpj || '29.051.216/0001-68';
+        const seiRef = custom.seiNup || folha?.seiNup || '';
+        const dataDiaSemana = formatarDataComDiaSemana(dataIso);
+
+        // Barra superior institucional
+        doc.setFillColor(...PMRC_COLORS.navy);
+        doc.rect(0, 0, 210, 2.8, 'F');
+
+        if (brasao) {
+          try {
+            doc.addImage(brasao, 'PNG', 12, 7, 17, 21);
+          } catch {
+            // ignora se indisponível
+          }
+        }
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10.5);
+        doc.setTextColor(...PMRC_COLORS.ink);
+        doc.text(orgaoNome, 33, 12.5);
+        doc.setFontSize(9);
+        doc.setTextColor(...PMRC_COLORS.navy);
+        doc.text('ESTADO DO RIO DE JANEIRO', 33, 17.2);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.2);
+        doc.setTextColor(...PMRC_COLORS.slate);
+        doc.text('Av. João Batista Portugal, nº 230 — Centro — Rio Claro/RJ', 33, 21.6);
+        doc.text(`CNPJ: ${cnpj}`, 33, 25.8);
+
+        // Linha divisória
+        doc.setDrawColor(...PMRC_COLORS.navy);
+        doc.setLineWidth(0.5);
+        doc.line(12, 30.5, 198, 30.5);
+
+        // Bloco de metadados do Memorando
+        let y = 36;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.2);
+        doc.setTextColor(...PMRC_COLORS.navyDark);
+        doc.text(`Memo nº: ${numMemo}/${custom.anoDocumento}`, 12, y);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.8);
+        doc.setTextColor(...PMRC_COLORS.ink);
+        doc.text(dataDiaSemana, 198, y, { align: 'right' });
+        y += 5.5;
+
+        doc.setFontSize(8.6);
+        doc.text('De: Departamento de Recursos Humanos', 12, y);
+        if (seiRef) {
+          doc.setTextColor(...PMRC_COLORS.slate);
+          doc.text(`Processo SEI: ${seiRef}`, 198, y, { align: 'right' });
+          doc.setTextColor(...PMRC_COLORS.ink);
+        }
+        y += 4.5;
+        doc.text('Para: Departamento Pessoal', 12, y);
+        y += 6;
+
+        // Faixa Assunto
+        doc.setFillColor(...PMRC_COLORS.navyLight);
+        doc.setDrawColor(...PMRC_COLORS.navyBorder);
+        doc.setLineWidth(0.25);
+        doc.roundedRect(12, y - 3.8, 186, 6.4, 1, 1, 'FD');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.6);
+        doc.setTextColor(...PMRC_COLORS.navyDark);
+        doc.text(`Assunto: Folha de Pagamento dos Estagiários de ${mesNome}/${ano}`, 15, y + 0.4);
+        y += 6.5;
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.4);
+        doc.setTextColor(...PMRC_COLORS.ink);
+        doc.text(
+          '        Encaminho para o pagamento a frequência dos estagiários recebidos neste departamento na data presente.',
+          12,
+          y
+        );
+        y += 6.5;
+
+        const desenharCabecalhoColunas = (yTop: number): number => {
+          doc.setFillColor(241, 245, 249);
+          doc.setDrawColor(...PMRC_COLORS.border);
+          doc.setLineWidth(0.2);
+          doc.rect(12, yTop, 186, 5.4, 'FD');
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7.2);
+          doc.setTextColor(...PMRC_COLORS.slate);
+          doc.text('Matrícula', 14, yTop + 3.7);
+          doc.text('Nome', 32, yTop + 3.7);
+          doc.text('CPF', 82, yTop + 3.7);
+          doc.text('Secretaria', 108, yTop + 3.7);
+          doc.text('LocalEstágio', 136, yTop + 3.7);
+          doc.text('Curso', 166, yTop + 3.7);
+          return yTop + 6.8;
+        };
+
+        y = desenharCabecalhoColunas(y);
+
+        const ordenados = lancs
+          .slice()
+          .sort((a, b) => a.estagiarioNome.localeCompare(b.estagiarioNome));
+
+        const cardH = 19.6;
+
+        if (ordenados.length === 0) {
+          doc.setFillColor(...PMRC_COLORS.surface);
+          doc.setDrawColor(...PMRC_COLORS.border);
+          doc.roundedRect(12, y, 186, 14, 1.4, 1.4, 'FD');
+          doc.setFont('helvetica', 'italic');
+          doc.setFontSize(8.5);
+          doc.setTextColor(...PMRC_COLORS.muted);
+          doc.text(
+            'Nenhum lançamento remunerado encontrado na folha desta competência.',
+            105,
+            y + 8.5,
+            { align: 'center' }
+          );
+          y += 18;
+        } else {
+          for (let idx = 0; idx < ordenados.length; idx++) {
+            const l = ordenados[idx];
+            if (y + cardH > 276) {
+              doc.addPage();
+              doc.setFillColor(...PMRC_COLORS.navy);
+              doc.rect(0, 0, 210, 2.2, 'F');
+              y = desenharCabecalhoColunas(12);
+            }
+
+            const est = estMap.get(l.estagiarioId);
+            const ctr =
+              (l.contratoId ? contratoById.get(l.contratoId) : undefined) ||
+              contratoAtivoByEst.get(l.estagiarioId);
+            const matTxt =
+              est?.inscricaoCiee?.trim() ||
+              l.numeroContrato?.trim() ||
+              String(idx + 1).padStart(4, '0');
+            const cpfTxt = custom.mascararCpfLgpd
+              ? l.estagiarioCpfMascarado
+              : est
+                ? formatarCPF(est.cpf)
+                : l.estagiarioCpfMascarado;
+            const statusAtivo = est?.status !== 'desligado';
+            const contaBanco = est?.contaBanco?.trim() || 'A informar';
+            const inicioTxt = ctr?.dataInicio ? formatarDataBR(ctr.dataInicio) : '—';
+            const fimTxt = ctr?.dataFinal ? formatarDataBR(ctr.dataFinal) : '—';
+
+            // Linha 1 do cartão: Matrícula | Nome | CPF | Secretaria | LocalEstágio | Curso
+            doc.setDrawColor(...PMRC_COLORS.border);
+            doc.setLineWidth(0.2);
+
+            // Caixa Matrícula em destaque âmbar suave (fiel ao original)
+            doc.setFillColor(...PMRC_COLORS.amberBg);
+            doc.rect(12, y, 18, 5.4, 'FD');
+            doc.setFont('helvetica', 'bolditalic');
+            doc.setFontSize(7.4);
+            doc.setTextColor(...PMRC_COLORS.amberInk);
+            doc.text(truncarTexto(matTxt, 10), 13.5, y + 3.8);
+
+            // Nome
+            doc.setFillColor(255, 255, 255);
+            doc.rect(30.6, y, 50, 5.4, 'FD');
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(7.4);
+            doc.setTextColor(...PMRC_COLORS.ink);
+            doc.text(truncarTexto(l.estagiarioNome, 29), 32, y + 3.8);
+
+            // CPF
+            doc.rect(81.2, y, 25.5, 5.4, 'FD');
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(7.3);
+            doc.text(cpfTxt, 82.4, y + 3.8);
+
+            // Secretaria
+            doc.rect(107.3, y, 27.5, 5.4, 'FD');
+            doc.text(truncarTexto(l.secretaria, 16), 108.5, y + 3.8);
+
+            // LocalEstágio
+            doc.rect(135.4, y, 29.5, 5.4, 'FD');
+            doc.text(truncarTexto(est?.setor || l.secretaria, 17), 136.6, y + 3.8);
+
+            // Curso
+            doc.rect(165.5, y, 32.5, 5.4, 'FD');
+            doc.text(truncarTexto(est?.curso || '—', 19), 166.7, y + 3.8);
+
+            // Linha 2 do cartão: ContaBanco | Início C. | Fim C. | Status Hoje
+            const y2 = y + 6.1;
+            doc.setFillColor(248, 250, 252);
+            doc.rect(12, y2, 186, 5.4, 'FD');
+
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(7.1);
+            doc.setTextColor(...PMRC_COLORS.muted);
+            doc.text('ContaBanco:', 13.5, y2 + 3.7);
+            doc.setFillColor(255, 255, 255);
+            doc.rect(31.5, y2 + 0.4, 52, 4.6, 'FD');
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(7.2);
+            doc.setTextColor(...PMRC_COLORS.ink);
+            doc.text(truncarTexto(contaBanco, 30), 32.8, y2 + 3.7);
+
+            doc.setTextColor(...PMRC_COLORS.muted);
+            doc.text('Início C.', 85.2, y2 + 3.7);
+            doc.setFillColor(255, 255, 255);
+            doc.rect(97.5, y2 + 0.4, 19, 4.6, 'FD');
+            doc.setTextColor(...PMRC_COLORS.ink);
+            doc.text(inicioTxt, 99, y2 + 3.7);
+
+            doc.setTextColor(...PMRC_COLORS.muted);
+            doc.text('Fim C.', 118.5, y2 + 3.7);
+            doc.setFillColor(255, 255, 255);
+            doc.rect(128.5, y2 + 0.4, 19, 4.6, 'FD');
+            doc.setTextColor(...PMRC_COLORS.ink);
+            doc.text(fimTxt, 130, y2 + 3.7);
+
+            doc.setTextColor(...PMRC_COLORS.muted);
+            doc.text('Status Hoje:', 149.8, y2 + 3.7);
+            doc.setFillColor(255, 255, 255);
+            doc.rect(167.5, y2 + 0.4, 29.5, 4.6, 'FD');
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(7.4);
+            doc.setTextColor(...(statusAtivo ? PMRC_COLORS.emerald : PMRC_COLORS.rose));
+            doc.text(statusAtivo ? 'Ativo' : 'Inativo', 170, y2 + 3.7);
+
+            // Linha 3 do cartão: Ano | Folha | Obs | Freq. | Falta | Bolsa+VT
+            const y3 = y + 12.2;
+            doc.setFillColor(255, 255, 255);
+            doc.rect(12, y3, 186, 5.4, 'FD');
+
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(7.1);
+            doc.setTextColor(...PMRC_COLORS.muted);
+            doc.text('Ano', 13.5, y3 + 3.7);
+            doc.setTextColor(...PMRC_COLORS.ink);
+            doc.setFont('helvetica', 'bold');
+            doc.text(String(ano), 21, y3 + 3.7);
+
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(...PMRC_COLORS.muted);
+            doc.text('Folha', 32, y3 + 3.7);
+            doc.setTextColor(...PMRC_COLORS.ink);
+            doc.text(mesNome, 41.5, y3 + 3.7);
+
+            doc.setTextColor(...PMRC_COLORS.muted);
+            doc.text('Obs:', 60, y3 + 3.7);
+            doc.setTextColor(...PMRC_COLORS.ink);
+            doc.text(truncarTexto(l.justificativa || '', 26), 67.5, y3 + 3.7);
+
+            doc.setTextColor(...PMRC_COLORS.muted);
+            doc.text('Freq.', 112, y3 + 3.7);
+            doc.setFillColor(248, 250, 252);
+            doc.rect(120, y3 + 0.5, 10, 4.4, 'FD');
+            doc.setTextColor(...PMRC_COLORS.ink);
+            doc.setFont('helvetica', 'bold');
+            doc.text(String(l.diasTrabalhados), 125, y3 + 3.7, { align: 'center' });
+
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(...PMRC_COLORS.muted);
+            doc.text('Falta', 132.5, y3 + 3.7);
+            doc.setFillColor(248, 250, 252);
+            doc.rect(140.5, y3 + 0.5, 9, 4.4, 'FD');
+            doc.setTextColor(...(l.faltas > 0 ? PMRC_COLORS.rose : PMRC_COLORS.ink));
+            doc.setFont('helvetica', 'bold');
+            doc.text(String(l.faltas), 145, y3 + 3.7, { align: 'center' });
+
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(...PMRC_COLORS.muted);
+            doc.text('Bolsa+VT', 153.5, y3 + 3.7);
+            doc.setFillColor(...PMRC_COLORS.navyLight);
+            doc.rect(168, y3 + 0.5, 29, 4.4, 'FD');
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(7.5);
+            doc.setTextColor(...PMRC_COLORS.navyDark);
+            doc.text(formatarMoedaBRL(l.valorLiquido), 195.2, y3 + 3.7, { align: 'right' });
+
+            // Linha separadora inferior forte do cartão
+            doc.setDrawColor(148, 163, 184);
+            doc.setLineWidth(0.32);
+            doc.line(12, y + 18.4, 198, y + 18.4);
+
+            y += cardH;
+          }
+        }
+
+        // Quadro Totalizador Final (fiel à pág. 11 do Memorando FoPag oficial)
+        y = garantirEspacoPagina(doc, y + 4, 48, 18);
+        autoTable(doc, {
+          startY: y,
+          head: [['Qt Estagiário F. Pag', 'Valor CIEE', 'Total CIEE', 'Total Bolsa + VT', 'Total Geral']],
+          body: [[
+            String(totalQt),
+            formatarMoedaBRL(taxaUnit),
+            formatarMoedaBRL(totalCiee),
+            formatarMoedaBRL(totalBolsaVt),
+            formatarMoedaBRL(custoGlobal),
+          ]],
+          theme: 'grid',
+          headStyles: { fillColor: PMRC_COLORS.navyDark, textColor: 255, fontSize: 7.8, halign: 'center' },
+          bodyStyles: {
+            fontSize: 9.2,
+            fontStyle: 'bold',
+            halign: 'center',
+            fillColor: PMRC_COLORS.navyLight,
+            textColor: PMRC_COLORS.navyDark,
+          },
+          margin: { left: 12, right: 12 },
+        });
+
+        y = obterFinalY(doc, y + 20) + 6;
+        desenharDataEAssinaturaAutoridade(
+          doc,
+          y,
+          custom.chefeRhNome,
+          custom.chefeRhCargo,
+          configs?.assinantes_oficiais?.assinanteDiretorMatricula,
+          dataIso
+        );
+        aplicarRodapeInstitucional(doc, dataIso, `Memo nº ${numMemo}/${custom.anoDocumento} — FoPag Estagiários (${competenciaLabel})`);
+
+        return {
+          blob: doc.output('blob'),
+          nomeArquivo: `Memorando_FoPag_Estagiarios_${competenciaCodigo}.pdf`,
+          titulo: `Memorando FoPag Estagiários — Cartões Oficiais (${competenciaLabel})`,
+          subtitulo: `${totalQt} estagiário(s) • Total Bolsa ${formatarMoedaBRL(totalBolsaVt)} • CIEE ${formatarMoedaBRL(totalCiee)}`,
+          textoSei: `MEMORANDO Nº ${numMemo}/${custom.anoDocumento} — FOLHA DE PAGAMENTO DE ESTAGIÁRIOS (${competenciaLabel})\nDe: Departamento de Recursos Humanos | Para: Departamento Pessoal\nQt. Estagiários F. Pag: ${totalQt}\nValor Unit. CIEE: ${formatarMoedaBRL(taxaUnit)}\nTotal Taxa CIEE: ${formatarMoedaBRL(totalCiee)}\nTotal Bolsa + VT: ${formatarMoedaBRL(totalBolsaVt)}\nTotal Geral: ${formatarMoedaBRL(custoGlobal)}`,
+          paginas: doc.getNumberOfPages(),
+        };
+      }
+
+      // LAYOUT ALTERNATIVO — TABELA RESUMO PAISAGEM
       const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
       let y = await desenharCabecalhoInstitucional(doc, {
         titulo: `Memorando nº ${numMemo}/${custom.anoDocumento} — Folha de Pagamento de Estagiários`,
@@ -282,11 +1217,6 @@ export async function gerarPdfEstagioOuApenadoPmrc(
         compacto: true,
         configs,
       });
-
-      const totalQt = lancs.length;
-      const totalBolsaVt = lancs.reduce((acc, l) => acc + (l.valorLiquido || 0), 0);
-      const totalCiee = lancs.reduce((acc, l) => acc + (l.taxaCiee || 0), 0);
-      const custoGlobal = totalBolsaVt + totalCiee;
 
       const intro = `Da: Divisão de Recursos Humanos (DRH)   |   Para: Departamento Pessoal / Secretaria Municipal de Fazenda   |   Processo SEI: ${custom.seiNup || folha?.seiNup || 'A informar'}\nEncaminhamos para conferência, empenho e pagamento a Folha de Pagamento dos Estagiários referente à competência ${competenciaLabel}, contemplando ${totalQt} estagiário(s) remunerado(s), conforme discriminação analítica abaixo:`;
       y = desenharParagrafosJustificados(doc, y, [intro], { fontSize: 8.6, lineHeight: 4.5, gap: 3 });
@@ -680,6 +1610,335 @@ export async function gerarPdfEstagioOuApenadoPmrc(
         subtitulo: custom.filtroSupervisorEstagio || `Todos os ${grupos.size} supervisores`,
         textoSei: `RELAÇÃO DE ESTAGIÁRIOS POR SUPERVISOR (${competenciaLabel})\nTotal: ${ativos.length} estagiário(s) em ${grupos.size} supervisor(es).`,
         paginas: doc.getNumberOfPages(),
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // 29B. RELATÓRIO DE FREQUÊNCIA — APENADO (SERVIÇOS COMUNITÁRIOS / TJ-RJ)
+    //      Modelo institucional baseado no Relatório Frequencia_Consulta_Apenados
+    // -------------------------------------------------------------------------
+    case 'apenado_relatorio_frequencia': {
+      const ap = ctx.apenado ?? apenadoExemplo();
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const brasao = await carregarBrasaoPmrc();
+
+      const freqsRaw = (ctx.frequenciasApenado || []).filter(
+        (f) => !ap.id || !f.apenadoId || f.apenadoId === ap.id
+      );
+
+      // Agrupa por ano + mês em ordem cronológica crescente
+      const agrupadoMap = new Map<
+        string,
+        {
+          ano: number;
+          mes: number;
+          horas: number;
+          diasExplicitos: number;
+          qtdRegistros: number;
+          faltas: number;
+          obs: string[];
+        }
+      >();
+
+      for (const f of freqsRaw) {
+        const anoF = Number(f.ano) || Number((f.competencia || '').slice(0, 4)) || new Date().getFullYear();
+        const mesF = Number(f.mes) || Number((f.competencia || '').slice(5, 7)) || 1;
+        const key = `${anoF}-${String(mesF).padStart(2, '0')}`;
+        const atual = agrupadoMap.get(key) || {
+          ano: anoF,
+          mes: mesF,
+          horas: 0,
+          diasExplicitos: 0,
+          qtdRegistros: 0,
+          faltas: 0,
+          obs: [],
+        };
+        atual.horas += Number(f.horasTrabalhadas) || 0;
+        if (typeof f.diasTrabalhados === 'number' && f.diasTrabalhados > 0) {
+          atual.diasExplicitos += Math.round(f.diasTrabalhados);
+        }
+        atual.qtdRegistros += 1;
+        atual.faltas += Number(f.faltas) || 0;
+        if (f.observacoes?.trim()) atual.obs.push(f.observacoes.trim());
+        agrupadoMap.set(key, atual);
+      }
+
+      const linhasFreq = Array.from(agrupadoMap.values()).sort((a, b) =>
+        a.ano !== b.ano ? a.ano - b.ano : a.mes - b.mes
+      );
+
+      const somaHorasTabela = linhasFreq.reduce((acc, item) => acc + item.horas, 0);
+      const totalHorasFinal =
+        linhasFreq.length > 0 ? Math.round(somaHorasTabela * 100) / 100 : ap.horasCumpridasTotal || 0;
+      const penaHoras = ap.cargaHorariaTotalPena || 0;
+
+      // Extrai referência de horas por dia/semana da descrição da pena (ex: "07 horas semanais")
+      const matchHorasRef = (ap.penaDescricao || '').match(
+        /(\d+(?:[.,]\d+)?)\s*horas?\s*(?:semanais|por\s*dia|di[áa]rias)/i
+      );
+      const horasBaseDia = matchHorasRef ? Number(matchHorasRef[1].replace(',', '.')) : 7;
+
+      const cpfTexto = custom.mascararCpfLgpd
+        ? ap.cpfMascarado || mascararCPF(ap.cpf)
+        : ap.cpf
+          ? formatarCPF(ap.cpf)
+          : 'Não informado';
+      const localTexto =
+        [ap.secretariaLotacao, ap.localLotacao].filter(Boolean).join(' - ') ||
+        'Local de lotação a definir';
+      const penaTexto =
+        ap.penaDescricao?.trim() ||
+        `${penaHoras} horas${ap.dataInicio ? ` - Início: ${formatarDataBR(ap.dataInicio)}` : ''}`;
+      const dtInicioTxt = ap.dataInicio ? formatarDataBR(ap.dataInicio) : '—';
+      const dtFimTxt = ap.dataFinalPrevista ? formatarDataBR(ap.dataFinalPrevista) : '—';
+      const dataDiaSemana = formatarDataComDiaSemana(dataIso);
+
+      const formatarHorasNum = (v: number) =>
+        Number.isInteger(v) ? String(v) : v.toFixed(1).replace('.', ',');
+
+      // Barra superior institucional
+      doc.setFillColor(...PMRC_COLORS.navy);
+      doc.rect(0, 0, 210, 2.8, 'F');
+
+      // Cartão de cabeçalho (estilo Relatório de Frequência - Apenado PMRC)
+      doc.setFillColor(236, 240, 246);
+      doc.setDrawColor(...PMRC_COLORS.border);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(10, 7, 190, 62, 1.8, 1.8, 'FD');
+
+      if (brasao) {
+        try {
+          doc.addImage(brasao, 'PNG', 14, 10, 11, 13.5);
+        } catch {
+          // ignora se indisponível
+        }
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(14.5);
+      doc.setTextColor(...PMRC_COLORS.ink);
+      doc.text('Relatório de Frequência - Apenado', brasao ? 28 : 14, 16.5);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.6);
+      doc.setTextColor(...PMRC_COLORS.slate);
+      doc.text(
+        'Prefeitura Municipal de Rio Claro / RJ · Departamento de Recursos Humanos · Serviços Comunitários (TJ-RJ)',
+        brasao ? 28 : 14,
+        21.5
+      );
+
+      const desenharCampoBox = (
+        label: string,
+        valor: string,
+        x: number,
+        yTop: number,
+        w: number,
+        opts?: {
+          bold?: boolean;
+          align?: 'left' | 'center' | 'right';
+          textColor?: [number, number, number];
+        }
+      ) => {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.4);
+        doc.setTextColor(...PMRC_COLORS.slate);
+        doc.text(label, x, yTop);
+
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(180, 190, 204);
+        doc.setLineWidth(0.22);
+        doc.rect(x, yTop + 1.2, w, 5.8, 'FD');
+
+        doc.setFont('helvetica', opts?.bold ? 'bold' : 'normal');
+        doc.setFontSize(8.4);
+        doc.setTextColor(...(opts?.textColor || PMRC_COLORS.ink));
+        const maxChars = Math.max(8, Math.floor(w / 1.85));
+        const txt = valor.length > maxChars ? `${valor.slice(0, maxChars - 1)}…` : valor;
+        const tx =
+          opts?.align === 'center'
+            ? x + w / 2
+            : opts?.align === 'right'
+              ? x + w - 1.8
+              : x + 2;
+        doc.text(txt, tx, yTop + 5.1, opts?.align ? { align: opts.align } : undefined);
+      };
+
+      // Linha 1: Prestador + CPF
+      desenharCampoBox('Prestador de Serviço Comunitário', ap.nome, 14, 27, 126, { bold: true });
+      desenharCampoBox('CPF', cpfTexto, 143, 27, 53);
+
+      // Linha 2: Pena + Processo Tribunal de Justiça
+      desenharCampoBox('Pena', penaTexto, 14, 37.5, 114);
+      desenharCampoBox(
+        'Processo Tribunal de Justiça',
+        ap.processoJudicial || 'Não informado',
+        131,
+        37.5,
+        65,
+        { bold: true }
+      );
+
+      // Linha 3: Local Prestação de Serviço Comunitário
+      desenharCampoBox('Local Prestação de Serviço Comunitário', localTexto, 14, 48, 182);
+
+      // Linha 4: Datas + Qt H pena + Qt H cumprida + Data por extenso
+      const concluiuHoras = penaHoras > 0 && totalHorasFinal >= penaHoras;
+      desenharCampoBox('Dt Prevista Início', dtInicioTxt, 14, 58.5, 26, { align: 'center' });
+      desenharCampoBox('Dt Prevista fim', dtFimTxt, 42.5, 58.5, 26, { align: 'center' });
+      desenharCampoBox('Qt H pena', formatarHorasNum(penaHoras), 71, 58.5, 18, {
+        align: 'center',
+        bold: true,
+      });
+      desenharCampoBox('Qt H cumprida', formatarHorasNum(totalHorasFinal), 91.5, 58.5, 20, {
+        align: 'center',
+        bold: true,
+        textColor: concluiuHoras ? PMRC_COLORS.emerald : PMRC_COLORS.rose,
+      });
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      doc.setTextColor(...PMRC_COLORS.ink);
+      doc.text(dataDiaSemana, 196, 63.7, { align: 'right' });
+
+      // Tabela mensal de frequências
+      const bodyRows =
+        linhasFreq.length > 0
+          ? linhasFreq.map((item) => {
+              const diasCalc =
+                item.diasExplicitos > 0
+                  ? String(item.diasExplicitos)
+                  : item.qtdRegistros > 1
+                    ? String(item.qtdRegistros)
+                    : item.horas > 0 && horasBaseDia > 0
+                      ? String(Math.max(1, Math.round(item.horas / horasBaseDia)))
+                      : '—';
+              const obsPartes = [...item.obs];
+              if (item.faltas > 0) obsPartes.push(`${item.faltas} falta(s)`);
+              return [
+                String(item.ano),
+                nomeMesPTBR(item.mes).toLowerCase(),
+                formatarHorasNum(item.horas),
+                diasCalc,
+                obsPartes.join(' · '),
+              ];
+            })
+          : [
+              [
+                '—',
+                'Sem lançamentos mensais detalhados',
+                formatarHorasNum(totalHorasFinal),
+                '—',
+                'Total acumulado importado do cadastro geral do prestador.',
+              ],
+            ];
+
+      autoTable(doc, {
+        startY: 73,
+        margin: { left: 10, right: 10, bottom: 22 },
+        head: [['Ano', 'Mês Trabalhado', 'Soma Horas no mês', 'Qt. dias trabalhados', 'Observações']],
+        body: bodyRows,
+        theme: 'plain',
+        styles: {
+          font: 'helvetica',
+          fontSize: 8.4,
+          cellPadding: { top: 1.7, bottom: 1.7, left: 2.2, right: 2.2 },
+          textColor: PMRC_COLORS.ink,
+          lineWidth: 0,
+        },
+        headStyles: {
+          fillColor: [255, 255, 255],
+          textColor: PMRC_COLORS.slate,
+          fontStyle: 'bold',
+          fontSize: 8.2,
+          lineColor: PMRC_COLORS.border,
+          lineWidth: { bottom: 0.35 },
+        },
+        alternateRowStyles: {
+          fillColor: [244, 246, 250],
+        },
+        columnStyles: {
+          0: { cellWidth: 16, halign: 'left' },
+          1: { cellWidth: 34, halign: 'left' },
+          2: { cellWidth: 32, halign: 'right', fontStyle: 'bold' },
+          3: { cellWidth: 34, halign: 'right' },
+          4: { cellWidth: 74, halign: 'left', textColor: PMRC_COLORS.slate },
+        },
+      });
+
+      const finalY =
+        (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 95;
+
+      // Quadro resumo de total de horas ao final da tabela
+      let yTotal = finalY + 5;
+      if (yTotal > 266) {
+        doc.addPage();
+        yTotal = 18;
+      }
+      doc.setDrawColor(...PMRC_COLORS.navy);
+      doc.setLineWidth(0.35);
+      doc.line(10, yTotal, 200, yTotal);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.8);
+      doc.setTextColor(...PMRC_COLORS.slate);
+      doc.text('Total Horas', 70, yTotal + 6.2, { align: 'right' });
+
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.3);
+      doc.rect(73, yTotal + 1.8, 22, 6.2, 'FD');
+      doc.setTextColor(...PMRC_COLORS.ink);
+      doc.text(formatarHorasNum(totalHorasFinal), 84, yTotal + 6.1, { align: 'center' });
+
+      const saldoHoras = Math.max(0, penaHoras - totalHorasFinal);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.8);
+      doc.setTextColor(...(concluiuHoras ? PMRC_COLORS.emerald : PMRC_COLORS.slate));
+      doc.text(
+        concluiuHoras
+          ? `Carga horária integralmente cumprida (${formatarHorasNum(totalHorasFinal)}h / ${formatarHorasNum(penaHoras)}h).`
+          : `Saldo restante para conclusão: ${formatarHorasNum(saldoHoras)}h (de ${formatarHorasNum(penaHoras)}h fixadas).`,
+        100,
+        yTotal + 6.1
+      );
+
+      // Rodapé institucional em todas as páginas (sem overflow "###")
+      const totalPaginas = doc.getNumberOfPages();
+      const emitidoEm = formatarDataBR(dataIso);
+      for (let p = 1; p <= totalPaginas; p++) {
+        doc.setPage(p);
+        doc.setDrawColor(...PMRC_COLORS.border);
+        doc.setLineWidth(0.25);
+        doc.line(10, 283, 200, 283);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.4);
+        doc.setTextColor(...PMRC_COLORS.muted);
+        doc.text(`Emitido em ${emitidoEm} · SGRH — PMRC`, 10, 288);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(...PMRC_COLORS.ink);
+        doc.text(`Total Horas: ${formatarHorasNum(totalHorasFinal)}`, 105, 288, { align: 'center' });
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(...PMRC_COLORS.muted);
+        doc.text(`Página ${p} de ${totalPaginas}`, 200, 288, { align: 'right' });
+      }
+
+      const linhasTextoSei = linhasFreq
+        .map(
+          (item) =>
+            `${item.ano}/${String(item.mes).padStart(2, '0')} (${nomeMesPTBR(item.mes)}): ${formatarHorasNum(item.horas)}h${
+              item.obs.length ? ` — ${item.obs.join('; ')}` : ''
+            }`
+        )
+        .join('\n');
+
+      return {
+        blob: doc.output('blob'),
+        nomeArquivo: `Relatorio_Frequencia_Apenado_${sanitizarNomeArquivo(ap.nome)}_${dataIso}.pdf`,
+        titulo: 'Relatório de Frequência - Apenado',
+        subtitulo: `${ap.nome} — Proc. ${ap.processoJudicial} (${formatarHorasNum(totalHorasFinal)}h / ${formatarHorasNum(penaHoras)}h)`,
+        textoSei: `RELATÓRIO DE FREQUÊNCIA — APENADO (SERVIÇOS COMUNITÁRIOS)\n\nPrestador: ${ap.nome}\nCPF: ${cpfTexto}\nProcesso TJ-RJ: ${ap.processoJudicial}\nPena: ${penaTexto}\nLocal: ${localTexto}\nInício: ${dtInicioTxt} | Fim Previsto: ${dtFimTxt}\nCarga Horária da Pena: ${formatarHorasNum(penaHoras)}h | Cumprida: ${formatarHorasNum(totalHorasFinal)}h\n\nFREQUÊNCIAS MENSAIS:\n${linhasTextoSei || 'Sem lançamentos mensais detalhados.'}\n\n${dataDiaSemana}`,
+        paginas: totalPaginas,
       };
     }
 

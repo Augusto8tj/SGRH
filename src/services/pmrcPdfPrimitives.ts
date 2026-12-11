@@ -2,10 +2,12 @@ import { jsPDF } from 'jspdf';
 import type {
   Apenado,
   Candidato,
+  CargoVaga,
   ConfiguracaoRH,
   ContratoEstagio,
   Estagiario,
   FolhaEstagio,
+  FrequenciaApenado,
   LancamentoFolhaEstagio,
   TutorEstagio,
 } from '../types/database.ts';
@@ -39,6 +41,7 @@ export type PmrcTargetMode =
 export type PmrcFormId =
   // A. Cartas & Checklists Admissionais
   | 'solicitacao_abertura_conta'
+  | 'solicitacao_abertura_conta_servidor'
   | 'carta_apresentacao_efetivo'
   | 'carta_apresentacao_temporario_sp'
   | 'carta_apresentacao_temporario_15d'
@@ -65,18 +68,37 @@ export type PmrcFormId =
   | 'memorando_contratacao_prazo_det'
   | 'telegrama_correios_ps'
   // D. Estágios (CIEE) & Relatórios
+  | 'ciee_abertura_vaga_estagio'
+  | 'carta_apresentacao_estagiario'
+  | 'solicitacao_abertura_conta_estagiario'
   | 'folha_frequencia_estagiario'
   | 'memorando_fopag_estagiarios'
   | 'relacao_estagiarios_secretaria'
   | 'relacao_estagiarios_fora_fopag'
   | 'relacao_estagiarios_supervisor'
   // E. Serviços Comunitários (Apenados / TJ-RJ)
+  | 'apenado_relatorio_frequencia'
   | 'apenado_oficio'
   | 'apenado_oficio_frequencia'
   | 'apenado_memorando'
   | 'apenado_despacho'
   | 'apenado_termo_compromisso'
   | 'apenado_telegrama';
+
+export interface CentralDocumentosIntent {
+  formId?: PmrcFormId;
+  categoria?: PmrcFormCategory | 'todos';
+  aba?: 'estudio' | 'expedientes';
+  candidatoId?: string;
+  estagiarioId?: string;
+  apenadoId?: string;
+  competencia?: string; // YYYY-MM
+  seiNup?: string;
+  secretaria?: string;
+  numeroDocumento?: string;
+  origemLabel?: string;
+  nonce?: number;
+}
 
 export interface PmrcFormCustomFields {
   dataEmissaoIso: string;
@@ -121,11 +143,44 @@ export interface PmrcFormCustomFields {
   valorTaxaCieeUnitario: number;
   mascararCpfLgpd: boolean;
   incluirFotoDrive: boolean;
+  // Conta-Salário (Banco do Brasil — Servidor e Estagiário)
+  bancoSalarioNome: string;
+  bancoSalarioAgencia: string;
+  valorSalarioTexto: string;
+  assinanteContaNome: string;
+  assinanteContaMatricula: string;
+  assinanteContaCargo: string;
+  // Layout do Memorando FoPag Estagiários
+  layoutMemoFopag: 'cartoes_oficiais' | 'tabela_paisagem';
+  // Carta de Apresentação & Formulário CIEE (Estágios)
+  estagioCargaHorariaSemanal: number;
+  estagioCargaHorariaDiaria: string;
+  estagioDataInicioIso: string;
+  estagioDataFimIso: string;
+  estagioLocalSetor: string;
+  cieeNumeroConvenio: string;
+  cieeNumeroVagas: number;
+  cieeDuracaoMeses: '6' | '12';
+  cieeTipoHorario: 'fixo' | 'flexivel';
+  cieeHorarioInicio: string;
+  cieeHorarioFim: string;
+  cieeDiasUteis: string;
+  cieeAtividades: string;
+  cieeRequisitos: string;
+  cieeValorBolsa: number;
+  cieeValorTransporte: number;
+  cieeResponsavelVaga: string;
+  cieeResponsavelTelefone: string;
+  cieeResponsavelEmail: string;
+  cieeSupervisorCpf: string;
+  cieePrevisaoFormatura: string;
+  cieeObservacoes: string;
 }
 
 export interface PmrcFormContext {
   candidato?: Candidato | null;
   candidatosLote?: Candidato[];
+  cargos?: CargoVaga[];
   fotoCandidatoDataUrl?: string | null;
   estagiario?: Estagiario | null;
   contratosEstagiario?: ContratoEstagio[];
@@ -134,6 +189,7 @@ export interface PmrcFormContext {
   folhaEstagio?: FolhaEstagio | null;
   lancamentosFolha?: LancamentoFolhaEstagio[];
   apenado?: Apenado | null;
+  frequenciasApenado?: FrequenciaApenado[];
   configs?: Record<string, ConfiguracaoRH>;
   custom: PmrcFormCustomFields;
 }
@@ -198,6 +254,38 @@ export function criarCamposPadraoPmrc(
     valorTaxaCieeUnitario: estParam?.valorTaxaCiee ?? 61.57,
     mascararCpfLgpd: true,
     incluirFotoDrive: true,
+    bancoSalarioNome: 'Banco do Brasil',
+    bancoSalarioAgencia: '2539-9',
+    valorSalarioTexto: '',
+    assinanteContaNome: assinantes?.assinanteDiretorNome || 'Letícia Germano Santos',
+    assinanteContaMatricula: assinantes?.assinanteDiretorMatricula || 'Mat. 21/791',
+    assinanteContaCargo:
+      assinantes?.assinanteDiretorCargo ||
+      'Diretora de Treinamento e Desenvolvimento de Recursos Humanos',
+    layoutMemoFopag: 'cartoes_oficiais',
+    estagioCargaHorariaSemanal: 20,
+    estagioCargaHorariaDiaria: '4 Horas',
+    estagioDataInicioIso: '',
+    estagioDataFimIso: '',
+    estagioLocalSetor: '',
+    cieeNumeroConvenio: '',
+    cieeNumeroVagas: 1,
+    cieeDuracaoMeses: '12',
+    cieeTipoHorario: 'flexivel',
+    cieeHorarioInicio: '08',
+    cieeHorarioFim: '17',
+    cieeDiasUteis: '5 Dias',
+    cieeAtividades:
+      'Expedir documentos administrativos.\nArquivamento de documentos, processos administrativos e processos do TCE-RJ.\nProtocolação, numeração e atuação em processos.',
+    cieeRequisitos: '',
+    cieeValorBolsa: estParam?.valorBolsa ?? 729.45,
+    cieeValorTransporte: estParam?.valorTransporte ?? 81.05,
+    cieeResponsavelVaga: 'Augusto Lourenço Silva Junior',
+    cieeResponsavelTelefone: '(24) 99983-9988',
+    cieeResponsavelEmail: 'rh.pmrc@rioclaro.rj.gov.br',
+    cieeSupervisorCpf: '',
+    cieePrevisaoFormatura: '',
+    cieeObservacoes: '',
   };
 }
 

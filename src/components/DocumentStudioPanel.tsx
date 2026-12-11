@@ -1,23 +1,27 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   ChevronDown,
   ChevronUp,
   FileArchive,
   FileText,
+  Link2,
   Loader2,
   Search,
   SlidersHorizontal,
   Square,
   Users,
+  X,
 } from 'lucide-react';
 import type {
   Apenado,
   Candidato,
+  CargoVaga,
   ConfiguracaoRH,
   ContratoEstagio,
   Estagiario,
   FolhaEstagio,
+  FrequenciaApenado,
   LancamentoFolhaEstagio,
   ModuloRH,
   TutorEstagio,
@@ -25,9 +29,11 @@ import type {
 import {
   emitirDocumentoComVinculoCandidato,
   listarApenados,
+  listarCargosVagas,
   listarContratosEstagiario,
   listarEstagiarios,
   listarFolhasEstagio,
+  listarFrequenciasApenado,
   listarLancamentosFolha,
   listarTutores,
   obterCandidatosCacheCompletoLocal,
@@ -45,6 +51,7 @@ import {
 import {
   converterObjectUrlParaDataUrl,
   criarCamposPadraoPmrc,
+  type CentralDocumentosIntent,
   type PmrcFormCategory,
   type PmrcFormContext,
   type PmrcFormCustomFields,
@@ -61,7 +68,7 @@ import {
 import { useDrivePhotos } from '../contexts/DrivePhotosContext.tsx';
 import { PdfOnScreenViewer, PdfPreviewModal } from './PdfOnScreenViewer.tsx';
 import { HelpTooltip } from './HelpTooltip.tsx';
-import { nomeMesPTBR } from '../services/domainRules.ts';
+import { formatarMoedaBRL, nomeMesPTBR } from '../services/domainRules.ts';
 
 interface DocumentStudioPanelProps {
   candidatosIniciais: Candidato[];
@@ -70,6 +77,8 @@ interface DocumentStudioPanelProps {
   onDocumentoRegistrado: () => Promise<void>;
   onAbrirDocsPmrc: (draft: PmrcBridgeDraftInput) => void;
   envioVersao?: number;
+  initialIntent?: CentralDocumentosIntent | null;
+  onIntentConsumed?: () => void;
 }
 
 export function DocumentStudioPanel({
@@ -79,6 +88,8 @@ export function DocumentStudioPanel({
   onDocumentoRegistrado,
   onAbrirDocsPmrc,
   envioVersao = 0,
+  initialIntent = null,
+  onIntentConsumed,
 }: DocumentStudioPanelProps) {
   const { buscarFotosCandidato, obterUrlFoto, conectado: driveConectado } = useDrivePhotos();
 
@@ -86,10 +97,18 @@ export function DocumentStudioPanel({
   const [categoria, setCategoria] = useState<PmrcFormCategory | 'todos'>('todos');
   const [buscaModelo, setBuscaModelo] = useState('');
   const [formId, setFormId] = useState<PmrcFormId>('checklist_processo_admissional');
+  const [origemBanner, setOrigemBanner] = useState<string | null>(null);
+
+  // Refs para preservar seleções de deep-link durante carregamentos assíncronos
+  const pendingEstagiarioIdRef = useRef<string | null>(null);
+  const pendingApenadoIdRef = useRef<string | null>(null);
+  const pendingCompetenciaRef = useRef<string | null>(null);
 
   // Registros do sistema (carregados sob demanda conforme categoria)
   const [candidatos, setCandidatos] = useState<Candidato[]>(candidatosIniciais);
+  const [cargos, setCargos] = useState<CargoVaga[]>([]);
   const [buscaCandidato, setBuscaCandidato] = useState('');
+  const [buscaEstagiario, setBuscaEstagiario] = useState('');
   const [candidatoId, setCandidatoId] = useState<string>(candidatosIniciais[0]?.id || '');
   const [loteCandidatoIds, setLoteCandidatoIds] = useState<string[]>(
     candidatosIniciais.slice(0, 5).map((c) => c.id || '').filter(Boolean)
@@ -106,6 +125,7 @@ export function DocumentStudioPanel({
 
   const [apenados, setApenados] = useState<Apenado[]>([]);
   const [apenadoId, setApenadoId] = useState<string>('');
+  const [frequenciasApenado, setFrequenciasApenado] = useState<FrequenciaApenado[]>([]);
   const [apenadosCarregados, setApenadosCarregados] = useState(false);
 
   // Campos personalizáveis
@@ -120,7 +140,83 @@ export function DocumentStudioPanel({
   const [exportandoJson, setExportandoJson] = useState(false);
   const [gerandoKitId, setGerandoKitId] = useState<PmrcZipKitId | null>(null);
 
-  // Sincroniza candidatos iniciais + reaproveita cache local completo se já existir (0 leituras Firestore)
+  // Carrega tabela de cargos (para preenchimento automático de salário em Conta-Salário Servidor)
+  useEffect(() => {
+    void listarCargosVagas(250)
+      .then(setCargos)
+      .catch(() => {
+        // silencioso
+      });
+  }, []);
+
+  // Aplica intenção de deep-link vinda de outras páginas do sistema
+  useEffect(() => {
+    if (!initialIntent) return;
+
+    if (initialIntent.formId) {
+      const spec = CATALOGO_FORMULARIOS_PMRC.find((m) => m.id === initialIntent.formId);
+      setFormId(initialIntent.formId);
+      setCategoria(initialIntent.categoria ?? spec?.categoria ?? 'todos');
+      setBuscaModelo('');
+    } else if (initialIntent.categoria) {
+      setCategoria(initialIntent.categoria);
+      setBuscaModelo('');
+      if (initialIntent.categoria !== 'todos') {
+        const primeiro = CATALOGO_FORMULARIOS_PMRC.find(
+          (m) => m.categoria === initialIntent.categoria
+        );
+        if (primeiro) setFormId(primeiro.id);
+      }
+    }
+
+    if (initialIntent.candidatoId) {
+      setCandidatoId(initialIntent.candidatoId);
+      setLoteCandidatoIds((prev) =>
+        prev.includes(initialIntent.candidatoId!) ? prev : [initialIntent.candidatoId!, ...prev]
+      );
+    }
+
+    if (initialIntent.estagiarioId) {
+      pendingEstagiarioIdRef.current = initialIntent.estagiarioId;
+      setEstagiarioId(initialIntent.estagiarioId);
+    }
+
+    if (initialIntent.apenadoId) {
+      pendingApenadoIdRef.current = initialIntent.apenadoId;
+      setApenadoId(initialIntent.apenadoId);
+    }
+
+    if (initialIntent.competencia && /^\d{4}-\d{2}$/.test(initialIntent.competencia)) {
+      pendingCompetenciaRef.current = initialIntent.competencia;
+      const [anoStr, mesStr] = initialIntent.competencia.split('-');
+      const anoNum = Number(anoStr);
+      const mesNum = Number(mesStr);
+      if (anoNum >= 2020 && mesNum >= 1 && mesNum <= 12) {
+        setCustom((prev) => ({ ...prev, anoCompetencia: anoNum, mesCompetencia: mesNum }));
+      }
+    }
+
+    if (initialIntent.seiNup || initialIntent.secretaria || initialIntent.numeroDocumento) {
+      setCustom((prev) => ({
+        ...prev,
+        seiNup: initialIntent.seiNup ?? prev.seiNup,
+        secretariaDestino: initialIntent.secretaria ?? prev.secretariaDestino,
+        filtroSecretariaEstagio:
+          initialIntent.categoria === 'estagios_relatorios' && initialIntent.secretaria
+            ? initialIntent.secretaria
+            : prev.filtroSecretariaEstagio,
+        numeroDocumento: initialIntent.numeroDocumento ?? prev.numeroDocumento,
+      }));
+    }
+
+    if (initialIntent.origemLabel) {
+      setOrigemBanner(initialIntent.origemLabel);
+    }
+
+    onIntentConsumed?.();
+  }, [initialIntent]);
+
+  // Sincroniza candidatos iniciais + reaproveita cache local completo se já existir
   useEffect(() => {
     setCandidatos(candidatosIniciais);
     if (!candidatoId && candidatosIniciais[0]?.id) {
@@ -173,9 +269,20 @@ export function DocumentStudioPanel({
           setEstagiarios(ests);
           setTutores(tuts);
           setFolhas(fls);
-          const primeiroAtivo = ests.find((e) => e.status === 'ativo') ?? ests[0];
-          if (primeiroAtivo?.id) setEstagiarioId(primeiroAtivo.id);
-          if (fls[0]) {
+          const alvoPending = pendingEstagiarioIdRef.current;
+          pendingEstagiarioIdRef.current = null;
+          if (alvoPending && ests.some((e) => e.id === alvoPending)) {
+            setEstagiarioId(alvoPending);
+          } else {
+            setEstagiarioId((atual) => {
+              if (atual && ests.some((e) => e.id === atual)) return atual;
+              const primeiroAtivo = ests.find((e) => e.status === 'ativo') ?? ests[0];
+              return primeiroAtivo?.id || '';
+            });
+          }
+          const compPending = pendingCompetenciaRef.current;
+          pendingCompetenciaRef.current = null;
+          if (!compPending && fls[0]) {
             setCustom((prev) => ({
               ...prev,
               mesCompetencia: fls[0].mes,
@@ -195,7 +302,13 @@ export function DocumentStudioPanel({
       void listarApenados(250)
         .then((aps) => {
           setApenados(aps);
-          if (aps[0]?.id) setApenadoId(aps[0].id);
+          const alvoPending = pendingApenadoIdRef.current;
+          pendingApenadoIdRef.current = null;
+          if (alvoPending && aps.some((a) => a.id === alvoPending)) {
+            setApenadoId(alvoPending);
+          } else {
+            setApenadoId((atual) => (atual && aps.some((a) => a.id === atual) ? atual : aps[0]?.id || ''));
+          }
         })
         .catch(() => {
           // silencioso
@@ -203,7 +316,20 @@ export function DocumentStudioPanel({
     }
   }, [specAtual.targetMode, categoria, estagiosCarregados, apenadosCarregados]);
 
-  // Carrega contratos do estagiário selecionado (para Folha de Frequência)
+  // Garante estagiário selecionado ao mudar para formulários estritamente individuais (CIEE / Carta / Conta-Salário)
+  useEffect(() => {
+    if (
+      specAtual.targetMode === 'estagiario_unico' &&
+      formId !== 'folha_frequencia_estagiario' &&
+      !estagiarioId &&
+      estagiarios.length > 0
+    ) {
+      const primeiroAtivo = estagiarios.find((e) => e.status === 'ativo') ?? estagiarios[0];
+      if (primeiroAtivo?.id) setEstagiarioId(primeiroAtivo.id);
+    }
+  }, [formId, specAtual.targetMode, estagiarioId, estagiarios]);
+
+  // Carrega contratos do estagiário selecionado (para Folha de Frequência, Carta de Apresentação e CIEE)
   useEffect(() => {
     if (!estagiarioId || specAtual.targetMode !== 'estagiario_unico') {
       setContratosEstagiario([]);
@@ -213,6 +339,17 @@ export function DocumentStudioPanel({
       .then(setContratosEstagiario)
       .catch(() => setContratosEstagiario([]));
   }, [estagiarioId, specAtual.targetMode]);
+
+  // Carrega frequências mensais do apenado selecionado (para Relatório de Frequência e Kit Serviços Comunitários)
+  useEffect(() => {
+    if (!apenadoId || specAtual.targetMode !== 'apenado_unico') {
+      setFrequenciasApenado([]);
+      return;
+    }
+    void listarFrequenciasApenado(apenadoId)
+      .then(setFrequenciasApenado)
+      .catch(() => setFrequenciasApenado([]));
+  }, [apenadoId, specAtual.targetMode]);
 
   // Carrega lançamentos da Folha de Estágio para a competência selecionada
   const folhaSelecionada = useMemo(() => {
@@ -318,6 +455,30 @@ export function DocumentStudioPanel({
     return Array.from(nomes).sort((a, b) => a.localeCompare(b));
   }, [estagiarios, tutores]);
 
+  const estagiariosFiltrados = useMemo(() => {
+    const termo = buscaEstagiario.trim().toLowerCase();
+    if (!termo) return estagiarios;
+    return estagiarios.filter(
+      (e) =>
+        e.nome.toLowerCase().includes(termo) ||
+        (e.curso || '').toLowerCase().includes(termo) ||
+        (e.secretaria || '').toLowerCase().includes(termo) ||
+        (e.inscricaoCiee || '').toLowerCase().includes(termo) ||
+        e.cpf.includes(termo.replace(/\D/g, ''))
+    );
+  }, [estagiarios, buscaEstagiario]);
+
+  // Salário automático do cargo do candidato (sugestão para Conta-Salário Servidor)
+  const salarioSugeridoCandidato = useMemo(() => {
+    if (!candidatoSelecionado) return '';
+    const cg = cargos.find(
+      (item) =>
+        (candidatoSelecionado.cargoId && item.id === candidatoSelecionado.cargoId) ||
+        item.nome.trim().toLowerCase() === candidatoSelecionado.cargoNome.trim().toLowerCase()
+    );
+    return cg?.salarioBase ? formatarMoedaBRL(cg.salarioBase) : '';
+  }, [candidatoSelecionado, cargos]);
+
   // Contexto completo passado ao gerador vetorial
   const contextoAtual = useMemo<PmrcFormContext>(() => {
     const estSel = estagiarioId ? estagiarios.find((e) => e.id === estagiarioId) ?? null : null;
@@ -325,6 +486,7 @@ export function DocumentStudioPanel({
     return {
       candidato: candidatoSelecionado,
       candidatosLote: candidatosDoLote,
+      cargos,
       fotoCandidatoDataUrl: fotoCandDataUrl,
       estagiario: estSel,
       contratosEstagiario,
@@ -333,12 +495,14 @@ export function DocumentStudioPanel({
       folhaEstagio: folhaSelecionada,
       lancamentosFolha,
       apenado: apSel,
+      frequenciasApenado,
       configs,
       custom,
     };
   }, [
     candidatoSelecionado,
     candidatosDoLote,
+    cargos,
     fotoCandDataUrl,
     estagiarioId,
     estagiarios,
@@ -348,6 +512,7 @@ export function DocumentStudioPanel({
     lancamentosFolha,
     apenadoId,
     apenados,
+    frequenciasApenado,
     configs,
     custom,
   ]);
@@ -562,7 +727,10 @@ export function DocumentStudioPanel({
     try {
       // Se for Kit de Estágios e ainda não carregou estágios, carrega antes de empacotar!
       let ctxUso = contextoAtual;
-      if (kitId === 'kit_transparencia_estagios' && !estagiosCarregados) {
+      if (
+        (kitId === 'kit_transparencia_estagios' || kitId === 'kit_ingresso_estagiario') &&
+        !estagiosCarregados
+      ) {
         const [ests, tuts, fls] = await Promise.all([
           listarEstagiarios(400),
           listarTutores(150),
@@ -576,12 +744,51 @@ export function DocumentStudioPanel({
         const fl = fls.find((f) => f.competencia === comp) ?? fls[0] ?? null;
         const lancs = fl?.id ? await listarLancamentosFolha(fl.id) : [];
         setLancamentosFolha(lancs);
+        const estAlvo =
+          (estagiarioId ? ests.find((e) => e.id === estagiarioId) : null) ??
+          ests.find((e) => e.status === 'ativo') ??
+          ests[0] ??
+          null;
+        const contratosAlvo = estAlvo?.id
+          ? await listarContratosEstagiario(estAlvo.id).catch(() => [])
+          : [];
         ctxUso = {
           ...contextoAtual,
+          estagiario: estAlvo,
+          contratosEstagiario: contratosAlvo,
           estagiarios: ests,
           tutores: tuts,
           folhaEstagio: fl,
           lancamentosFolha: lancs,
+        };
+      } else if (kitId === 'kit_ingresso_estagiario' && !ctxUso.estagiario && estagiarios.length > 0) {
+        const estAlvo = estagiarios.find((e) => e.status === 'ativo') ?? estagiarios[0];
+        const contratosAlvo = estAlvo?.id
+          ? await listarContratosEstagiario(estAlvo.id).catch(() => [])
+          : [];
+        ctxUso = {
+          ...ctxUso,
+          estagiario: estAlvo,
+          contratosEstagiario: contratosAlvo,
+        };
+      } else if (kitId === 'kit_servicos_comunitarios') {
+        let listaAps = apenados;
+        if (!apenadosCarregados) {
+          listaAps = await listarApenados(250);
+          setApenados(listaAps);
+          setApenadosCarregados(true);
+        }
+        const apAlvo =
+          (apenadoId ? listaAps.find((a) => a.id === apenadoId) : null) ?? listaAps[0] ?? null;
+        if (apAlvo?.id && !apenadoId) setApenadoId(apAlvo.id);
+        const freqsAlvo = apAlvo?.id
+          ? await listarFrequenciasApenado(apAlvo.id).catch(() => [])
+          : [];
+        setFrequenciasApenado(freqsAlvo);
+        ctxUso = {
+          ...ctxUso,
+          apenado: apAlvo,
+          frequenciasApenado: freqsAlvo,
         };
       }
 
@@ -602,6 +809,25 @@ export function DocumentStudioPanel({
 
   return (
     <div className="space-y-4">
+      {origemBanner && (
+        <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-blue-950 min-w-0">
+            <Link2 className="w-3.5 h-3.5 text-blue-800 shrink-0" />
+            <span className="truncate">
+              <strong>Atalho contextual:</strong> {origemBanner} — formulário e registro já pré-selecionados.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOrigemBanner(null)}
+            className="p-1 text-blue-700 hover:bg-blue-100 rounded-md shrink-0"
+            aria-label="Fechar aviso de contexto"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Faixa de Categorias + Pacotes ZIP em 1 Clique */}
       <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-3">
         <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 pb-3">
@@ -878,57 +1104,77 @@ export function DocumentStudioPanel({
             {(specAtual.targetMode === 'estagiario_unico' ||
               specAtual.targetMode === 'estagiarios_relatorio') && (
               <div className="space-y-2.5">
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Mês competência
-                    </label>
-                    <select
-                      value={custom.mesCompetencia}
-                      onChange={(e) =>
-                        setCustom((prev) => ({ ...prev, mesCompetencia: Number(e.target.value) }))
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                    >
-                      {Array.from({ length: 12 }, (_, idx) => (
-                        <option key={idx + 1} value={idx + 1}>
-                          {String(idx + 1).padStart(2, '0')} — {nomeMesPTBR(idx + 1)}
-                        </option>
-                      ))}
-                    </select>
+                {specAtual.camposRelevantes.includes('competencia_estagio') && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Mês competência
+                      </label>
+                      <select
+                        value={custom.mesCompetencia}
+                        onChange={(e) =>
+                          setCustom((prev) => ({ ...prev, mesCompetencia: Number(e.target.value) }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                      >
+                        {Array.from({ length: 12 }, (_, idx) => (
+                          <option key={idx + 1} value={idx + 1}>
+                            {String(idx + 1).padStart(2, '0')} — {nomeMesPTBR(idx + 1)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Ano</label>
+                      <input
+                        type="number"
+                        value={custom.anoCompetencia}
+                        onChange={(e) =>
+                          setCustom((prev) => ({ ...prev, anoCompetencia: Number(e.target.value) }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Ano</label>
-                    <input
-                      type="number"
-                      value={custom.anoCompetencia}
-                      onChange={(e) =>
-                        setCustom((prev) => ({ ...prev, anoCompetencia: Number(e.target.value) }))
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                </div>
+                )}
 
                 {specAtual.targetMode === 'estagiario_unico' && (
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Estagiário (ou gere em lote por Secretaria)
-                    </label>
-                    <select
-                      value={estagiarioId}
-                      onChange={(e) => setEstagiarioId(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                    >
-                      <option value="">
-                        ★ TODOS OS ATIVOS DA SECRETARIA EM LOTE (1 pág/estagiário)
-                      </option>
-                      {estagiarios.map((est) => (
-                        <option key={est.id} value={est.id}>
-                          {est.nome} — {est.secretaria} ({est.status})
-                        </option>
-                      ))}
-                    </select>
+                  <div className="space-y-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        value={buscaEstagiario}
+                        onChange={(e) => setBuscaEstagiario(e.target.value)}
+                        placeholder="Filtrar estagiário por nome, curso, CIEE ou CPF..."
+                        className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        {formId === 'folha_frequencia_estagiario'
+                          ? 'Estagiário (ou gere em lote por Secretaria)'
+                          : 'Estagiário selecionado'}
+                      </label>
+                      <select
+                        value={estagiarioId}
+                        onChange={(e) => setEstagiarioId(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-medium text-slate-800"
+                      >
+                        {formId === 'folha_frequencia_estagiario' && (
+                          <option value="">
+                            ★ TODOS OS ATIVOS DA SECRETARIA EM LOTE (1 pág/estagiário)
+                          </option>
+                        )}
+                        {estagiariosFiltrados.length === 0 && (
+                          <option value="">Nenhum estagiário encontrado</option>
+                        )}
+                        {estagiariosFiltrados.map((est) => (
+                          <option key={est.id} value={est.id}>
+                            {est.nome} — {est.curso || est.secretaria} ({est.status})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 )}
 
@@ -1223,6 +1469,272 @@ export function DocumentStudioPanel({
                     placeholder="Membro 3 — Matrícula"
                     className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
                   />
+                </div>
+              )}
+
+              {specAtual.camposRelevantes.includes('fopag_layout') && (
+                <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                  <p className="text-[11px] font-semibold text-blue-900">
+                    Layout do Memorando FoPag Estagiários
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCustom((p) => ({ ...p, layoutMemoFopag: 'cartoes_oficiais' }))}
+                      className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border text-left transition-colors ${
+                        custom.layoutMemoFopag === 'cartoes_oficiais'
+                          ? 'bg-blue-900 text-white border-blue-900'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      Cartões Oficiais (Retrato)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCustom((p) => ({ ...p, layoutMemoFopag: 'tabela_paisagem' }))}
+                      className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border text-left transition-colors ${
+                        custom.layoutMemoFopag === 'tabela_paisagem'
+                          ? 'bg-blue-900 text-white border-blue-900'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      Tabela Resumo (Paisagem)
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {specAtual.camposRelevantes.includes('conta_salario') && (
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <p className="text-[11px] font-semibold text-blue-900">
+                    Dados da Solicitação de Conta-Salário
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Instituição Bancária</label>
+                      <input
+                        value={custom.bancoSalarioNome}
+                        onChange={(e) => setCustom((p) => ({ ...p, bancoSalarioNome: e.target.value }))}
+                        placeholder="Banco do Brasil"
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Agência</label>
+                      <input
+                        value={custom.bancoSalarioAgencia}
+                        onChange={(e) => setCustom((p) => ({ ...p, bancoSalarioAgencia: e.target.value }))}
+                        placeholder="2539-9"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">
+                        {formId === 'solicitacao_abertura_conta_estagiario'
+                          ? 'Valor Bolsa + VT (deixe vazio p/ automático)'
+                          : 'Valor do Salário (deixe vazio p/ automático)'}
+                      </label>
+                      <input
+                        value={custom.valorSalarioTexto}
+                        onChange={(e) => setCustom((p) => ({ ...p, valorSalarioTexto: e.target.value }))}
+                        placeholder={
+                          formId === 'solicitacao_abertura_conta_estagiario'
+                            ? formatarMoedaBRL((custom.cieeValorBolsa || 729.45) + (custom.cieeValorTransporte || 81.05))
+                            : salarioSugeridoCandidato || 'Ex: R$ 3.709,31'
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Órgão Emissor RG</label>
+                      <input
+                        value={custom.orgaoExpedidorRg}
+                        onChange={(e) => setCustom((p) => ({ ...p, orgaoExpedidorRg: e.target.value }))}
+                        placeholder="DETRAN-RJ"
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Assinante (DRH)</label>
+                      <input
+                        value={custom.assinanteContaNome}
+                        onChange={(e) => setCustom((p) => ({ ...p, assinanteContaNome: e.target.value }))}
+                        placeholder="Letícia Germano Santos"
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Matrícula</label>
+                      <input
+                        value={custom.assinanteContaMatricula}
+                        onChange={(e) => setCustom((p) => ({ ...p, assinanteContaMatricula: e.target.value }))}
+                        placeholder="Mat. 21/791"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {specAtual.camposRelevantes.includes('estagio_carta') && (
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <p className="text-[11px] font-semibold text-blue-900">
+                    Lotação, Vigência &amp; Carga Horária do Estágio
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Local / Setor (opcional)</label>
+                      <input
+                        value={custom.estagioLocalSetor}
+                        onChange={(e) => setCustom((p) => ({ ...p, estagioLocalSetor: e.target.value }))}
+                        placeholder="Usa o setor cadastrado"
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Carga Horária Semanal (h)</label>
+                      <input
+                        type="number"
+                        min={10}
+                        max={30}
+                        value={custom.estagioCargaHorariaSemanal}
+                        onChange={(e) =>
+                          setCustom((p) => ({ ...p, estagioCargaHorariaSemanal: Number(e.target.value) || 20 }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">
+                        Início do Contrato (override)
+                      </label>
+                      <input
+                        type="date"
+                        value={custom.estagioDataInicioIso}
+                        onChange={(e) => setCustom((p) => ({ ...p, estagioDataInicioIso: e.target.value }))}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">
+                        Término Previsto (override)
+                      </label>
+                      <input
+                        type="date"
+                        value={custom.estagioDataFimIso}
+                        onChange={(e) => setCustom((p) => ({ ...p, estagioDataFimIso: e.target.value }))}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {specAtual.camposRelevantes.includes('ciee_vaga') && (
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <p className="text-[11px] font-semibold text-blue-900">
+                    Parâmetros do Formulário CIEE (Abertura / Marcação)
+                  </p>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Nº Convênio</label>
+                      <input
+                        value={custom.cieeNumeroConvenio}
+                        onChange={(e) => setCustom((p) => ({ ...p, cieeNumeroConvenio: e.target.value }))}
+                        placeholder="Opcional"
+                        className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Duração</label>
+                      <select
+                        value={custom.cieeDuracaoMeses}
+                        onChange={(e) =>
+                          setCustom((p) => ({ ...p, cieeDuracaoMeses: e.target.value as '6' | '12' }))
+                        }
+                        className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                      >
+                        <option value="12">12 meses</option>
+                        <option value="6">6 meses</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Horário</label>
+                      <select
+                        value={custom.cieeTipoHorario}
+                        onChange={(e) =>
+                          setCustom((p) => ({ ...p, cieeTipoHorario: e.target.value as 'fixo' | 'flexivel' }))
+                        }
+                        className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                      >
+                        <option value="flexivel">Flexível (8h–17h)</option>
+                        <option value="fixo">Fixo</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Bolsa-Auxílio (R$)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={custom.cieeValorBolsa}
+                        onChange={(e) =>
+                          setCustom((p) => ({ ...p, cieeValorBolsa: Number(e.target.value) || 0 }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Auxílio-Transporte (R$)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={custom.cieeValorTransporte}
+                        onChange={(e) =>
+                          setCustom((p) => ({ ...p, cieeValorTransporte: Number(e.target.value) || 0 }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">CPF Supervisor (imprescindível)</label>
+                      <input
+                        value={custom.cieeSupervisorCpf}
+                        onChange={(e) => setCustom((p) => ({ ...p, cieeSupervisorCpf: e.target.value }))}
+                        placeholder="000.000.000-00"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">Previsão de Formatura</label>
+                      <input
+                        value={custom.cieePrevisaoFormatura}
+                        onChange={(e) => setCustom((p) => ({ ...p, cieePrevisaoFormatura: e.target.value }))}
+                        placeholder="Ex: 12/2028"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-500 mb-0.5">
+                      Atividades a desenvolver (mínimo 3 linhas)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={custom.cieeAtividades}
+                      onChange={(e) => setCustom((p) => ({ ...p, cieeAtividades: e.target.value }))}
+                      className="w-full p-2 text-xs border border-slate-300 rounded-lg"
+                    />
+                  </div>
                 </div>
               )}
 

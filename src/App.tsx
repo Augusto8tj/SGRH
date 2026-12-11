@@ -33,6 +33,7 @@ import { EstagiosPage } from './pages/EstagiosPage.tsx';
 import { ApenadosPage } from './pages/ApenadosPage.tsx';
 import { ImportadorPage } from './pages/ImportadorPage.tsx';
 import { ConfiguracoesPage } from './pages/ConfiguracoesPage.tsx';
+import type { CentralDocumentosIntent } from './services/pmrcPdfPrimitives.ts';
 
 function SgrhApplication() {
   const [session, setSession] = useState<GasSessionState>(() => getSessionState());
@@ -57,11 +58,17 @@ function SgrhApplication() {
   );
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [brasaoError, setBrasaoError] = useState(false);
+  const [docIntent, setDocIntent] = useState<CentralDocumentosIntent | null>(null);
 
   const handleNotify = useCallback((tipo: 'sucesso' | 'erro' | 'info', texto: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const mensagemFinal = tipo === 'erro' ? extrairMensagemErroAmigavel(texto, texto) : texto;
     setToast({ id, tipo, texto: mensagemFinal });
+  }, []);
+
+  const handleAbrirCentralDocumentos = useCallback((intent: CentralDocumentosIntent) => {
+    setDocIntent({ ...intent, nonce: Date.now() });
+    setActiveSection('documentos');
   }, []);
 
   const handleAcionarBuscaGlobal = useCallback(() => {
@@ -334,35 +341,55 @@ function SgrhApplication() {
             <DashboardPage
               perfil={perfil}
               onNavigate={setActiveSection}
+              onAbrirCentralDocumentos={handleAbrirCentralDocumentos}
               onNotify={handleNotify}
               onContextSummary={setScreenSummary}
             />
           )}
           {safeSection === 'convocacoes' && (
-            <ConvocacoesPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
+            <ConvocacoesPage
+              onAbrirCentralDocumentos={handleAbrirCentralDocumentos}
+              onNotify={handleNotify}
+              onContextSummary={setScreenSummary}
+            />
           )}
           {safeSection === 'concursos' && (
-            <ConcursosPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
+            <ConcursosPage
+              onAbrirCentralDocumentos={handleAbrirCentralDocumentos}
+              onNotify={handleNotify}
+              onContextSummary={setScreenSummary}
+            />
           )}
           {safeSection === 'cargos_pleitos' && (
             <CargosPleitosPage
               perfil={perfil}
+              onAbrirCentralDocumentos={handleAbrirCentralDocumentos}
               onNotify={handleNotify}
               onContextSummary={setScreenSummary}
             />
           )}
           {safeSection === 'documentos' && (
-            <CentralDocumentosPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
+            <CentralDocumentosPage
+              initialIntent={docIntent}
+              onIntentConsumed={() => setDocIntent(null)}
+              onNotify={handleNotify}
+              onContextSummary={setScreenSummary}
+            />
           )}
           {safeSection === 'estagios' && (
             <EstagiosPage
               perfil={perfil}
+              onAbrirCentralDocumentos={handleAbrirCentralDocumentos}
               onNotify={handleNotify}
               onContextSummary={setScreenSummary}
             />
           )}
           {safeSection === 'apenados' && (
-            <ApenadosPage onNotify={handleNotify} onContextSummary={setScreenSummary} />
+            <ApenadosPage
+              onAbrirCentralDocumentos={handleAbrirCentralDocumentos}
+              onNotify={handleNotify}
+              onContextSummary={setScreenSummary}
+            />
           )}
           {safeSection === 'importador' && (
             <ImportadorPage

@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Database,
+  FileText,
   Save,
   Loader2,
 } from 'lucide-react';
@@ -33,10 +34,12 @@ import {
   verificarTeto24Meses,
 } from '../services/domainRules.ts';
 import type { NavSectionId } from '../components/SidebarLayout.tsx';
+import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
 
 interface DashboardPageProps {
   perfil: UsuarioPerfil;
   onNavigate: (section: NavSectionId) => void;
+  onAbrirCentralDocumentos?: (intent: CentralDocumentosIntent) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
   onContextSummary: (summary: string) => void;
 }
@@ -44,6 +47,7 @@ interface DashboardPageProps {
 export function DashboardPage({
   perfil,
   onNavigate,
+  onAbrirCentralDocumentos,
   onNotify,
   onContextSummary,
 }: DashboardPageProps) {
@@ -436,6 +440,154 @@ export function DashboardPage({
               <ArrowRight className="w-4 h-4 text-slate-500" />
             </button>
           </div>
+
+          {onAbrirCentralDocumentos && (podeConcursos || podeEstagios || podeComunitario) && (
+            <div className="pt-4 border-t border-slate-100 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                  Acesso Rápido · Central de Documentos (40 formulários PDF)
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onAbrirCentralDocumentos({
+                      categoria: 'todos',
+                      origemLabel: 'Painel Executivo',
+                    })
+                  }
+                  className="text-xs font-semibold text-blue-900 hover:underline whitespace-nowrap"
+                >
+                  Abrir Central →
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {podeEstagios && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAbrirCentralDocumentos({
+                          formId: 'ciee_abertura_vaga_estagio',
+                          categoria: 'estagios_relatorios',
+                          origemLabel: 'Painel Executivo',
+                        })
+                      }
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 hover:bg-blue-50 hover:text-blue-900 hover:border-blue-200 border border-slate-200 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+                      Abertura Vaga CIEE
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAbrirCentralDocumentos({
+                          formId: 'carta_apresentacao_estagiario',
+                          categoria: 'estagios_relatorios',
+                          origemLabel: 'Painel Executivo',
+                        })
+                      }
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 hover:bg-blue-50 hover:text-blue-900 hover:border-blue-200 border border-slate-200 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+                      Carta Estagiário
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAbrirCentralDocumentos({
+                          formId: 'solicitacao_abertura_conta_estagiario',
+                          categoria: 'estagios_relatorios',
+                          origemLabel: 'Painel Executivo',
+                        })
+                      }
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 hover:bg-blue-50 hover:text-blue-900 hover:border-blue-200 border border-slate-200 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+                      Conta BB (Estagiário)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAbrirCentralDocumentos({
+                          formId: 'memorando_fopag_estagiarios',
+                          categoria: 'estagios_relatorios',
+                          origemLabel: 'Painel Executivo',
+                        })
+                      }
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 hover:bg-blue-50 hover:text-blue-900 hover:border-blue-200 border border-slate-200 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+                      Memorando FoPag
+                    </button>
+                  </>
+                )}
+                {podeConcursos && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAbrirCentralDocumentos({
+                          formId: 'solicitacao_abertura_conta_servidor',
+                          categoria: 'cartas_checklists',
+                          origemLabel: 'Painel Executivo',
+                        })
+                      }
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 hover:bg-blue-50 hover:text-blue-900 hover:border-blue-200 border border-slate-200 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+                      Conta BB (Servidor)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAbrirCentralDocumentos({
+                          formId: 'checklist_processo_admissional',
+                          categoria: 'cartas_checklists',
+                          origemLabel: 'Painel Executivo',
+                        })
+                      }
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 hover:bg-blue-50 hover:text-blue-900 hover:border-blue-200 border border-slate-200 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+                      Checklist Admissional
+                    </button>
+                  </>
+                )}
+                {podeComunitario && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAbrirCentralDocumentos({
+                          formId: 'apenado_relatorio_frequencia',
+                          categoria: 'apenados_expedientes',
+                          origemLabel: 'Painel Executivo',
+                        })
+                      }
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 hover:bg-blue-50 hover:text-blue-900 hover:border-blue-200 border border-slate-200 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+                      Frequência Apenado
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAbrirCentralDocumentos({
+                          formId: 'apenado_oficio',
+                          categoria: 'apenados_expedientes',
+                          origemLabel: 'Painel Executivo',
+                        })
+                      }
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 hover:bg-blue-50 hover:text-blue-900 hover:border-blue-200 border border-slate-200 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+                      Ofício TJ-RJ (PSC)
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Mural de Lembretes da Equipe de RH (substitui Lembretes da tela inicial do Access) */}

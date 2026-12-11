@@ -72,7 +72,7 @@ import {
   DADOS_INSTITUCIONAIS_PADRAO,
 } from '../services/templatesCatalog.ts';
 import { gerarDocumentoPmrc } from '../services/pmrcFormsCatalog.ts';
-import { criarCamposPadraoPmrc } from '../services/pmrcPdfPrimitives.ts';
+import { criarCamposPadraoPmrc, type CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
 import { DocsPmrcBridgeModal } from '../components/DocsPmrcBridgeModal.tsx';
 import { EstagioFrequenciaFolhaWorkspace } from '../components/EstagioFrequenciaFolhaWorkspace.tsx';
 import { EstagioMemorandoModal } from '../components/EstagioMemorandoModal.tsx';
@@ -91,6 +91,7 @@ import { type PmrcBridgeDraftInput } from '../services/docsPmrcBridge.ts';
 
 interface EstagiosPageProps {
   perfil: UsuarioPerfil;
+  onAbrirCentralDocumentos?: (intent: CentralDocumentosIntent) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
   onContextSummary: (summary: string) => void;
 }
@@ -159,7 +160,12 @@ const EMPTY_TUTOR = {
   ativo: true,
 };
 
-export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPageProps) {
+export function EstagiosPage({
+  perfil,
+  onAbrirCentralDocumentos,
+  onNotify,
+  onContextSummary,
+}: EstagiosPageProps) {
   const [subtab, setSubtab] = useState<'folha' | 'estagiarios' | 'tutores' | 'relatorios'>('folha');
   const [loading, setLoading] = useState(true);
 
@@ -1123,29 +1129,48 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
           </p>
         </div>
 
-        <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-1 self-start">
-          {(
-            [
-              { id: 'folha', label: `Frequência & Folha (${folhas.length})` },
-              { id: 'estagiarios', label: `Estagiários (${estagiarios.length})` },
-              { id: 'tutores', label: `Tutores (${tutores.length})` },
-              { id: 'relatorios', label: 'Relatórios' },
-            ] as const
-          ).map((t) => (
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-white p-1">
+            {(
+              [
+                { id: 'folha', label: `Frequência & Folha (${folhas.length})` },
+                { id: 'estagiarios', label: `Estagiários (${estagiarios.length})` },
+                { id: 'tutores', label: `Tutores (${tutores.length})` },
+                { id: 'relatorios', label: 'Relatórios' },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                data-tip={`tab-estagios-${t.id}`}
+                onClick={() => setSubtab(t.id)}
+                className={`px-3.5 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  subtab === t.id
+                    ? 'bg-blue-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          {onAbrirCentralDocumentos && (
             <button
-              key={t.id}
               type="button"
-              data-tip={`tab-estagios-${t.id}`}
-              onClick={() => setSubtab(t.id)}
-              className={`px-3.5 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                subtab === t.id
-                  ? 'bg-blue-900 text-white'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-              }`}
+              onClick={() =>
+                onAbrirCentralDocumentos({
+                  formId: subtab === 'folha' ? 'memorando_fopag_estagiarios' : undefined,
+                  categoria: 'estagios_relatorios',
+                  competencia: folhaAtual?.competencia,
+                  origemLabel: 'Módulo de Estágios (CIEE)',
+                })
+              }
+              className="min-h-[42px] px-3.5 py-2 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
-              {t.label}
+              <FileText className="w-4 h-4" />
+              Central de Documentos
             </button>
-          ))}
+          )}
         </div>
       </div>
 
@@ -1453,6 +1478,7 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
                     setTutorSelecionadoId(tid);
                     setSubtab('tutores');
                   }}
+                  onAbrirCentralDocumentos={onAbrirCentralDocumentos}
                 />
               ) : (
                 <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
@@ -1559,6 +1585,7 @@ export function EstagiosPage({ perfil, onNotify, onContextSummary }: EstagiosPag
             setEstagiarioSelecionadoId(estId);
             setSubtab('estagiarios');
           }}
+          onAbrirCentralDocumentos={onAbrirCentralDocumentos}
           onNotify={onNotify}
         />
       )}

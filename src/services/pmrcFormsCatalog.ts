@@ -23,6 +23,7 @@ export interface PmrcFormSpec {
   tags: string[];
   camposRelevantes: Array<
     | 'banco'
+    | 'conta_salario'
     | 'secretaria'
     | 'comparecimento'
     | 'substituicao'
@@ -33,6 +34,9 @@ export interface PmrcFormSpec {
     | 'competencia_estagio'
     | 'filtros_estagio'
     | 'lgpd_mascara'
+    | 'fopag_layout'
+    | 'estagio_carta'
+    | 'ciee_vaga'
   >;
 }
 
@@ -41,11 +45,11 @@ export const CATEGORIAS_PMRC_DOCS: Array<{
   label: string;
   descricao: string;
 }> = [
-  { id: 'todos', label: 'Todos (35)', descricao: 'Catálogo completo de formulários e relatórios PMRC' },
+  { id: 'todos', label: 'Todos (40)', descricao: 'Catálogo completo de formulários e relatórios PMRC' },
   {
     id: 'cartas_checklists',
-    label: 'Cartas & Checklists (6)',
-    descricao: 'Cartas de apresentação, abertura de conta Itaú e checklists com Foto 3x4',
+    label: 'Cartas & Checklists (7)',
+    descricao: 'Cartas de apresentação, abertura de conta Itaú / Banco do Brasil e checklists com Foto 3x4',
   },
   {
     id: 'declaracoes_termos',
@@ -59,13 +63,13 @@ export const CATEGORIAS_PMRC_DOCS: Array<{
   },
   {
     id: 'estagios_relatorios',
-    label: 'Estágios & Relatórios (5)',
-    descricao: 'Folha de frequência mensal, Memorando FoPag CIEE e relações por Secretaria e Supervisor',
+    label: 'Estágios & Relatórios (8)',
+    descricao: 'Formulário CIEE, Carta de Apresentação, Conta-Salário BB, Folha de Ponto, Memorando FoPag e Relações',
   },
   {
     id: 'apenados_expedientes',
-    label: 'Serviços Comunitários (6)',
-    descricao: 'Ofícios ao TJ-RJ, memorandos, despachos, termo de compromisso e notificação',
+    label: 'Serviços Comunitários (7)',
+    descricao: 'Relatório de Frequência do Apenado, Ofícios ao TJ-RJ, memorandos, despachos, termo e notificação',
   },
 ];
 
@@ -80,8 +84,20 @@ export const CATALOGO_FORMULARIOS_PMRC: PmrcFormSpec[] = [
     targetMode: 'candidato_unico',
     orientacao: 'retrato',
     paginasEstimadas: '1 pág',
-    tags: ['Bancário', 'Individual'],
+    tags: ['Bancário', 'Itaú', 'Individual'],
     camposRelevantes: ['banco'],
+  },
+  {
+    id: 'solicitacao_abertura_conta_servidor',
+    categoria: 'cartas_checklists',
+    titulo: 'Solicitação de Abertura de Conta-Salário — Servidor (Banco do Brasil)',
+    tituloCurto: 'Conta-Salário Servidor (BB)',
+    descricao: 'Declaração oficial ao Gerente do Banco do Brasil para abertura de conta-salário do servidor com dados cadastrais e vencimento.',
+    targetMode: 'candidato_unico',
+    orientacao: 'retrato',
+    paginasEstimadas: '1 pág',
+    tags: ['Bancário', 'Banco do Brasil', 'Servidor'],
+    camposRelevantes: ['conta_salario'],
   },
   {
     id: 'carta_apresentacao_efetivo',
@@ -366,6 +382,42 @@ export const CATALOGO_FORMULARIOS_PMRC: PmrcFormSpec[] = [
 
   // D. ESTÁGIOS (CIEE) & RELATÓRIOS GERENCIAIS
   {
+    id: 'ciee_abertura_vaga_estagio',
+    categoria: 'estagios_relatorios',
+    titulo: 'Formulário CIEE — Abertura de Vaga / Marcação de Contrato',
+    tituloCurto: 'CIEE Abertura de Vaga',
+    descricao: 'Formulário oficial CIEE completo (Dados da Empresa, Oportunidade, Supervisor/Tutor e Estudante) pronto para protocolo.',
+    targetMode: 'estagiario_unico',
+    orientacao: 'retrato',
+    paginasEstimadas: '1 pág',
+    tags: ['CIEE', 'Admissão', 'Estágio'],
+    camposRelevantes: ['ciee_vaga', 'estagio_carta'],
+  },
+  {
+    id: 'carta_apresentacao_estagiario',
+    categoria: 'estagios_relatorios',
+    titulo: 'Carta de Apresentação de Estagiário (Secretaria / Setor)',
+    tituloCurto: 'Carta Apresentação Estágio',
+    descricao: 'Apresenta o estagiário ao Secretário Municipal informando curso, tutor, vigência do contrato, setor e carga horária legal.',
+    targetMode: 'estagiario_unico',
+    orientacao: 'retrato',
+    paginasEstimadas: '1 pág',
+    tags: ['Estágio', 'Apresentação', 'Lei 11.788'],
+    camposRelevantes: ['estagio_carta'],
+  },
+  {
+    id: 'solicitacao_abertura_conta_estagiario',
+    categoria: 'estagios_relatorios',
+    titulo: 'Solicitação de Abertura de Conta-Salário — Estagiário (Banco do Brasil)',
+    tituloCurto: 'Conta-Salário Estagiário (BB)',
+    descricao: 'Ofício bancário oficial ao Gerente do Banco do Brasil (Ag. 2539-9) para abertura de conta-salário de bolsa-auxílio.',
+    targetMode: 'estagiario_unico',
+    orientacao: 'retrato',
+    paginasEstimadas: '1 pág',
+    tags: ['Bancário', 'Banco do Brasil', 'Estágio'],
+    camposRelevantes: ['conta_salario'],
+  },
+  {
     id: 'folha_frequencia_estagiario',
     categoria: 'estagios_relatorios',
     titulo: 'Folha de Frequência Mensal do Estágio (Auto-Calendário)',
@@ -382,12 +434,12 @@ export const CATALOGO_FORMULARIOS_PMRC: PmrcFormSpec[] = [
     categoria: 'estagios_relatorios',
     titulo: 'Memorando da Folha de Pagamento de Estagiários (FoPag + CIEE)',
     tituloCurto: 'Memorando FoPag + CIEE',
-    descricao: 'Memorando analítico da folha mensal com status colorido e quadro totalizador CIEE + Bolsas.',
+    descricao: 'Memorando oficial DRH→DP em fichas analíticas (padrão PMRC) ou tabela paisagem com status colorido e totalizador CIEE.',
     targetMode: 'estagiarios_relatorio',
-    orientacao: 'paisagem',
+    orientacao: 'retrato',
     paginasEstimadas: '1+ págs',
-    tags: ['Paisagem', 'CIEE', 'Financeiro'],
-    camposRelevantes: ['memorando', 'competencia_estagio', 'lgpd_mascara'],
+    tags: ['FoPag', 'CIEE', 'Financeiro'],
+    camposRelevantes: ['memorando', 'competencia_estagio', 'fopag_layout', 'lgpd_mascara'],
   },
   {
     id: 'relacao_estagiarios_secretaria',
@@ -427,6 +479,18 @@ export const CATALOGO_FORMULARIOS_PMRC: PmrcFormSpec[] = [
   },
 
   // E. SERVIÇOS COMUNITÁRIOS (APENADOS / TJ-RJ)
+  {
+    id: 'apenado_relatorio_frequencia',
+    categoria: 'apenados_expedientes',
+    titulo: 'Serviços Comunitários — Relatório de Frequência do Apenado',
+    tituloCurto: 'Relatório Frequência Apenado',
+    descricao: 'Extrato analítico mensal por ano/mês com soma de horas cumpridas, dias trabalhados, pena, processo TJ-RJ e totalizador oficial.',
+    targetMode: 'apenado_unico',
+    orientacao: 'retrato',
+    paginasEstimadas: '1+ págs',
+    tags: ['TJ-RJ', 'Frequência', 'Relatório'],
+    camposRelevantes: ['lgpd_mascara'],
+  },
   {
     id: 'apenado_oficio',
     categoria: 'apenados_expedientes',
@@ -522,7 +586,9 @@ export type PmrcZipKitId =
   | 'kit_posse_efetivo'
   | 'kit_contratacao_temporaria'
   | 'kit_convocacao_lote'
-  | 'kit_transparencia_estagios';
+  | 'kit_ingresso_estagiario'
+  | 'kit_transparencia_estagios'
+  | 'kit_servicos_comunitarios';
 
 export interface PmrcZipKitSpec {
   id: PmrcZipKitId;
@@ -534,8 +600,8 @@ export interface PmrcZipKitSpec {
 export const KITS_ZIP_PMRC: PmrcZipKitSpec[] = [
   {
     id: 'kit_posse_efetivo',
-    titulo: 'Kit Posse Efetivo (10 PDFs)',
-    descricao: 'Checklist a-z, Acumulação 2p, Bens, PAD, Residência, Enfermidade, Saúde 44, Conta Itaú, Carta Efetivo (+ Cota se aplicável).',
+    titulo: 'Kit Posse Efetivo (11 PDFs)',
+    descricao: 'Checklist a-z, Acumulação 2p, Bens, PAD, Residência, Enfermidade, Saúde 44, Conta BB & Itaú, Carta Efetivo (+ Cota se aplicável).',
     itens: [
       'checklist_processo_admissional',
       'declaracao_nao_acumulacao',
@@ -544,6 +610,7 @@ export const KITS_ZIP_PMRC: PmrcZipKitSpec[] = [
       'declaracao_residencia',
       'declaracao_ciencia_enfermidade',
       'questionario_saude_admissional',
+      'solicitacao_abertura_conta_servidor',
       'solicitacao_abertura_conta',
       'carta_apresentacao_efetivo',
       'declaracao_comparecimento',
@@ -551,8 +618,8 @@ export const KITS_ZIP_PMRC: PmrcZipKitSpec[] = [
   },
   {
     id: 'kit_contratacao_temporaria',
-    titulo: 'Kit Contrato Temporário (9 PDFs)',
-    descricao: 'Checklist Contratados, Acumulação, Bens, Parentesco, Residência, Exames 15d, Termo Ciência, Conta Itaú e Carta 15d.',
+    titulo: 'Kit Contrato Temporário (10 PDFs)',
+    descricao: 'Checklist Contratados, Acumulação, Bens, Parentesco, Residência, Exames 15d, Termo Ciência, Conta BB & Itaú e Carta 15d.',
     itens: [
       'checklist_documentos_contratados',
       'declaracao_nao_acumulacao',
@@ -561,6 +628,7 @@ export const KITS_ZIP_PMRC: PmrcZipKitSpec[] = [
       'declaracao_residencia',
       'declaracao_responsabilizacao_exames',
       'termo_ciencia_contratacao_temp',
+      'solicitacao_abertura_conta_servidor',
       'solicitacao_abertura_conta',
       'carta_apresentacao_temporario_15d',
     ],
@@ -576,6 +644,17 @@ export const KITS_ZIP_PMRC: PmrcZipKitSpec[] = [
     ],
   },
   {
+    id: 'kit_ingresso_estagiario',
+    titulo: 'Kit Ingresso de Estagiário (4 PDFs)',
+    descricao: 'Formulário CIEE Abertura de Vaga + Carta de Apresentação + Conta-Salário Banco do Brasil + Folha de Frequência Mensal.',
+    itens: [
+      'ciee_abertura_vaga_estagio',
+      'carta_apresentacao_estagiario',
+      'solicitacao_abertura_conta_estagiario',
+      'folha_frequencia_estagiario',
+    ],
+  },
+  {
     id: 'kit_transparencia_estagios',
     titulo: 'Kit Estágios & Transparência (4 PDFs)',
     descricao: 'Memorando FoPag + Relação por Secretaria (Ativos LGPD) + Ativos Fora da FoPag + Relação por Supervisor.',
@@ -584,6 +663,20 @@ export const KITS_ZIP_PMRC: PmrcZipKitSpec[] = [
       'relacao_estagiarios_secretaria',
       'relacao_estagiarios_fora_fopag',
       'relacao_estagiarios_supervisor',
+    ],
+  },
+  {
+    id: 'kit_servicos_comunitarios',
+    titulo: 'Kit Serviços Comunitários · TJ-RJ (7 PDFs)',
+    descricao: 'Relatório de Frequência do Apenado + Ofício ao Juízo + Ofício Remessa Frequência + Memorando + Despacho + Termo + Notificação.',
+    itens: [
+      'apenado_relatorio_frequencia',
+      'apenado_oficio',
+      'apenado_oficio_frequencia',
+      'apenado_memorando',
+      'apenado_despacho',
+      'apenado_termo_compromisso',
+      'apenado_telegrama',
     ],
   },
 ];
@@ -605,7 +698,11 @@ export async function gerarPacoteZipPmrc(
   const pastaNome =
     kitId === 'kit_posse_efetivo' || kitId === 'kit_contratacao_temporaria'
       ? `${sanitizarNomeArquivo(ctx.candidato?.nome || 'Candidato')}_${formatarCPF(ctx.candidato?.cpf || '00000000000')}`
-      : `${kitId}_${ctx.custom.dataEmissaoIso}`;
+      : kitId === 'kit_ingresso_estagiario'
+        ? `Ingresso_Estagiario_${sanitizarNomeArquivo(ctx.estagiario?.nome || 'Estagiario')}`
+        : kitId === 'kit_servicos_comunitarios'
+          ? `Servicos_Comunitarios_${sanitizarNomeArquivo(ctx.apenado?.nome || 'Prestador')}`
+          : `${kitId}_${ctx.custom.dataEmissaoIso}`;
 
   const pasta = zip.folder(pastaNome);
 

@@ -59,8 +59,10 @@ import {
   montarPayloadInicialPmrc,
   type PmrcBridgeDraftInput,
 } from '../services/docsPmrcBridge.ts';
+import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
 
 interface ApenadosPageProps {
+  onAbrirCentralDocumentos?: (intent: CentralDocumentosIntent) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
   onContextSummary: (summary: string) => void;
 }
@@ -124,7 +126,11 @@ const EMPTY_APENADO = {
   observacoes: '',
 };
 
-export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) {
+export function ApenadosPage({
+  onAbrirCentralDocumentos,
+  onNotify,
+  onContextSummary,
+}: ApenadosPageProps) {
   const [loading, setLoading] = useState(true);
   const [apenados, setApenados] = useState<Apenado[]>([]);
   const [configs, setConfigs] = useState<Record<string, ConfiguracaoRH>>({});
@@ -147,7 +153,8 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
   const [formFreq, setFormFreq] = useState({
     ano: new Date().getFullYear(),
     mes: new Date().getMonth() + 1,
-    horasTrabalhadas: 32,
+    horasTrabalhadas: 28,
+    diasTrabalhados: 4,
     faltas: 0,
     conferido: true,
     observacoes: '',
@@ -337,6 +344,7 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
         ano: Number(formFreq.ano),
         mes: Number(formFreq.mes),
         horasTrabalhadas: Number(formFreq.horasTrabalhadas) || 0,
+        diasTrabalhados: Number(formFreq.diasTrabalhados) || undefined,
         faltas: Number(formFreq.faltas) || 0,
         conferido: formFreq.conferido,
         observacoes: formFreq.observacoes || undefined,
@@ -628,14 +636,31 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={abrirModalNovo}
-          className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          Novo Prestador
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {onAbrirCentralDocumentos && (
+            <button
+              type="button"
+              onClick={() =>
+                onAbrirCentralDocumentos({
+                  categoria: 'apenados_expedientes',
+                  origemLabel: 'Serviços Comunitários (TJ-RJ)',
+                })
+              }
+              className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 text-sm font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg whitespace-nowrap"
+            >
+              <FileText className="w-4 h-4" />
+              Central de Documentos
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={abrirModalNovo}
+            className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            Novo Prestador
+          </button>
+        </div>
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -785,6 +810,26 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
                             <FileText className="w-3.5 h-3.5" />
                             Expedientes
                           </button>
+                          {onAbrirCentralDocumentos && ap.id && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onAbrirCentralDocumentos({
+                                  formId: 'apenado_relatorio_frequencia',
+                                  categoria: 'apenados_expedientes',
+                                  apenadoId: ap.id,
+                                  seiNup: ap.seiNup,
+                                  secretaria: ap.secretariaLotacao,
+                                  origemLabel: `Prestador PSC: ${ap.nome}`,
+                                })
+                              }
+                              title="Abrir Relatório de Frequência e Kit Serviços Comunitários na Central de Documentos com este prestador selecionado"
+                              className="px-2.5 py-1.5 text-xs font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              Central Docs
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => abrirModalEditar(ap)}
@@ -1120,12 +1165,12 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
                 className="border border-slate-200 rounded-lg p-4 bg-slate-50/60 space-y-3"
               >
                 <p className="text-xs font-semibold text-slate-700">Lançar / Atualizar Frequência Mensal</p>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                   <div>
                     <label className="block text-xs text-slate-600 mb-1">Ano</label>
                     <input
                       type="number"
-                      min={2020}
+                      min={2015}
                       max={2040}
                       value={formFreq.ano}
                       onChange={(e) => setFormFreq({ ...formFreq, ano: Number(e.target.value) })}
@@ -1160,6 +1205,19 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
                     />
                   </div>
                   <div>
+                    <label className="block text-xs text-slate-600 mb-1">Dias trab.</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={31}
+                      value={formFreq.diasTrabalhados}
+                      onChange={(e) =>
+                        setFormFreq({ ...formFreq, diasTrabalhados: Number(e.target.value) })
+                      }
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-white border border-slate-300 rounded-lg tabular-nums"
+                    />
+                  </div>
+                  <div>
                     <label className="block text-xs text-slate-600 mb-1">Faltas</label>
                     <input
                       type="number"
@@ -1189,7 +1247,30 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
               </form>
 
               <div>
-                <h4 className="text-xs font-semibold text-slate-500 mb-2">Histórico de Competências</h4>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <h4 className="text-xs font-semibold text-slate-500">Histórico de Competências</h4>
+                  {onAbrirCentralDocumentos && freqAlvo.id && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const alvo = freqAlvo;
+                        setFreqAlvo(null);
+                        onAbrirCentralDocumentos({
+                          formId: 'apenado_relatorio_frequencia',
+                          categoria: 'apenados_expedientes',
+                          apenadoId: alvo.id,
+                          seiNup: alvo.seiNup,
+                          secretaria: alvo.secretariaLotacao,
+                          origemLabel: `Frequência PSC: ${alvo.nome}`,
+                        });
+                      }}
+                      className="px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      Emitir Relatório de Frequência (PDF)
+                    </button>
+                  )}
+                </div>
                 {loadingFreq ? (
                   <p className="text-sm text-slate-500">Carregando...</p>
                 ) : frequencias.length === 0 ? (
@@ -1201,6 +1282,7 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
                         <tr>
                           <th className="py-2.5 px-3">Competência</th>
                           <th className="py-2.5 px-3 text-right">Horas</th>
+                          <th className="py-2.5 px-3 text-right">Dias</th>
                           <th className="py-2.5 px-3 text-right">Faltas</th>
                           <th className="py-2.5 px-3">Observações</th>
                         </tr>
@@ -1213,6 +1295,9 @@ export function ApenadosPage({ onNotify, onContextSummary }: ApenadosPageProps) 
                             </td>
                             <td className="py-2.5 px-3 text-right font-semibold text-blue-900 tabular-nums">
                               {f.horasTrabalhadas}h
+                            </td>
+                            <td className="py-2.5 px-3 text-right tabular-nums text-slate-600">
+                              {f.diasTrabalhados ?? '—'}
                             </td>
                             <td className="py-2.5 px-3 text-right tabular-nums text-slate-600">
                               {f.faltas}

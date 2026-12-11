@@ -1,7 +1,12 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { Candidato } from '../types/database.ts';
-import { formatarCPF, formatarDataBR, formatarDataExtensoPTBR } from './domainRules.ts';
+import {
+  formatarCPF,
+  formatarDataBR,
+  formatarDataExtensoPTBR,
+  formatarMoedaBRL,
+} from './domainRules.ts';
 import {
   aplicarRodapeInstitucional,
   criarCandidatoExemplo,
@@ -204,6 +209,153 @@ export async function gerarPdfConcursoPmrc(
         titulo: 'Solicitação de Abertura de Conta Bancária',
         subtitulo: `${custom.bancoNome} — ${c.nome}`,
         textoSei: `SOLICITAÇÃO DE ABERTURA DE CONTA\n\nIlmo(a). Sr(a). Gerente do ${custom.bancoNome}\n${custom.bancoEndereco}\n\n${p1}\n\n${p2}\n\n${formatarDataExtensoPTBR(dataIso, 'Rio Claro, RJ')}\n\n${custom.chefeRhNome}\n${custom.chefeRhCargo}`,
+        paginas: doc.getNumberOfPages(),
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // 1B. SOLICITAÇÃO DE ABERTURA DE CONTA-SALÁRIO — SERVIDOR (BANCO DO BRASIL)
+    // -------------------------------------------------------------------------
+    case 'solicitacao_abertura_conta_servidor': {
+      const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+      const bancoNome = custom.bancoSalarioNome?.trim() || 'Banco do Brasil';
+      const agencia = custom.bancoSalarioAgencia?.trim() || '';
+      const cargoEncontrado = (ctx.cargos || []).find(
+        (cg) =>
+          (c.cargoId && cg.id === c.cargoId) ||
+          cg.nome.trim().toLowerCase() === c.cargoNome.trim().toLowerCase()
+      );
+      const salarioTexto =
+        custom.valorSalarioTexto?.trim() ||
+        (cargoEncontrado?.salarioBase ? formatarMoedaBRL(cargoEncontrado.salarioBase) : 'A informar');
+      const enderecoInst =
+        configs?.institucional_prefeitura?.enderecoInstitucional ||
+        'Av. João Batista Portugal, 230 — Centro, Rio Claro - RJ, 27460-000';
+      const assinanteNome = custom.assinanteContaNome?.trim() || custom.chefeRhNome;
+      const assinanteCargo = custom.assinanteContaCargo?.trim() || custom.chefeRhCargo;
+      const assinanteMat =
+        custom.assinanteContaMatricula?.trim() ||
+        configs?.assinantes_oficiais?.assinanteDiretorMatricula ||
+        '';
+
+      let y = await desenharCabecalhoInstitucional(doc, {
+        titulo: 'Solicitação de Abertura de Conta-Salário',
+        subtitulo: `${enderecoInst} • Encaminhamento Bancário — Servidor Público`,
+        etiquetaCodigo: 'DRH • CONTA-SALÁRIO',
+        departamentoLinha: 'Departamento de Recursos Humanos • Secretaria Municipal de Administração',
+        configs,
+      });
+
+      // Data alinhada à direita e destinatário bancário
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9.5);
+      doc.setTextColor(...PMRC_COLORS.slate);
+      doc.text(formatarDataExtensoPTBR(dataIso, 'Rio Claro - RJ'), 195, y + 2, { align: 'right' });
+      y += 8;
+
+      doc.setFillColor(...PMRC_COLORS.surface);
+      doc.setDrawColor(...PMRC_COLORS.border);
+      doc.setLineWidth(0.3);
+      const boxBankH = agencia ? 17 : 12;
+      doc.roundedRect(15, y, 180, boxBankH, 1.8, 1.8, 'FD');
+      doc.setFillColor(...PMRC_COLORS.navy);
+      doc.rect(15, y, 2.2, boxBankH, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(...PMRC_COLORS.navyDark);
+      doc.text(`Ilmo(a). Sr(a). Gerente do ${bancoNome}`, 21, y + 7.2);
+      if (agencia) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        doc.setTextColor(...PMRC_COLORS.slate);
+        doc.text(`Agência: ${agencia}`, 21, y + 13);
+      }
+      y += boxBankH + 8;
+
+      const p1 =
+        'Declaramos, para os devidos fins, que a pessoa abaixo identificada é empregada/servidora desta Prefeitura Municipal de Rio Claro/RJ e solicitamos a abertura de conta-salário nessa instituição financeira para depósito de seus proventos.';
+
+      y = desenharParagrafosJustificados(doc, y, [p1], {
+        fontSize: 10.3,
+        lineHeight: 5.6,
+        gap: 5,
+      });
+
+      const rgTexto = c.rg?.trim() ? c.rg.trim() : '________________________';
+      const orgaoRg = custom.orgaoExpedidorRg?.trim() || 'DETRAN-RJ';
+      const nascTexto = formatarDataBR(c.dataNascimento) || '____/____/______';
+
+      autoTable(doc, {
+        startY: y,
+        theme: 'grid',
+        styles: {
+          fontSize: 9.2,
+          cellPadding: 3,
+          textColor: PMRC_COLORS.ink,
+          lineColor: PMRC_COLORS.border,
+        },
+        body: [
+          [
+            { content: 'Nome Completo', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.surface, cellWidth: 42 } },
+            { content: c.nome.toUpperCase(), colSpan: 3, styles: { fontStyle: 'bold', fontSize: 10 } },
+          ],
+          [
+            { content: 'CPF', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.surface } },
+            { content: formatarCPF(c.cpf), styles: { fontStyle: 'bold' } },
+            { content: 'Identidade (RG)', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.surface, cellWidth: 34 } },
+            { content: `${rgTexto} (${orgaoRg})` },
+          ],
+          [
+            { content: 'Endereço', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.surface } },
+            { content: (c.endereco || '_____________________________________________').toUpperCase(), colSpan: 3 },
+          ],
+          [
+            { content: 'Data de Nascimento', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.surface } },
+            { content: nascTexto, styles: { fontStyle: 'bold' } },
+            { content: 'Cargo / Função', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.surface } },
+            { content: c.cargoNome.toUpperCase(), styles: { fontStyle: 'bold' } },
+          ],
+          [
+            { content: 'Valor do Salário', styles: { fontStyle: 'bold', fillColor: PMRC_COLORS.navyLight, textColor: PMRC_COLORS.navyDark } },
+            {
+              content: salarioTexto,
+              colSpan: 3,
+              styles: { fontStyle: 'bold', fontSize: 10.5, fillColor: PMRC_COLORS.navyLight, textColor: PMRC_COLORS.navyDark },
+            },
+          ],
+        ],
+        margin: { left: 15, right: 15 },
+      });
+
+      y = obterFinalY(doc, y + 60) + 10;
+
+      const p2 =
+        'Responsabilizamo-nos por informar a essa instituição financeira a eventual rescisão ou desligamento da pessoa acima indicada dos nossos registros de empregados.';
+      const p3 = 'Sem mais para o momento.';
+
+      y = desenharParagrafosJustificados(doc, y, [p2, p3], {
+        fontSize: 10.2,
+        lineHeight: 5.5,
+        gap: 4,
+      });
+      y += 14;
+
+      desenharDataEAssinaturaAutoridade(
+        doc,
+        y,
+        assinanteMat ? `${assinanteNome} — ${assinanteMat}` : assinanteNome,
+        assinanteCargo,
+        undefined,
+        dataIso
+      );
+      aplicarRodapeInstitucional(doc, dataIso, 'Solicitação de Abertura de Conta-Salário — Servidor');
+
+      return {
+        blob: doc.output('blob'),
+        nomeArquivo: nomeArquivoCandidato(c, 'SolicitacaoContaSalario_Servidor'),
+        titulo: 'Solicitação de Abertura de Conta-Salário (Servidor)',
+        subtitulo: `${bancoNome}${agencia ? ` • Ag. ${agencia}` : ''} — ${c.nome}`,
+        textoSei: `SOLICITAÇÃO DE ABERTURA DE CONTA-SALÁRIO\n${enderecoInst}\n${formatarDataExtensoPTBR(dataIso, 'Rio Claro - RJ')}\n\nIlmo(a). Sr(a). Gerente do ${bancoNome}${agencia ? `\nAgência: ${agencia}` : ''}\n\n${p1}\n\nNome: ${c.nome.toUpperCase()}\nCPF: ${formatarCPF(c.cpf)}\nIdentidade: ${rgTexto} (${orgaoRg})\nEndereço: ${c.endereco || '—'}\nData de nascimento: ${nascTexto}\nCargo/Função: ${c.cargoNome.toUpperCase()}\nValor do Salário: ${salarioTexto}\n\n${p2}\n${p3}\n\n${assinanteNome}${assinanteMat ? ` — ${assinanteMat}` : ''}\n${assinanteCargo}`,
         paginas: doc.getNumberOfPages(),
       };
     }

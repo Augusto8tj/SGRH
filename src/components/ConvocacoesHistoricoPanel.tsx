@@ -828,7 +828,7 @@ type DirecaoOrdenacao = 'asc' | 'desc';
 
 type EscopoBuscaProcesso = 'todos' | 'memorando' | 'processo' | 'edital' | 'cargo';
 
-function normalizarTextoFiltro(valor: string): string {
+export function normalizarTextoFiltro(valor: string): string {
   return valor
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -836,7 +836,7 @@ function normalizarTextoFiltro(valor: string): string {
     .trim();
 }
 
-function extrairMetadadosSolicitacao(sol: SolicitacaoComItens): {
+export function extrairMetadadosSolicitacao(sol: SolicitacaoComItens): {
   memorando: string;
   edital: string;
   processo: string;

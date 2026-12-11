@@ -25,12 +25,14 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
   UserPlus,
+  X,
 } from 'lucide-react';
 import type { Candidato, CargoVaga } from '../types/database.ts';
 import {
@@ -82,7 +84,9 @@ import {
   gerarPdfTelegramaCorreios,
 } from '../services/convocacaoPdfEngine.ts';
 import {
+  extrairMetadadosSolicitacao,
   HistoricoRetornoPanel,
+  normalizarTextoFiltro,
   ProcessosSecretariaPanel,
 } from '../components/ConvocacoesHistoricoPanel.tsx';
 import {
@@ -106,8 +110,10 @@ import {
   extrairAnoDeTexto,
   validarCandidatoNoPleitoEstrito,
 } from '../services/databaseSanitizer.ts';
+import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
 
 interface ConvocacoesPageProps {
+  onAbrirCentralDocumentos?: (intent: CentralDocumentosIntent) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
   onContextSummary: (summary: string) => void;
 }
@@ -136,7 +142,11 @@ const STATUS_LABELS: Record<Candidato['status'], string> = {
   eliminado: 'Eliminado',
 };
 
-export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageProps) {
+export function ConvocacoesPage({
+  onAbrirCentralDocumentos,
+  onNotify,
+  onContextSummary,
+}: ConvocacoesPageProps) {
   const [abaAtiva, setAbaAtiva] = useState<AbaPrincipalConvocacoes>('nova');
   const [candidatos, setCandidatos] = useState<Candidato[]>([]);
   const [indiceConcursos, setIndiceConcursos] = useState<IndiceConcursosResumo | null>(null);
@@ -150,6 +160,13 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
 
   // Vínculo opcional com Processo / Pleito da Secretaria
   const [processoSelecionadoKey, setProcessoSelecionadoKey] = useState(''); // `${solId}::${itemId}`
+  const [buscaProcessoGeral, setBuscaProcessoGeral] = useState('');
+  const [escopoBuscaProcesso, setEscopoBuscaProcesso] = useState<
+    'todos' | 'memorando' | 'processo' | 'edital' | 'cargo' | 'secretaria'
+  >('todos');
+  const [filtroProcSecretaria, setFiltroProcSecretaria] = useState('');
+  const [filtroProcEdital, setFiltroProcEdital] = useState('');
+  const [filtroProcCargo, setFiltroProcCargo] = useState('');
 
   // Agendas / Eventos de Convocação reutilizáveis (Dia e Hora sem conflito)
   const [agendasSalvas, setAgendasSalvas] = useState<AgendaEventoConvocacao[]>(() =>
@@ -406,9 +423,14 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
       solicitacao: SolicitacaoComItens;
       item: SolicitacaoComItens['itens'][number];
       remanescente: number;
+      memorando: string;
+      edital: string;
+      processo: string;
+      outrasObs: string;
     }> = [];
     for (const sol of solicitacoes) {
       if (!sol.id || sol.status === 'arquivada') continue;
+      const meta = extrairMetadadosSolicitacao(sol);
       for (const item of sol.itens) {
         if (!item.id) continue;
         const remanescente = Math.max(0, item.quantidadeSolicitada - item.quantidadeAtendida);
@@ -418,6 +440,10 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
             solicitacao: sol,
             item,
             remanescente,
+            memorando: meta.memorando,
+            edital: meta.edital,
+            processo: meta.processo,
+            outrasObs: meta.outrasObs,
           });
         }
       }
@@ -425,10 +451,98 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
     return lista;
   }, [solicitacoes]);
 
+  const secretariasProcessosPendentes = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of opcoesProcessosPendentes) {
+      if (p.solicitacao.secretaria?.trim()) set.add(p.solicitacao.secretaria.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [opcoesProcessosPendentes]);
+
+  const editaisProcessosPendentes = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of opcoesProcessosPendentes) {
+      if (p.edital) set.add(p.edital);
+    }
+    return Array.from(set).sort((a, b) =>
+      a.localeCompare(b, 'pt-BR', { numeric: true, sensitivity: 'base' })
+    );
+  }, [opcoesProcessosPendentes]);
+
+  const cargosProcessosPendentes = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of opcoesProcessosPendentes) {
+      if (p.item.cargoNome?.trim()) set.add(p.item.cargoNome.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [opcoesProcessosPendentes]);
+
+  const temFiltroProcessoSelector = Boolean(
+    buscaProcessoGeral.trim() || filtroProcSecretaria || filtroProcEdital || filtroProcCargo
+  );
+
+  const opcoesProcessosFiltradas = useMemo(() => {
+    const termo = normalizarTextoFiltro(buscaProcessoGeral);
+    return opcoesProcessosPendentes.filter((p) => {
+      if (filtroProcSecretaria && p.solicitacao.secretaria.trim() !== filtroProcSecretaria) {
+        return false;
+      }
+      if (filtroProcEdital === '__SEM_EDITAL__') {
+        if (p.edital) return false;
+      } else if (filtroProcEdital && p.edital !== filtroProcEdital) {
+        return false;
+      }
+      if (filtroProcCargo && p.item.cargoNome.trim() !== filtroProcCargo) {
+        return false;
+      }
+      if (!termo) return true;
+
+      const memoStr = normalizarTextoFiltro(p.memorando);
+      const procStr = normalizarTextoFiltro(
+        `${p.solicitacao.seiNup || ''} ${p.solicitacao.protocolo || ''}`
+      );
+      const editalStr = normalizarTextoFiltro(p.edital);
+      const cargoStr = normalizarTextoFiltro(p.item.cargoNome);
+      const secStr = normalizarTextoFiltro(p.solicitacao.secretaria);
+
+      if (escopoBuscaProcesso === 'memorando') return memoStr.includes(termo);
+      if (escopoBuscaProcesso === 'processo') return procStr.includes(termo);
+      if (escopoBuscaProcesso === 'edital') return editalStr.includes(termo);
+      if (escopoBuscaProcesso === 'cargo') return cargoStr.includes(termo);
+      if (escopoBuscaProcesso === 'secretaria') return secStr.includes(termo);
+
+      const tudo = normalizarTextoFiltro(
+        [
+          p.memorando,
+          p.solicitacao.seiNup || '',
+          p.solicitacao.protocolo || '',
+          p.edital,
+          p.item.cargoNome,
+          p.solicitacao.secretaria,
+          p.solicitacao.justificativa || '',
+        ].join(' ')
+      );
+      return tudo.includes(termo);
+    });
+  }, [
+    opcoesProcessosPendentes,
+    buscaProcessoGeral,
+    escopoBuscaProcesso,
+    filtroProcSecretaria,
+    filtroProcEdital,
+    filtroProcCargo,
+  ]);
+
   const processoVinculadoAtual = useMemo(
     () => opcoesProcessosPendentes.find((p) => p.key === processoSelecionadoKey) ?? null,
     [opcoesProcessosPendentes, processoSelecionadoKey]
   );
+
+  const cargoAtualTemProcessoPendente = useMemo(() => {
+    if (!cargoSelecionado) return false;
+    const alvo = cargoSelecionado.trim().toLowerCase();
+    return opcoesProcessosPendentes.some((p) => p.item.cargoNome.trim().toLowerCase() === alvo);
+  }, [cargoSelecionado, opcoesProcessosPendentes]);
 
   // Opções de preenchimento em 1 clique para os combo boxes do card "4. Lote & Emissão"
   const opcoesHorariosPadrao = useMemo(() => {
@@ -1644,6 +1758,22 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
               </button>
             )}
 
+            {onAbrirCentralDocumentos && (
+              <button
+                type="button"
+                onClick={() =>
+                  onAbrirCentralDocumentos({
+                    categoria: 'convocacao_memorandos',
+                    origemLabel: 'Rotina Prática de Convocações',
+                  })
+                }
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileText className="w-4 h-4" />
+                <span>Central de Documentos</span>
+              </button>
+            )}
+
             <button
               type="button"
               disabled={carregandoCargo}
@@ -2531,6 +2661,186 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                           </button>
                         </div>
 
+                        {/* Localizador / Filtro Geral embutido para encontrar o processo rapidamente */}
+                        <div className="rounded-lg border border-slate-200 bg-slate-50/75 p-2.5 space-y-2">
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <div className="relative flex-1 min-w-0">
+                              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <input
+                                type="text"
+                                value={buscaProcessoGeral}
+                                onChange={(e) => setBuscaProcessoGeral(e.target.value)}
+                                aria-label="Localizar processo por memorando, processo, edital, cargo ou secretaria"
+                                placeholder={
+                                  escopoBuscaProcesso === 'memorando'
+                                    ? 'Filtrar por nº do memorando...'
+                                    : escopoBuscaProcesso === 'processo'
+                                      ? 'Filtrar por nº do processo / SEI...'
+                                      : escopoBuscaProcesso === 'edital'
+                                        ? 'Filtrar por edital...'
+                                        : escopoBuscaProcesso === 'cargo'
+                                          ? 'Filtrar por cargo...'
+                                          : escopoBuscaProcesso === 'secretaria'
+                                            ? 'Filtrar por secretaria...'
+                                            : 'Localizar: Memorando, Processo / SEI, Edital, Cargo ou Secretaria...'
+                                }
+                                className="w-full min-h-[36px] pl-8 pr-7 py-1.5 text-xs sm:text-sm border border-slate-300 rounded-md bg-white text-slate-900"
+                              />
+                              {buscaProcessoGeral && (
+                                <button
+                                  type="button"
+                                  onClick={() => setBuscaProcessoGeral('')}
+                                  aria-label="Limpar busca de processo"
+                                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+
+                            <select
+                              aria-label="Campo do localizador de processo"
+                              value={escopoBuscaProcesso}
+                              onChange={(e) =>
+                                setEscopoBuscaProcesso(
+                                  e.target.value as
+                                    | 'todos'
+                                    | 'memorando'
+                                    | 'processo'
+                                    | 'edital'
+                                    | 'cargo'
+                                    | 'secretaria'
+                                )
+                              }
+                              className="min-h-[36px] px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-md bg-white text-slate-800 shrink-0"
+                            >
+                              <option value="todos">Campo: Todos</option>
+                              <option value="memorando">Memorando</option>
+                              <option value="processo">Processo / SEI</option>
+                              <option value="edital">Edital</option>
+                              <option value="cargo">Cargo</option>
+                              <option value="secretaria">Secretaria</option>
+                            </select>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <select
+                              aria-label="Filtrar seletor por secretaria"
+                              value={filtroProcSecretaria}
+                              onChange={(e) => setFiltroProcSecretaria(e.target.value)}
+                              className="w-full min-h-[34px] px-2.5 py-1 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                            >
+                              <option value="">
+                                Todas secretarias ({secretariasProcessosPendentes.length})
+                              </option>
+                              {secretariasProcessosPendentes.map((sec) => (
+                                <option key={sec} value={sec}>
+                                  {sec}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              aria-label="Filtrar seletor por edital"
+                              value={filtroProcEdital}
+                              onChange={(e) => setFiltroProcEdital(e.target.value)}
+                              className="w-full min-h-[34px] px-2.5 py-1 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                            >
+                              <option value="">
+                                Todos editais ({editaisProcessosPendentes.length})
+                              </option>
+                              {editaisProcessosPendentes.map((ed) => (
+                                <option key={ed} value={ed}>
+                                  {ed}
+                                </option>
+                              ))}
+                              <option value="__SEM_EDITAL__">Sem edital informado</option>
+                            </select>
+
+                            <select
+                              aria-label="Filtrar seletor por cargo"
+                              value={filtroProcCargo}
+                              onChange={(e) => setFiltroProcCargo(e.target.value)}
+                              className="w-full min-h-[34px] px-2.5 py-1 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                            >
+                              <option value="">
+                                Todos cargos ({cargosProcessosPendentes.length})
+                              </option>
+                              {cargosProcessosPendentes.map((cg) => (
+                                <option key={cg} value={cg}>
+                                  {cg}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 tabular-nums">
+                            <span>
+                              Mostrando{' '}
+                              <strong className="text-slate-900">
+                                {opcoesProcessosFiltradas.length}
+                              </strong>{' '}
+                              de{' '}
+                              <strong className="text-slate-900">
+                                {opcoesProcessosPendentes.length}
+                              </strong>{' '}
+                              item(ns) pendente(s)
+                            </span>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {cargoAtualTemProcessoPendente &&
+                                filtroProcCargo.trim().toLowerCase() !==
+                                  cargoSelecionado.trim().toLowerCase() && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const exato = cargosProcessosPendentes.find(
+                                        (cg) =>
+                                          cg.trim().toLowerCase() ===
+                                          cargoSelecionado.trim().toLowerCase()
+                                      );
+                                      if (exato) setFiltroProcCargo(exato);
+                                    }}
+                                    className="font-semibold text-blue-900 hover:underline whitespace-nowrap"
+                                  >
+                                    Filtrar cargo atual
+                                  </button>
+                                )}
+
+                              {temFiltroProcessoSelector &&
+                                opcoesProcessosFiltradas.length === 1 &&
+                                processoSelecionadoKey !== opcoesProcessosFiltradas[0].key && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleVincularProcesso(opcoesProcessosFiltradas[0].key)
+                                    }
+                                    className="px-2 py-0.5 text-[11px] font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded whitespace-nowrap"
+                                  >
+                                    Vincular resultado
+                                  </button>
+                                )}
+
+                              {temFiltroProcessoSelector && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setBuscaProcessoGeral('');
+                                    setEscopoBuscaProcesso('todos');
+                                    setFiltroProcSecretaria('');
+                                    setFiltroProcEdital('');
+                                    setFiltroProcCargo('');
+                                  }}
+                                  className="inline-flex items-center gap-1 font-semibold text-slate-700 hover:text-slate-900 whitespace-nowrap"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  Limpar
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
                         <select
                           id="conv-processo-sec"
                           value={processoSelecionadoKey}
@@ -2538,17 +2848,62 @@ export function ConvocacoesPage({ onNotify, onContextSummary }: ConvocacoesPageP
                           className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
                         >
                           <option value="">
-                            Convocação avulsa (sem vínculo a processo de secretaria)
+                            {temFiltroProcessoSelector
+                              ? `Convocação avulsa (${opcoesProcessosFiltradas.length} processo(s) no filtro)`
+                              : 'Convocação avulsa (sem vínculo a processo de secretaria)'}
                           </option>
-                          {opcoesProcessosPendentes.map((p) => (
+                          {processoVinculadoAtual &&
+                            !opcoesProcessosFiltradas.some(
+                              (p) => p.key === processoVinculadoAtual.key
+                            ) && (
+                              <option value={processoVinculadoAtual.key}>
+                                [Vinculado] {processoVinculadoAtual.solicitacao.secretaria} ·{' '}
+                                {processoVinculadoAtual.processo}
+                                {processoVinculadoAtual.memorando
+                                  ? ` · Memo ${processoVinculadoAtual.memorando}`
+                                  : ''}
+                                {processoVinculadoAtual.edital
+                                  ? ` · ${processoVinculadoAtual.edital}`
+                                  : ''}{' '}
+                                — {processoVinculadoAtual.item.cargoNome} (faltam{' '}
+                                {processoVinculadoAtual.remanescente} de{' '}
+                                {processoVinculadoAtual.item.quantidadeSolicitada})
+                              </option>
+                            )}
+                          {opcoesProcessosFiltradas.map((p) => (
                             <option key={p.key} value={p.key}>
-                              {p.solicitacao.secretaria} ·{' '}
-                              {p.solicitacao.seiNup || p.solicitacao.protocolo} —{' '}
-                              {p.item.cargoNome} (faltam {p.remanescente} de{' '}
-                              {p.item.quantidadeSolicitada})
+                              {p.solicitacao.secretaria} · {p.processo}
+                              {p.memorando ? ` · Memo ${p.memorando}` : ''}
+                              {p.edital ? ` · ${p.edital}` : ''} — {p.item.cargoNome} (faltam{' '}
+                              {p.remanescente} de {p.item.quantidadeSolicitada})
                             </option>
                           ))}
                         </select>
+
+                        {processoVinculadoAtual &&
+                          (processoVinculadoAtual.memorando || processoVinculadoAtual.edital) && (
+                            <p className="text-[11px] text-slate-600 tabular-nums">
+                              {processoVinculadoAtual.memorando && (
+                                <>
+                                  Memorando:{' '}
+                                  <strong className="font-mono text-slate-900">
+                                    {processoVinculadoAtual.memorando}
+                                  </strong>
+                                </>
+                              )}
+                              {processoVinculadoAtual.memorando && processoVinculadoAtual.edital
+                                ? ' · '
+                                : ''}
+                              {processoVinculadoAtual.edital && (
+                                <>
+                                  Edital:{' '}
+                                  <strong className="text-slate-900">
+                                    {processoVinculadoAtual.edital}
+                                  </strong>
+                                </>
+                              )}
+                            </p>
+                          )}
 
                         <div className="grid grid-cols-3 gap-3 pt-2 border-t border-slate-100 tabular-nums">
                           <div>

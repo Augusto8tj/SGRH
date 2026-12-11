@@ -15,6 +15,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Edit3,
+  FileText,
   RefreshCw,
   RotateCcw,
 } from 'lucide-react';
@@ -70,6 +71,7 @@ import {
   inferirCategoriaPmrcPorTipo,
   type PmrcBridgeDraftInput,
 } from '../services/docsPmrcBridge.ts';
+import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
 
 type FiltroSituacao = 'todos' | 'aguardando' | 'convocados' | 'empossados' | 'desistentes';
 
@@ -98,6 +100,7 @@ function classificarSituacaoGrupo(c: Candidato): Exclude<FiltroSituacao, 'todos'
 }
 
 interface ConcursosPageProps {
+  onAbrirCentralDocumentos?: (intent: CentralDocumentosIntent) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
   onContextSummary: (summary: string) => void;
 }
@@ -150,7 +153,11 @@ const EMPTY_FORM = {
   fotoDocVerso: '',
 };
 
-export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps) {
+export function ConcursosPage({
+  onAbrirCentralDocumentos,
+  onNotify,
+  onContextSummary,
+}: ConcursosPageProps) {
   const [loading, setLoading] = useState(true);
   const [candidatos, setCandidatos] = useState<Candidato[]>([]);
   const [cargos, setCargos] = useState<CargoVaga[]>([]);
@@ -930,6 +937,21 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
               </button>
             </>
           )}
+          {onAbrirCentralDocumentos && (
+            <button
+              type="button"
+              onClick={() =>
+                onAbrirCentralDocumentos({
+                  categoria: 'cartas_checklists',
+                  origemLabel: 'Concursos & Admissões',
+                })
+              }
+              className="min-h-[40px] px-3.5 py-2 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-900 text-sm font-semibold rounded-lg inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <FileText className="w-4 h-4" />
+              Central de Documentos
+            </button>
+          )}
           <button
             type="button"
             onClick={abrirNovo}
@@ -1549,6 +1571,26 @@ export function ConcursosPage({ onNotify, onContextSummary }: ConcursosPageProps
                               <Send className="w-3.5 h-3.5" />
                               Docs PMRC
                             </button>
+                            {onAbrirCentralDocumentos && c.id && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onAbrirCentralDocumentos({
+                                    formId: 'solicitacao_abertura_conta_servidor',
+                                    categoria: 'cartas_checklists',
+                                    candidatoId: c.id,
+                                    secretaria: c.secretariaDestino,
+                                    seiNup: c.seiNup,
+                                    origemLabel: `Candidato: ${c.nome}`,
+                                  })
+                                }
+                                title="Abrir formulários oficiais (Conta-Salário, Cartas, Checklists e Declarações) na Central de Documentos com este candidato selecionado"
+                                className="px-2.5 py-1.5 text-xs font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                                Central Docs
+                              </button>
+                            )}
                             {c.status !== 'empossado' && (
                               <button
                                 type="button"

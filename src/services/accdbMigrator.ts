@@ -1267,6 +1267,7 @@ export function mapearTabelaAccdb(
       }
       const competencia = `${ano}-${String(mes).padStart(2, '0')}`;
       const horas = Math.min(300, Math.max(0, arredondar2(getNum(r, ['horas', 'horas_trabalhadas', 'horas_cumpridas', 'qtd_horas'], 0))));
+      const dias = Math.min(31, Math.max(0, Math.round(getNum(r, ['dias', 'dias_trabalhados', 'qt_dias', 'qtd_dias', 'qt_dias_trabalhados'], 0))));
       const faltas = Math.min(31, Math.max(0, Math.round(getNum(r, ['faltas', 'ausencias'], 0))));
 
       const id = `freq_${ano}_${String(mes).padStart(2, '0')}`;
@@ -1280,6 +1281,7 @@ export function mapearTabelaAccdb(
           ano,
           mes,
           horasTrabalhadas: horas,
+          diasTrabalhados: dias > 0 ? dias : undefined,
           faltas,
           conferido: true,
           observacoes: getStr(r, ['obs', 'observacoes']).slice(0, 600) || undefined,

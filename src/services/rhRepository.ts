@@ -2195,6 +2195,10 @@ export async function registrarFrequenciaApenadoERecalcular(
       ano: dados.ano,
       mes: dados.mes,
       horasTrabalhadas: arredondar2(Math.max(0, dados.horasTrabalhadas)),
+      diasTrabalhados:
+        typeof dados.diasTrabalhados === 'number' && dados.diasTrabalhados > 0
+          ? Math.round(dados.diasTrabalhados)
+          : undefined,
       faltas: Math.max(0, Math.round(dados.faltas)),
       conferido: dados.conferido,
       observacoes: dados.observacoes?.trim().slice(0, 600),

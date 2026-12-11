@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, X, Loader2, AlertTriangle, Trash2 } from 'lucide-react';
+import { Plus, X, Loader2, AlertTriangle, Trash2, FileText } from 'lucide-react';
 import type {
   CargoVaga,
   ItemSolicitacao,
@@ -17,9 +17,11 @@ import {
   salvarSolicitacaoComItens,
 } from '../services/rhRepository.ts';
 import { calcularSaldoCargo, formatarDataBR, hojeISO } from '../services/domainRules.ts';
+import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
 
 interface CargosPleitosPageProps {
   perfil: UsuarioPerfil;
+  onAbrirCentralDocumentos?: (intent: CentralDocumentosIntent) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
   onContextSummary: (summary: string) => void;
 }
@@ -35,6 +37,7 @@ const STATUS_SOLICITACAO: Record<StatusSolicitacao, string> = {
 
 export function CargosPleitosPage({
   perfil,
+  onAbrirCentralDocumentos,
   onNotify,
   onContextSummary,
 }: CargosPleitosPageProps) {
@@ -270,29 +273,46 @@ export function CargosPleitosPage({
           </button>
         </div>
 
-        {podeEditar && (
-          <div className="flex items-center gap-2.5">
-            {aba === 'cargos' ? (
-              <button
-                type="button"
-                onClick={abrirNovoCargo}
-                className="min-h-[40px] px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2 whitespace-nowrap"
-              >
-                <Plus className="w-4 h-4" />
-                Novo cargo
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={abrirNovoPleito}
-                className="min-h-[40px] px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2 whitespace-nowrap"
-              >
-                <Plus className="w-4 h-4" />
-                Nova solicitação
-              </button>
-            )}
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {onAbrirCentralDocumentos && (
+            <button
+              type="button"
+              onClick={() =>
+                onAbrirCentralDocumentos({
+                  categoria: aba === 'pleitos' ? 'convocacao_memorandos' : 'cartas_checklists',
+                  origemLabel: aba === 'pleitos' ? 'Pleitos de Secretarias' : 'Quadro de Cargos',
+                })
+              }
+              className="min-h-[40px] px-3.5 py-2 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-900 text-sm font-semibold rounded-lg inline-flex items-center gap-2 whitespace-nowrap"
+            >
+              <FileText className="w-4 h-4" />
+              Central de Documentos
+            </button>
+          )}
+          {podeEditar && (
+            <>
+              {aba === 'cargos' ? (
+                <button
+                  type="button"
+                  onClick={abrirNovoCargo}
+                  className="min-h-[40px] px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2 whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4" />
+                  Novo cargo
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={abrirNovoPleito}
+                  className="min-h-[40px] px-4 py-2 bg-blue-900 hover:bg-blue-800 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2 whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4" />
+                  Nova solicitação
+                </button>
+              )}
+            </>
+          )}
+        </div>
       </div>
 
       {aba === 'cargos' ? (

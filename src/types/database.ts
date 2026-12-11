@@ -443,6 +443,7 @@ export interface FrequenciaApenado {
   ano: number;
   mes: number;
   horasTrabalhadas: number;
+  diasTrabalhados?: number;
   faltas: number;
   conferido: boolean;
   observacoes?: string;
