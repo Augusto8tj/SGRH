@@ -15,8 +15,10 @@ import {
 } from 'lucide-react';
 import { SGRH_GAS_CODE_GS } from '../codeSnippets.ts';
 import {
+  DEFAULT_GAS_WEBAPP_URL,
   extrairMensagemErroAmigavel,
   getGasWebAppUrl,
+  resetGasWebAppUrlToDefault,
   salvarConfigDriveDossiesGas,
   salvarConfigDriveFotosGas,
   setGasWebAppUrl,
@@ -83,6 +85,14 @@ export function AppsScriptConfigPanel({
     setUrlInput(saved);
     onUrlSaved?.(saved);
     onNotify?.('sucesso', 'URL do Web App do Google Apps Script salva com sucesso.');
+  }
+
+  function handleRestaurarUrlPadrao() {
+    setErroUrl(null);
+    const padrao = resetGasWebAppUrlToDefault();
+    setUrlInput(padrao);
+    onUrlSaved?.(padrao);
+    onNotify?.('sucesso', 'URL restaurada para a implantação estável oficial do SGRH.');
   }
 
   async function handleTestarConexao() {
@@ -237,7 +247,9 @@ export function AppsScriptConfigPanel({
             <h4 className="text-sm font-bold text-slate-900">URL do Web App (Google Apps Script)</h4>
           </div>
           <span className="text-[11px] font-medium text-slate-500">
-            Endpoint público <span className="font-mono">/exec</span> (nenhuma senha é salva aqui)
+            {urlInput.trim() === DEFAULT_GAS_WEBAPP_URL
+              ? 'Usando implantação estável oficial embutida no projeto'
+              : 'URL personalizada ativa neste navegador'}
           </span>
         </div>
 
@@ -249,10 +261,19 @@ export function AppsScriptConfigPanel({
             placeholder="https://script.google.com/macros/s/AKfycb.../exec"
             className="flex-1 min-h-[42px] px-3 py-2 text-xs sm:text-sm font-mono border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
           />
+          {urlInput.trim() !== DEFAULT_GAS_WEBAPP_URL && (
+            <button
+              type="button"
+              onClick={handleRestaurarUrlPadrao}
+              className="min-h-[42px] px-3.5 py-2 text-xs sm:text-sm font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg whitespace-nowrap shrink-0"
+            >
+              Restaurar Padrão
+            </button>
+          )}
           <button
             type="button"
             onClick={handleSalvarUrl}
-            className="min-h-[42px] px-4 py-2 text-xs sm:text-sm font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg whitespace-nowrap"
+            className="min-h-[42px] px-4 py-2 text-xs sm:text-sm font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg whitespace-nowrap shrink-0"
           >
             Salvar URL
           </button>
@@ -260,7 +281,7 @@ export function AppsScriptConfigPanel({
             type="button"
             disabled={testando}
             onClick={() => void handleTestarConexao()}
-            className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-60 rounded-lg whitespace-nowrap"
+            className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0"
           >
             {testando ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
             Testar Conexão

@@ -16,15 +16,18 @@ import { limparTodoCacheLocal } from './localDbCache.ts';
 // - Cache local de leitura offline limpo automaticamente ao sair ou trocar de matrícula
 // =============================================================================
 
-export const GAS_URL_STORAGE_KEY = 'sgrh_pmrc_gas_webapp_url_v1';
+export const GAS_URL_STORAGE_KEY = 'sgrh_pmrc_gas_webapp_override_v2';
+const LEGACY_GAS_URL_STORAGE_KEY = 'sgrh_pmrc_gas_webapp_url_v1';
 const LAST_MATRICULA_STORAGE_KEY = 'sgrh_pmrc_last_matricula_v1';
 const OFFLINE_SNAPSHOT_STORAGE_KEY = 'sgrh_pmrc_gas_offline_snapshot_v1';
 const LOCK_TIMEOUT_PREF_KEY = 'sgrh_pmrc_inactivity_minutes_v1';
 
 /**
- * URL padrão opcional (pode ser deixada vazia e configurada diretamente pela tela de Login ou Admin).
+ * URL oficial estável da implantação do Web App (Google Apps Script) embutida no projeto
+ * para que todas as cópias do SGRH-PMRC funcionem imediatamente sem necessidade de colar link.
  */
-export const DEFAULT_GAS_WEBAPP_URL = '';
+export const DEFAULT_GAS_WEBAPP_URL =
+  'https://script.google.com/macros/s/AKfycbyM9rlHTbW30NmbztUAVc7bXidog1JKb08LJsZgRY115cwAso-mNx4FSu9UKqIy2Mmj/exec';
 
 export type ColecaoGas =
   | 'usuarios'
@@ -230,6 +233,10 @@ export function validarUrlGasWebApp(urlRaw: string): { valida: boolean; urlLimpa
 
 export function getGasWebAppUrl(): string {
   try {
+    // Limpa eventual URL temporária antiga para garantir uso da implantação estável oficial
+    if (window.localStorage.getItem(LEGACY_GAS_URL_STORAGE_KEY)) {
+      window.localStorage.removeItem(LEGACY_GAS_URL_STORAGE_KEY);
+    }
     const saved = window.localStorage.getItem(GAS_URL_STORAGE_KEY);
     if (saved && validarUrlGasWebApp(saved).valida) {
       return saved.trim();
@@ -237,7 +244,20 @@ export function getGasWebAppUrl(): string {
   } catch {
     // ignora storage bloqueado
   }
+  const envUrl = (import.meta.env?.VITE_GAS_WEBAPP_URL as string | undefined)?.trim();
+  if (envUrl && validarUrlGasWebApp(envUrl).valida) {
+    return envUrl;
+  }
   return DEFAULT_GAS_WEBAPP_URL;
+}
+
+export function isUsingCustomGasUrl(): boolean {
+  try {
+    const saved = window.localStorage.getItem(GAS_URL_STORAGE_KEY);
+    return Boolean(saved && saved.trim() && saved.trim() !== DEFAULT_GAS_WEBAPP_URL);
+  } catch {
+    return false;
+  }
 }
 
 export function setGasWebAppUrl(url: string): string {
@@ -246,11 +266,26 @@ export function setGasWebAppUrl(url: string): string {
     throw new Error(check.erro || 'URL do Google Apps Script inválida.');
   }
   try {
-    window.localStorage.setItem(GAS_URL_STORAGE_KEY, check.urlLimpa);
+    window.localStorage.removeItem(LEGACY_GAS_URL_STORAGE_KEY);
+    if (check.urlLimpa === DEFAULT_GAS_WEBAPP_URL) {
+      window.localStorage.removeItem(GAS_URL_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(GAS_URL_STORAGE_KEY, check.urlLimpa);
+    }
   } catch {
     // ignora storage bloqueado
   }
   return check.urlLimpa;
+}
+
+export function resetGasWebAppUrlToDefault(): string {
+  try {
+    window.localStorage.removeItem(LEGACY_GAS_URL_STORAGE_KEY);
+    window.localStorage.removeItem(GAS_URL_STORAGE_KEY);
+  } catch {
+    // ignora storage bloqueado
+  }
+  return DEFAULT_GAS_WEBAPP_URL;
 }
 
 export function isGasConfigured(): boolean {

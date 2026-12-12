@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
-  Database,
+  Eye,
+  EyeOff,
   FileCheck2,
   KeyRound,
   Loader2,
-  Lock,
   Scale,
   ShieldCheck,
   UserPlus,
@@ -16,31 +17,27 @@ import {
 import { SECRETARIAS_PMRC_PADRAO } from '../types/database.ts';
 import {
   extrairMensagemErroAmigavel,
-  getGasWebAppUrl,
-  isGasConfigured,
   loginComMatricula,
   solicitarAcessoOuResetSenha,
 } from '../services/gasApi.ts';
 import { BRASAO_PMRC_URL } from '../services/templatesCatalog.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
-import { AppsScriptConfigPanel } from './AppsScriptConfigPanel.tsx';
 
 export function LoginScreen() {
   const [matricula, setMatricula] = useState('');
   const [senha, setSenha] = useState('');
+  const [mostrarSenha, setMostrarSenha] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [brasaoError, setBrasaoError] = useState(false);
 
-  const [gasConectado, setGasConectado] = useState<boolean>(() => isGasConfigured());
-  const [modalConfigAberto, setModalConfigAberto] = useState(false);
-
   // Modal "Primeiro acesso / Esqueci minha senha"
   const [modalAjudaAcesso, setModalAjudaAcesso] = useState<'autocadastro' | 'reset' | null>(null);
   const [enviandoPedido, setEnviandoPedido] = useState(false);
-  const [feedbackPedido, setFeedbackPedido] = useState<{ tipo: 'sucesso' | 'erro'; texto: string } | null>(
-    null
-  );
+  const [feedbackPedido, setFeedbackPedido] = useState<{
+    tipo: 'sucesso' | 'erro';
+    texto: string;
+  } | null>(null);
   const [formPedido, setFormPedido] = useState({
     matricula: '',
     nome: '',
@@ -56,16 +53,8 @@ export function LoginScreen() {
     e.preventDefault();
     setError(null);
 
-    if (!isGasConfigured()) {
-      setError(
-        'A planilha SGRH-Banco_de_dados ainda não foi conectada neste navegador. Clique em "Configurar Planilha / Copiar code.gs" abaixo.'
-      );
-      setModalConfigAberto(true);
-      return;
-    }
-
     if (!matricula.trim() || !senha) {
-      setError('Informe sua Matrícula e sua Senha.');
+      setError('Informe sua matrícula e sua senha.');
       return;
     }
 
@@ -80,16 +69,17 @@ export function LoginScreen() {
     }
   }
 
+  function abrirModalAjuda(modo: 'autocadastro' | 'reset') {
+    setFeedbackPedido(null);
+    if (matricula.trim() && !formPedido.matricula.trim()) {
+      setFormPedido((prev) => ({ ...prev, matricula: matricula.trim() }));
+    }
+    setModalAjudaAcesso(modo);
+  }
+
   async function handleEnviarSolicitacao(e: React.FormEvent) {
     e.preventDefault();
     if (!modalAjudaAcesso) return;
-    if (!isGasConfigured()) {
-      setFeedbackPedido({
-        tipo: 'erro',
-        texto: 'Configure primeiro a URL do Web App da planilha antes de enviar solicitações.',
-      });
-      return;
-    }
     setEnviandoPedido(true);
     setFeedbackPedido(null);
     try {
@@ -119,8 +109,8 @@ export function LoginScreen() {
   return (
     <div className="min-h-screen bg-[var(--sgrh-canvas)] flex flex-col lg:flex-row">
       {/* Painel Institucional Esquerdo */}
-      <div className="lg:w-1/2 bg-blue-950 text-white px-6 py-7 sm:p-10 lg:p-16 flex flex-col justify-between">
-        <div>
+      <aside className="lg:w-[46%] xl:w-1/2 bg-blue-950 text-white px-6 py-7 sm:px-10 sm:py-9 lg:p-14 xl:p-16 flex flex-col justify-between">
+        <div className="max-w-xl">
           <div className="flex items-center gap-3.5 lg:gap-4 lg:mb-10">
             {!brasaoError ? (
               <img
@@ -140,27 +130,27 @@ export function LoginScreen() {
                 Prefeitura Municipal de Rio Claro – RJ
               </p>
               <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight text-white">
-                SGRH · Gestão de Recursos Humanos
+                SGRH · Recursos Humanos
               </h1>
             </div>
           </div>
 
-          <p className="hidden lg:block text-base text-blue-100 leading-relaxed max-w-xl mb-10">
-            Plataforma integrada da Secretaria Municipal de Administração (SMA) e Departamento de
-            Recursos Humanos (DRH) operando em arquitetura econômica sobre Planilha Google + Apps
-            Script, pronta para o Docs PMRC e o SGEP.
+          <p className="hidden lg:block text-base text-blue-100/95 leading-relaxed mb-10">
+            Sistema integrado da Secretaria Municipal de Administração (SMA) e do Departamento de
+            Recursos Humanos (DRH) para gestão de concursos, estágios, documentos oficiais e
+            serviços comunitários.
           </p>
 
-          <div className="hidden lg:block space-y-5 max-w-xl border-t border-blue-800/80 pt-8">
+          <div className="hidden lg:block space-y-6 border-t border-blue-800/80 pt-8">
             <div className="flex items-start gap-3.5">
               <Users className="w-5 h-5 text-blue-300 mt-0.5 shrink-0" />
               <div>
                 <h2 className="text-sm font-semibold text-white">
-                  Concursos, Convocações e Ponte SGEP
+                  Concursos, Convocações e Admissões
                 </h2>
-                <p className="text-sm text-blue-200/90 mt-0.5">
-                  Controle de pleitos por secretaria, 3 listas classificatórias, pacote admissional
-                  em PDF/ZIP e integração nativa com o Docs PMRC (PMRC-BRIDGE v1).
+                <p className="text-sm text-blue-200/85 mt-0.5 leading-relaxed">
+                  Pleitos por secretaria, classificação de candidatos, controle de posse e emissão
+                  de dossiês oficiais em PDF e ZIP.
                 </p>
               </div>
             </div>
@@ -168,11 +158,11 @@ export function LoginScreen() {
               <FileCheck2 className="w-5 h-5 text-blue-300 mt-0.5 shrink-0" />
               <div>
                 <h2 className="text-sm font-semibold text-white">
-                  Estágios (CIEE), Frequência e Transparência
+                  Estágios (CIEE) e Folha de Pagamento
                 </h2>
-                <p className="text-sm text-blue-200/90 mt-0.5">
-                  Teto legal de 24 meses por CNPJ, folha reformulada, lançamento de ponto, memorando
-                  de pagamento e relatórios oficiais.
+                <p className="text-sm text-blue-200/85 mt-0.5 leading-relaxed">
+                  Controle de contratos, teto de 24 meses, tutores, frequência mensal, memorandos e
+                  transparência.
                 </p>
               </div>
             </div>
@@ -180,72 +170,44 @@ export function LoginScreen() {
               <Scale className="w-5 h-5 text-blue-300 mt-0.5 shrink-0" />
               <div>
                 <h2 className="text-sm font-semibold text-white">
-                  Serviços Comunitários (TJ-RJ) e Conformidade LGPD
+                  Serviços Comunitários (TJ-RJ) e LGPD
                 </h2>
-                <p className="text-sm text-blue-200/90 mt-0.5">
-                  Login próprio por Matrícula e Senha (sem exigir conta Google do servidor), hash
-                  SHA-256 com salt e proteção para computadores compartilhados.
+                <p className="text-sm text-blue-200/85 mt-0.5 leading-relaxed">
+                  Acompanhamento de horas cumpridas, ofícios judiciais e acesso seguro por matrícula
+                  para estações compartilhadas.
                 </p>
               </div>
             </div>
           </div>
         </div>
 
-        <p className="hidden lg:block text-xs text-blue-300/90 mt-10">
+        <p className="hidden lg:block text-xs text-blue-300/85 mt-10">
           Secretaria Municipal de Administração · CNPJ 29.051.216/0001-68 · Rio Claro, RJ
         </p>
-      </div>
+      </aside>
 
       {/* Painel de Acesso Direito */}
-      <div className="flex-1 lg:w-1/2 flex items-center justify-center p-5 sm:p-10 lg:p-12">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 sm:p-8 shadow-xs">
-          <div className="flex items-center justify-between gap-2 mb-2">
-            <div className="flex items-center gap-2 text-blue-900">
-              <Lock className="w-5 h-5" />
-              <span className="text-sm font-semibold">Acesso por Matrícula e Senha</span>
-            </div>
-            <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                gasConectado
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                  : 'bg-amber-50 text-amber-800 border-amber-200'
-              }`}
-            >
-              <Database className="w-3 h-3" />
-              {gasConectado ? 'Planilha pronta' : 'Configurar planilha'}
-            </span>
+      <main className="flex-1 flex items-center justify-center p-5 sm:p-10 lg:p-12">
+        <div className="w-full max-w-[420px] bg-white border border-slate-200 rounded-xl p-6 sm:p-8 shadow-xs">
+          <div className="mb-7">
+            <p className="text-xs font-medium text-blue-900 mb-1.5">
+              Acesso institucional
+            </p>
+            <h2 className="text-2xl font-bold tracking-tight text-slate-900">
+              Entrar no sistema
+            </h2>
+            <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
+              Informe sua matrícula funcional e senha para continuar.
+            </p>
           </div>
 
-          <h2 className="text-2xl font-bold text-slate-900 mb-1.5">Entrar no SGRH-PMRC</h2>
-          <p className="text-sm text-slate-600 leading-relaxed mb-6">
-            Informe sua matrícula funcional e senha cadastrada na planilha{' '}
-            <strong className="text-slate-800">SGRH-Banco_de_dados</strong>.
-          </p>
-
-          {!gasConectado && (
-            <div className="mb-5 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                <p>
-                  <strong>Implantação pendente:</strong> clique abaixo para copiar o{' '}
-                  <span className="font-mono font-semibold">code.gs</span>, colar na sua planilha{' '}
-                  <span className="font-mono">SGRH-Banco_de_dados</span> e informar a URL do Web App.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setModalConfigAberto(true)}
-                className="w-full min-h-[38px] inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg"
-              >
-                <Database className="w-3.5 h-3.5" />
-                Configurar Planilha / Copiar code.gs
-              </button>
-            </div>
-          )}
-
           {error && (
-            <div className="mb-5 p-3.5 rounded-lg bg-red-50 border border-red-200 text-sm text-red-800">
-              {error}
+            <div
+              role="alert"
+              className="mb-5 p-3.5 rounded-lg bg-red-50 border border-red-200 text-sm text-red-800 flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+              <span>{error}</span>
             </div>
           )}
 
@@ -253,124 +215,101 @@ export function LoginScreen() {
             <div>
               <label
                 htmlFor="login-matricula"
-                className="block text-xs font-semibold text-slate-700 mb-1"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
               >
-                Matrícula do Servidor
+                Matrícula
               </label>
               <input
                 id="login-matricula"
                 type="text"
                 autoComplete="username"
+                autoCapitalize="characters"
+                autoFocus
                 required
                 value={matricula}
                 onChange={(e) => setMatricula(e.target.value)}
-                placeholder="Ex.: ADMIN ou 12345"
-                className="w-full min-h-[44px] px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                placeholder="Digite sua matrícula"
+                className="w-full min-h-[46px] px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900 transition-colors"
               />
             </div>
 
             <div>
               <label
                 htmlFor="login-senha"
-                className="block text-xs font-semibold text-slate-700 mb-1"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
               >
                 Senha
               </label>
-              <input
-                id="login-senha"
-                type="password"
-                autoComplete="current-password"
-                required
-                value={senha}
-                onChange={(e) => setSenha(e.target.value)}
-                placeholder="Digite sua senha"
-                className="w-full min-h-[44px] px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
-              />
+              <div className="relative">
+                <input
+                  id="login-senha"
+                  type={mostrarSenha ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  required
+                  value={senha}
+                  onChange={(e) => setSenha(e.target.value)}
+                  placeholder="Digite sua senha"
+                  className="w-full min-h-[46px] pl-3.5 pr-11 py-2.5 text-sm border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900 transition-colors"
+                />
+                <button
+                  type="button"
+                  onClick={() => setMostrarSenha((prev) => !prev)}
+                  aria-label={mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'}
+                  className="absolute inset-y-0 right-0 px-3 inline-flex items-center justify-center text-slate-500 hover:text-slate-800 transition-colors"
+                >
+                  {mostrarSenha ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             <button
               type="submit"
               disabled={loading}
-              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2.5 px-5 py-3 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+              className="w-full min-h-[46px] mt-1 inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
             >
-              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
-              {loading ? 'Validando na planilha...' : 'Entrar no Sistema'}
+              {loading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>Entrando...</span>
+                </>
+              ) : (
+                <>
+                  <span>Entrar</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </>
+              )}
             </button>
           </form>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="mt-5 flex items-center justify-between gap-3 text-xs">
             <button
               type="button"
-              onClick={() => {
-                setFeedbackPedido(null);
-                setModalAjudaAcesso('autocadastro');
-              }}
-              className="inline-flex items-center gap-1.5 text-blue-900 hover:underline font-medium"
+              onClick={() => abrirModalAjuda('autocadastro')}
+              className="inline-flex items-center gap-1.5 text-blue-900 hover:underline font-medium whitespace-nowrap shrink-0"
             >
-              <UserPlus className="w-3.5 h-3.5" />
-              Primeiro acesso / Esqueci minha senha
+              <UserPlus className="w-3.5 h-3.5 shrink-0" />
+              Primeiro acesso
             </button>
 
             <button
               type="button"
-              onClick={() => setModalConfigAberto(true)}
-              className="inline-flex items-center gap-1.5 text-slate-600 hover:text-blue-900 font-medium"
+              onClick={() => abrirModalAjuda('reset')}
+              className="text-slate-600 hover:text-blue-900 hover:underline font-medium whitespace-nowrap shrink-0"
             >
-              <Database className="w-3.5 h-3.5" />
-              Planilha &amp; code.gs
+              Esqueci minha senha
             </button>
           </div>
 
-          <div className="mt-4 flex justify-center">
+          <div className="mt-4 flex justify-center empty:hidden">
             <PWAInstallButton />
           </div>
 
-          <div className="mt-6 pt-5 border-t border-slate-200 text-xs text-slate-500 space-y-1.5">
-            <p>
-              Segurança em computadores compartilhados: nenhuma senha ou hash é salvo no navegador e
-              a sessão bloqueia automaticamente por inatividade.
-            </p>
-            <p>
-              Conformidade com a Lei nº 13.709/2018 (LGPD) · Proteção anti-força bruta (5 erros =
-              15 min).
-            </p>
+          <div className="mt-6 pt-5 border-t border-slate-200 text-xs text-slate-500 leading-relaxed">
+            Sessão protegida com bloqueio automático por inatividade para computadores
+            compartilhados · Conformidade LGPD (Lei nº 13.709/2018).
           </div>
         </div>
-      </div>
-
-      {/* Modal: Configurar Planilha & Copiar code.gs */}
-      {modalConfigAberto && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4">
-          <div className="w-full max-w-3xl max-h-[90vh] bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <Database className="w-5 h-5 text-blue-900" />
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Configuração &amp; Apps Script (code.gs)
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Conecte o SGRH à planilha &ldquo;SGRH-Banco_de_dados&rdquo; no Google Drive
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setModalConfigAberto(false)}
-                aria-label="Fechar"
-                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="p-5 overflow-y-auto">
-              <AppsScriptConfigPanel
-                onUrlSaved={() => setGasConectado(Boolean(getGasWebAppUrl()))}
-              />
-            </div>
-          </div>
-        </div>
-      )}
+      </main>
 
       {/* Modal: Primeiro Acesso / Esqueci Minha Senha */}
       {modalAjudaAcesso && (
@@ -378,9 +317,11 @@ export function LoginScreen() {
           <div className="w-full max-w-lg max-h-[90vh] bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <KeyRound className="w-5 h-5 text-blue-900" />
+                <KeyRound className="w-5 h-5 text-blue-900 shrink-0" />
                 <h3 className="text-base font-bold text-slate-900">
-                  Primeiro Acesso ou Redefinição de Senha
+                  {modalAjudaAcesso === 'autocadastro'
+                    ? 'Solicitar primeiro acesso'
+                    : 'Redefinição de senha'}
                 </h3>
               </div>
               <button
@@ -394,20 +335,20 @@ export function LoginScreen() {
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4">
-              <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg">
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-lg">
                 <button
                   type="button"
                   onClick={() => {
                     setModalAjudaAcesso('autocadastro');
                     setFeedbackPedido(null);
                   }}
-                  className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors ${
+                  className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                     modalAjudaAcesso === 'autocadastro'
                       ? 'bg-white text-blue-950 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Primeiro Acesso (Autocadastro)
+                  Primeiro acesso
                 </button>
                 <button
                   type="button"
@@ -415,13 +356,13 @@ export function LoginScreen() {
                     setModalAjudaAcesso('reset');
                     setFeedbackPedido(null);
                   }}
-                  className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors ${
+                  className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                     modalAjudaAcesso === 'reset'
                       ? 'bg-white text-blue-950 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Esqueci Minha Senha
+                  Esqueci minha senha
                 </button>
               </div>
 
@@ -461,7 +402,7 @@ export function LoginScreen() {
                   <>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Nome Completo *
+                        Nome completo *
                       </label>
                       <input
                         type="text"
@@ -519,7 +460,7 @@ export function LoginScreen() {
                       </div>
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          E-mail Institucional (opcional)
+                          E-mail institucional (opcional)
                         </label>
                         <input
                           type="email"
@@ -532,7 +473,7 @@ export function LoginScreen() {
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Crie sua Senha (mínimo 6 caracteres) *
+                        Crie sua senha (mínimo 6 caracteres) *
                       </label>
                       <input
                         type="password"
@@ -566,19 +507,19 @@ export function LoginScreen() {
                   <button
                     type="button"
                     onClick={() => setModalAjudaAcesso(null)}
-                    className="min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                    className="min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap"
                   >
                     Fechar
                   </button>
                   <button
                     type="submit"
                     disabled={enviandoPedido}
-                    className="min-h-[40px] inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-60 rounded-lg"
+                    className="min-h-[40px] inline-flex items-center gap-2 px-5 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-60 rounded-lg whitespace-nowrap"
                   >
-                    {enviandoPedido && <Loader2 className="w-4 h-4 animate-spin" />}
+                    {enviandoPedido && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
                     {modalAjudaAcesso === 'autocadastro'
-                      ? 'Enviar Cadastro para Aprovação'
-                      : 'Solicitar Redefinição de Senha'}
+                      ? 'Enviar para aprovação'
+                      : 'Solicitar redefinição'}
                   </button>
                 </div>
               </form>
