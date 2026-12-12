@@ -177,6 +177,405 @@ export interface PmrcFormCustomFields {
   cieeObservacoes: string;
 }
 
+export type PmrcPaletteId = 'navy' | 'grafite' | 'esmeralda' | 'bordo' | 'indigo';
+
+export interface PmrcPaletteSpec {
+  id: PmrcPaletteId;
+  nome: string;
+  hex: string;
+  primary: [number, number, number];
+  dark: [number, number, number];
+  light: [number, number, number];
+  border: [number, number, number];
+}
+
+export const PMRC_PALETAS_INSTITUCIONAIS: PmrcPaletteSpec[] = [
+  {
+    id: 'navy',
+    nome: 'Azul PMRC (Oficial)',
+    hex: '#1E3A8A',
+    primary: [30, 58, 138],
+    dark: [23, 37, 84],
+    light: [239, 246, 255],
+    border: [147, 197, 253],
+  },
+  {
+    id: 'grafite',
+    nome: 'Grafite Executivo',
+    hex: '#1E293B',
+    primary: [30, 41, 59],
+    dark: [15, 23, 42],
+    light: [241, 245, 249],
+    border: [148, 163, 184],
+  },
+  {
+    id: 'esmeralda',
+    nome: 'Verde Institucional',
+    hex: '#065F46',
+    primary: [6, 95, 70],
+    dark: [6, 78, 59],
+    light: [236, 253, 245],
+    border: [110, 231, 183],
+  },
+  {
+    id: 'bordo',
+    nome: 'Bordô Solene',
+    hex: '#881337',
+    primary: [136, 19, 55],
+    dark: [76, 5, 25],
+    light: [255, 241, 242],
+    border: [253, 164, 175],
+  },
+  {
+    id: 'indigo',
+    nome: 'Índigo Jurídico',
+    hex: '#312E81',
+    primary: [49, 46, 129],
+    dark: [30, 27, 75],
+    light: [238, 242, 255],
+    border: [165, 180, 252],
+  },
+];
+
+export type PmrcFontFamily = 'helvetica' | 'times' | 'courier';
+
+export interface PmrcTextReplacement {
+  id: string;
+  de: string;
+  para: string;
+  ativo: boolean;
+}
+
+export interface PmrcVisualOverrides {
+  // Cabeçalho & Rodapé (sem alterar o layout oficial)
+  tituloCustom?: string;
+  subtituloCustom?: string;
+  etiquetaCodigoCustom?: string;
+  departamentoLinhaCustom?: string;
+  rodapeNotaCustom?: string;
+  // Estilo Visual (preserva tabelas, quadros e estrutura)
+  paletaCor?: PmrcPaletteId;
+  fonteFamilia?: PmrcFontFamily;
+  ocultarBrasao?: boolean;
+  ocultarBarraTopo?: boolean;
+  foto3x4Modo?: 'auto' | 'forcar' | 'ocultar';
+  bordaPagina?: boolean;
+  marcaDagua?: string;
+  // Correções e reformulações cirúrgicas de trechos no PDF oficial
+  substituicoesTexto?: PmrcTextReplacement[];
+  // Cláusula / Observação institucional adicional ao final do documento
+  notaAdicionalTitulo?: string;
+  notaAdicionalCorpo?: string;
+}
+
+export function criarVisualOverridesPadrao(): PmrcVisualOverrides {
+  return {
+    tituloCustom: '',
+    subtituloCustom: '',
+    etiquetaCodigoCustom: '',
+    departamentoLinhaCustom: '',
+    rodapeNotaCustom: '',
+    paletaCor: 'navy',
+    fonteFamilia: 'helvetica',
+    ocultarBrasao: false,
+    ocultarBarraTopo: false,
+    foto3x4Modo: 'auto',
+    bordaPagina: false,
+    marcaDagua: '',
+    substituicoesTexto: [],
+    notaAdicionalTitulo: '',
+    notaAdicionalCorpo: '',
+  };
+}
+
+export function obterPaletaPmrc(id?: PmrcPaletteId): PmrcPaletteSpec {
+  return (
+    PMRC_PALETAS_INSTITUCIONAIS.find((p) => p.id === id) ?? PMRC_PALETAS_INSTITUCIONAIS[0]
+  );
+}
+
+export function temVisualOverridesAtivos(ov?: PmrcVisualOverrides | null): boolean {
+  if (!ov) return false;
+  if (ov.tituloCustom?.trim()) return true;
+  if (ov.subtituloCustom?.trim()) return true;
+  if (ov.etiquetaCodigoCustom?.trim()) return true;
+  if (ov.departamentoLinhaCustom?.trim()) return true;
+  if (ov.rodapeNotaCustom?.trim()) return true;
+  if (ov.paletaCor && ov.paletaCor !== 'navy') return true;
+  if (ov.fonteFamilia && ov.fonteFamilia !== 'helvetica') return true;
+  if (ov.ocultarBrasao || ov.ocultarBarraTopo || ov.bordaPagina) return true;
+  if (ov.foto3x4Modo && ov.foto3x4Modo !== 'auto') return true;
+  if (ov.marcaDagua?.trim()) return true;
+  if (ov.notaAdicionalCorpo?.trim()) return true;
+  if (ov.substituicoesTexto?.some((s) => s.ativo && s.de.trim().length > 0)) return true;
+  return false;
+}
+
+export function aplicarSubstituicoesEmTexto(
+  texto: string,
+  substituicoes?: PmrcTextReplacement[]
+): string {
+  if (!texto || !substituicoes || substituicoes.length === 0) return texto;
+  let resultado = texto;
+  for (const regra of substituicoes) {
+    if (!regra.ativo || !regra.de) continue;
+    if (resultado.includes(regra.de)) {
+      resultado = resultado.split(regra.de).join(regra.para);
+    }
+  }
+  return resultado;
+}
+
+// Estado escopado e fila serializada para aplicar overrides visuais e de texto
+// em qualquer um dos 40 formulários oficiais sem alterar seu código ou design original.
+let activeOverrides: PmrcVisualOverrides | null = null;
+let activePhotoFallbackDataUrl: string | null = null;
+let renderQueue: Promise<unknown> = Promise.resolve();
+const docsAcabados = new WeakSet<jsPDF>();
+
+function corIgual(
+  a: number | undefined,
+  b: number | undefined,
+  c: number | undefined,
+  ref: readonly [number, number, number]
+): boolean {
+  return a === ref[0] && b === ref[1] && c === ref[2];
+}
+
+function mapearCorInstitucional(
+  args: unknown[],
+  paleta: PmrcPaletteSpec
+): unknown[] {
+  if (args.length < 3) return args;
+  const r = typeof args[0] === 'number' ? args[0] : undefined;
+  const g = typeof args[1] === 'number' ? args[1] : undefined;
+  const b = typeof args[2] === 'number' ? args[2] : undefined;
+  if (corIgual(r, g, b, PMRC_COLORS.navy)) {
+    return [paleta.primary[0], paleta.primary[1], paleta.primary[2], ...args.slice(3)];
+  }
+  if (corIgual(r, g, b, PMRC_COLORS.navyDark)) {
+    return [paleta.dark[0], paleta.dark[1], paleta.dark[2], ...args.slice(3)];
+  }
+  if (corIgual(r, g, b, PMRC_COLORS.navyLight)) {
+    return [paleta.light[0], paleta.light[1], paleta.light[2], ...args.slice(3)];
+  }
+  if (corIgual(r, g, b, PMRC_COLORS.navyBorder)) {
+    return [paleta.border[0], paleta.border[1], paleta.border[2], ...args.slice(3)];
+  }
+  return args;
+}
+
+export async function executarComOverridesVisuais<T>(
+  overrides: PmrcVisualOverrides | undefined,
+  fotoFallbackDataUrl: string | null | undefined,
+  fn: () => Promise<T>
+): Promise<T> {
+  const tarefa = renderQueue.then(async () => {
+    const ativo = temVisualOverridesAtivos(overrides);
+    if (!ativo || !overrides) {
+      return fn();
+    }
+
+    const paleta = obterPaletaPmrc(overrides.paletaCor);
+    const trocarCor = Boolean(overrides.paletaCor && overrides.paletaCor !== 'navy');
+    const trocarFonte = Boolean(overrides.fonteFamilia && overrides.fonteFamilia !== 'helvetica');
+    const subs = (overrides.substituicoesTexto || []).filter(
+      (s) => s.ativo && s.de.trim().length > 0
+    );
+
+    const proto = jsPDF.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const origText = proto.text;
+    const origSplit = proto.splitTextToSize;
+    const origSetFont = proto.setFont;
+    const origSetFill = proto.setFillColor;
+    const origSetDraw = proto.setDrawColor;
+    const origSetText = proto.setTextColor;
+    const origOutput = proto.output;
+
+    activeOverrides = overrides;
+    activePhotoFallbackDataUrl = fotoFallbackDataUrl ?? null;
+
+    if (subs.length > 0) {
+      proto.splitTextToSize = function (
+        this: jsPDF,
+        text: unknown,
+        maxLen: unknown,
+        options: unknown
+      ) {
+        const mapped =
+          typeof text === 'string'
+            ? aplicarSubstituicoesEmTexto(text, subs)
+            : Array.isArray(text)
+              ? text.map((t) => (typeof t === 'string' ? aplicarSubstituicoesEmTexto(t, subs) : t))
+              : text;
+        return origSplit.call(this, mapped, maxLen, options);
+      };
+
+      proto.text = function (this: jsPDF, text: unknown, ...rest: unknown[]) {
+        const mapped =
+          typeof text === 'string'
+            ? aplicarSubstituicoesEmTexto(text, subs)
+            : Array.isArray(text)
+              ? text.map((t) => (typeof t === 'string' ? aplicarSubstituicoesEmTexto(t, subs) : t))
+              : text;
+        return origText.call(this, mapped, ...rest);
+      };
+    }
+
+    if (trocarFonte && overrides.fonteFamilia) {
+      const fonteAlvo = overrides.fonteFamilia;
+      proto.setFont = function (
+        this: jsPDF,
+        fontName: unknown,
+        fontStyle?: unknown,
+        fontWeight?: unknown
+      ) {
+        const nomeAtual = typeof fontName === 'string' ? fontName.toLowerCase() : '';
+        const finalName =
+          !nomeAtual || nomeAtual === 'helvetica' || nomeAtual === 'sans-serif'
+            ? fonteAlvo
+            : fontName;
+        return origSetFont.call(this, finalName, fontStyle, fontWeight);
+      };
+    }
+
+    if (trocarCor) {
+      proto.setFillColor = function (this: jsPDF, ...args: unknown[]) {
+        return origSetFill.apply(this, mapearCorInstitucional(args, paleta));
+      };
+      proto.setDrawColor = function (this: jsPDF, ...args: unknown[]) {
+        return origSetDraw.apply(this, mapearCorInstitucional(args, paleta));
+      };
+      proto.setTextColor = function (this: jsPDF, ...args: unknown[]) {
+        return origSetText.apply(this, mapearCorInstitucional(args, paleta));
+      };
+    }
+
+    proto.output = function (this: jsPDF, ...args: unknown[]) {
+      if (!docsAcabados.has(this) && activeOverrides) {
+        aplicarAcabamentoPaginaVisual(this, activeOverrides);
+      }
+      return origOutput.apply(this, args);
+    };
+
+    try {
+      return await fn();
+    } finally {
+      proto.text = origText;
+      proto.splitTextToSize = origSplit;
+      proto.setFont = origSetFont;
+      proto.setFillColor = origSetFill;
+      proto.setDrawColor = origSetDraw;
+      proto.setTextColor = origSetText;
+      proto.output = origOutput;
+      activeOverrides = null;
+      activePhotoFallbackDataUrl = null;
+    }
+  });
+
+  renderQueue = tarefa.catch(() => undefined);
+  return tarefa;
+}
+
+export function desenharBlocoNotaAdicional(
+  doc: jsPDF,
+  titulo: string,
+  corpo: string,
+  paletaId?: PmrcPaletteId
+): void {
+  const textoLimpo = corpo.trim();
+  if (!textoLimpo) return;
+
+  const paleta = obterPaletaPmrc(paletaId);
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const boxW = pageWidth - 30;
+  const cabecalho = (titulo.trim() || 'OBSERVAÇÕES E CLÁUSULAS COMPLEMENTARES').toUpperCase();
+
+  doc.setPage(doc.getNumberOfPages());
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.8);
+  const paragrafos = textoLimpo.split('\n');
+  const linhas: string[] = [];
+  for (const p of paragrafos) {
+    if (!p.trim()) {
+      linhas.push('');
+    } else {
+      linhas.push(...(doc.splitTextToSize(p.trim(), boxW - 10) as string[]));
+    }
+  }
+  const boxH = 12 + linhas.length * 4.2 + 4;
+
+  // Para evitar sobrepor assinaturas já desenhadas na última página,
+  // insere o aditivo em bloco dedicado no rodapé livre ou em nova página limpa.
+  doc.addPage();
+  const y = 22;
+
+  doc.setFillColor(...paleta.light);
+  doc.setDrawColor(...paleta.border);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(15, y, boxW, Math.min(boxH, pageHeight - 44), 1.8, 1.8, 'FD');
+
+  doc.setFillColor(...paleta.primary);
+  doc.rect(15, y, boxW, 7.2, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(...PMRC_COLORS.white);
+  doc.text(cabecalho, 19, y + 4.9);
+
+  let curY = y + 12.2;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(...PMRC_COLORS.ink);
+
+  for (const linha of linhas) {
+    if (curY > pageHeight - 22) {
+      doc.addPage();
+      curY = 22;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(...PMRC_COLORS.ink);
+    }
+    if (linha) {
+      doc.text(linha, 20, curY);
+    }
+    curY += 4.3;
+  }
+}
+
+export function aplicarAcabamentoPaginaVisual(
+  doc: jsPDF,
+  overrides?: PmrcVisualOverrides | null
+): void {
+  if (docsAcabados.has(doc)) return;
+  docsAcabados.add(doc);
+  if (!overrides) return;
+
+  const paleta = obterPaletaPmrc(overrides.paletaCor);
+  const total = doc.getNumberOfPages();
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marca = overrides.marcaDagua?.trim();
+
+  for (let i = 1; i <= total; i++) {
+    doc.setPage(i);
+    if (overrides.bordaPagina) {
+      doc.setDrawColor(...paleta.border);
+      doc.setLineWidth(0.35);
+      doc.rect(8, 8, pageWidth - 16, pageHeight - 16, 'S');
+    }
+    if (marca) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(42);
+      doc.setTextColor(226, 232, 240);
+      doc.text(marca.toUpperCase(), pageWidth / 2, pageHeight / 2 + 12, {
+        align: 'center',
+        angle: 35,
+      });
+    }
+  }
+}
+
 export interface PmrcFormContext {
   candidato?: Candidato | null;
   candidatosLote?: Candidato[];
@@ -192,6 +591,7 @@ export interface PmrcFormContext {
   frequenciasApenado?: FrequenciaApenado[];
   configs?: Record<string, ConfiguracaoRH>;
   custom: PmrcFormCustomFields;
+  visualOverrides?: PmrcVisualOverrides;
 }
 
 export interface PmrcGeneratedDoc {
@@ -409,7 +809,22 @@ export async function desenharCabecalhoInstitucional(
   doc: jsPDF,
   opts: CabecalhoOptions
 ): Promise<number> {
-  const brasao = await carregarBrasaoPmrc();
+  const ov = activeOverrides;
+  const tituloEfetivo = ov?.tituloCustom?.trim() || opts.titulo;
+  const subtituloEfetivo =
+    ov?.subtituloCustom !== undefined && ov.subtituloCustom.trim().length > 0
+      ? ov.subtituloCustom.trim()
+      : opts.subtitulo;
+  const etiquetaEfetiva = ov?.etiquetaCodigoCustom?.trim() || opts.etiquetaCodigo;
+  const exibirFotoEfetivo =
+    ov?.foto3x4Modo === 'forcar'
+      ? true
+      : ov?.foto3x4Modo === 'ocultar'
+        ? false
+        : Boolean(opts.exibirMolduraFoto);
+  const fotoEfetiva = opts.foto3x4DataUrl || (exibirFotoEfetivo ? activePhotoFallbackDataUrl : null);
+
+  const brasao = ov?.ocultarBrasao ? null : await carregarBrasaoPmrc();
   const pageWidth = doc.internal.pageSize.getWidth();
   const compact = Boolean(opts.compacto);
   const inst = opts.configs?.institucional_prefeitura;
@@ -417,14 +832,18 @@ export async function desenharCabecalhoInstitucional(
   const cnpj = inst?.cnpj || DADOS_INSTITUCIONAIS_PADRAO.cnpj;
   const endereco = inst?.enderecoInstitucional || 'Av. João Batista Portugal, nº 230 — Centro — Rio Claro/RJ';
   const depto =
-    opts.departamentoLinha || 'Secretaria Municipal de Administração • Divisão de Recursos Humanos';
+    ov?.departamentoLinhaCustom?.trim() ||
+    opts.departamentoLinha ||
+    'Secretaria Municipal de Administração • Divisão de Recursos Humanos';
 
   // Barra superior institucional sutil
-  doc.setFillColor(...PMRC_COLORS.navy);
-  doc.rect(0, 0, pageWidth, 3.2, 'F');
+  if (!ov?.ocultarBarraTopo) {
+    doc.setFillColor(...PMRC_COLORS.navy);
+    doc.rect(0, 0, pageWidth, 3.2, 'F');
+  }
 
   const topY = compact ? 8 : 10;
-  const brasaoW = compact ? 15 : 18;
+  const brasaoW = ov?.ocultarBrasao ? 0 : compact ? 15 : 18;
   const brasaoH = compact ? 18.5 : 22;
 
   if (brasao) {
@@ -435,8 +854,8 @@ export async function desenharCabecalhoInstitucional(
     }
   }
 
-  const textStartX = 15 + brasaoW + 4.5;
-  const rightLimitX = opts.exibirMolduraFoto ? pageWidth - 44 : pageWidth - 15;
+  const textStartX = ov?.ocultarBrasao ? 15 : 15 + brasaoW + 4.5;
+  const rightLimitX = exibirFotoEfetivo ? pageWidth - 44 : pageWidth - 15;
   const maxHeaderW = rightLimitX - textStartX;
 
   doc.setFont('helvetica', 'bold');
@@ -461,20 +880,20 @@ export async function desenharCabecalhoInstitucional(
   doc.text(endLines[0] || '', textStartX, topY + (compact ? 16.2 : 18.5));
 
   // Etiqueta de código no canto superior direito (se não houver foto 3x4)
-  if (opts.etiquetaCodigo && !opts.exibirMolduraFoto) {
+  if (etiquetaEfetiva && !exibirFotoEfetivo) {
     doc.setFillColor(...PMRC_COLORS.navyLight);
     doc.setDrawColor(...PMRC_COLORS.navyBorder);
     doc.setLineWidth(0.25);
-    const badgeW = Math.min(46, doc.getTextWidth(opts.etiquetaCodigo) + 8);
+    const badgeW = Math.min(54, doc.getTextWidth(etiquetaEfetiva) + 8);
     doc.roundedRect(pageWidth - 15 - badgeW, topY + 1, badgeW, 6.2, 1.5, 1.5, 'FD');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7);
     doc.setTextColor(...PMRC_COLORS.navy);
-    doc.text(opts.etiquetaCodigo, pageWidth - 15 - badgeW / 2, topY + 5.1, { align: 'center' });
+    doc.text(etiquetaEfetiva, pageWidth - 15 - badgeW / 2, topY + 5.1, { align: 'center' });
   }
 
-  // Quadro opcional Foto 3x4 no canto direito (Checklists)
-  if (opts.exibirMolduraFoto) {
+  // Quadro opcional Foto 3x4 no canto direito (Checklists e formulários personalizados)
+  if (exibirFotoEfetivo) {
     const fx = pageWidth - 15 - 24;
     const fy = topY - 1;
     const fw = 24;
@@ -484,10 +903,10 @@ export async function desenharCabecalhoInstitucional(
     doc.setLineWidth(0.35);
     doc.roundedRect(fx, fy, fw, fh, 1.2, 1.2, 'FD');
 
-    if (opts.foto3x4DataUrl) {
+    if (fotoEfetiva) {
       try {
-        const format = opts.foto3x4DataUrl.includes('image/png') ? 'PNG' : 'JPEG';
-        doc.addImage(opts.foto3x4DataUrl, format, fx + 0.8, fy + 0.8, fw - 1.6, fh - 1.6);
+        const format = fotoEfetiva.includes('image/png') ? 'PNG' : 'JPEG';
+        doc.addImage(fotoEfetiva, format, fx + 0.8, fy + 0.8, fw - 1.6, fh - 1.6);
       } catch {
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(7.5);
@@ -506,7 +925,7 @@ export async function desenharCabecalhoInstitucional(
 
   // Linha divisória dupla institucional
   const lineY = topY + (compact ? 20.5 : 24.5);
-  const lineEndX = opts.exibirMolduraFoto ? pageWidth - 43 : pageWidth - 15;
+  const lineEndX = exibirFotoEfetivo ? pageWidth - 43 : pageWidth - 15;
   doc.setDrawColor(...PMRC_COLORS.navy);
   doc.setLineWidth(0.65);
   doc.line(15, lineY, lineEndX, lineY);
@@ -516,28 +935,28 @@ export async function desenharCabecalhoInstitucional(
 
   // Faixa de Título do Documento
   let curY = lineY + (compact ? 6.5 : 8.5);
-  const titleMaxW = opts.exibirMolduraFoto ? pageWidth - 62 : pageWidth - 32;
-  const titleCenterX = opts.exibirMolduraFoto ? 15 + titleMaxW / 2 : pageWidth / 2;
+  const titleMaxW = exibirFotoEfetivo ? pageWidth - 62 : pageWidth - 32;
+  const titleCenterX = exibirFotoEfetivo ? 15 + titleMaxW / 2 : pageWidth / 2;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(compact ? 11 : 12.5);
   doc.setTextColor(...PMRC_COLORS.navyDark);
-  const titleLines = doc.splitTextToSize(opts.titulo.toUpperCase(), titleMaxW);
+  const titleLines = doc.splitTextToSize(tituloEfetivo.toUpperCase(), titleMaxW);
   doc.text(titleLines, titleCenterX, curY, { align: 'center' });
   curY += titleLines.length * (compact ? 4.8 : 5.6);
 
-  if (opts.subtitulo) {
+  if (subtituloEfetivo) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(compact ? 8.2 : 9);
     doc.setTextColor(...PMRC_COLORS.muted);
-    const subLines = doc.splitTextToSize(opts.subtitulo, titleMaxW);
+    const subLines = doc.splitTextToSize(subtituloEfetivo, titleMaxW);
     doc.text(subLines, titleCenterX, curY + 0.5, { align: 'center' });
     curY += subLines.length * 4.2 + 2;
   } else {
     curY += 2.5;
   }
 
-  if (opts.exibirMolduraFoto) {
+  if (exibirFotoEfetivo) {
     curY = Math.max(curY, topY + 32);
   }
 
@@ -805,9 +1224,24 @@ export function desenharDataEAssinaturaAutoridade(
 }
 
 export function aplicarRodapeInstitucional(doc: jsPDF, dataIso: string, notaExtra?: string) {
+  const ov = activeOverrides;
+  if (ov?.notaAdicionalCorpo?.trim()) {
+    desenharBlocoNotaAdicional(
+      doc,
+      ov.notaAdicionalTitulo || 'OBSERVAÇÕES E CLÁUSULAS COMPLEMENTARES',
+      ov.notaAdicionalCorpo,
+      ov.paletaCor
+    );
+  }
+
+  if (ov) {
+    aplicarAcabamentoPaginaVisual(doc, ov);
+  }
+
   const total = doc.getNumberOfPages();
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
+  const notaEfetiva = ov?.rodapeNotaCustom?.trim() || notaExtra;
 
   for (let i = 1; i <= total; i++) {
     doc.setPage(i);
@@ -818,8 +1252,8 @@ export function aplicarRodapeInstitucional(doc: jsPDF, dataIso: string, notaExtr
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.2);
     doc.setTextColor(...PMRC_COLORS.muted);
-    const leftText = notaExtra
-      ? `SGRH-PMRC • ${notaExtra} • Emitido em ${formatarDataBR(dataIso)}`
+    const leftText = notaEfetiva
+      ? `SGRH-PMRC • ${notaEfetiva} • Emitido em ${formatarDataBR(dataIso)}`
       : `SGRH — Prefeitura Municipal de Rio Claro/RJ • Documento oficial gerado em ${formatarDataBR(dataIso)}`;
     doc.text(leftText, 15, pageHeight - 8.5);
     doc.setFont('helvetica', 'bold');

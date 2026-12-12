@@ -3,11 +3,16 @@ import {
   ChevronDown,
   ChevronUp,
   FileArchive,
+  FilePlus2,
   FileText,
+  FolderOpen,
   Link2,
   Loader2,
+  PenLine,
+  RotateCcw,
   Search,
   SlidersHorizontal,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -20,12 +25,14 @@ import type {
   FolhaEstagio,
   FrequenciaApenado,
   LancamentoFolhaEstagio,
+  ModeloDocumento,
   ModuloRH,
   SolicitacaoPleito,
   TutorEstagio,
 } from '../types/database.ts';
 import {
   emitirDocumentoComVinculoCandidato,
+  excluirModeloDocumento,
   listarApenados,
   listarCandidatos,
   listarCargosVagas,
@@ -34,10 +41,12 @@ import {
   listarFolhasEstagio,
   listarFrequenciasApenado,
   listarLancamentosFolha,
+  listarModelosDocumentos,
   listarSolicitacoes,
   listarTutores,
   obterCandidatosCacheCompletoLocal,
   registrarAuditoriaLGPD,
+  salvarModeloDocumento,
 } from '../services/rhRepository.ts';
 import { baixarBlob, copiarHtmlParaSEI } from '../services/documentEngine.ts';
 import {
@@ -51,13 +60,26 @@ import {
 import {
   converterObjectUrlParaDataUrl,
   criarCamposPadraoPmrc,
+  criarVisualOverridesPadrao,
+  sanitizarNomeArquivo,
+  temVisualOverridesAtivos,
   type CentralDocumentosIntent,
   type PmrcFormCategory,
   type PmrcFormContext,
   type PmrcFormCustomFields,
   type PmrcFormId,
   type PmrcGeneratedDoc,
+  type PmrcVisualOverrides,
 } from '../services/pmrcPdfPrimitives.ts';
+import {
+  clonarDocumentoOficialParaBlocos,
+  criarBlueprintInicialPmrc,
+  gerarPdfFormularioPersonalizado,
+  interpretarTemplateAvancado,
+  serializarTemplateAvancado,
+  type PmrcCustomFormBlueprint,
+  type PmrcStarterId,
+} from '../services/pmrcCustomFormEngine.ts';
 import {
   exportarPacoteOfflinePmrcJson,
   inferirCategoriaPmrcPorTipo,
@@ -69,6 +91,10 @@ import { useDrivePhotos } from '../contexts/DrivePhotosContext.tsx';
 import { PdfOnScreenViewer, PdfPreviewModal } from './PdfOnScreenViewer.tsx';
 import { HelpTooltip } from './HelpTooltip.tsx';
 import { DocumentSmartSelector } from './DocumentSmartSelector.tsx';
+import {
+  DocumentAdvancedEditor,
+  type AdvancedEditorMode,
+} from './DocumentAdvancedEditor.tsx';
 import { formatarMoedaBRL } from '../services/domainRules.ts';
 
 interface DocumentStudioPanelProps {
@@ -95,10 +121,26 @@ export function DocumentStudioPanel({
   const { buscarFotosCandidato, obterUrlFoto, conectado: driveConectado } = useDrivePhotos();
 
   // Catálogo e seleção de modelo
-  const [categoria, setCategoria] = useState<PmrcFormCategory | 'todos'>('todos');
+  const [categoria, setCategoria] = useState<PmrcFormCategory | 'todos' | 'meus_formularios'>('todos');
   const [buscaModelo, setBuscaModelo] = useState('');
   const [formId, setFormId] = useState<PmrcFormId>('checklist_processo_admissional');
   const [origemBanner, setOrigemBanner] = useState<string | null>(null);
+
+  // Editor Avançado (Personalização sem perda do Oficial + Construtor de Novos Formulários)
+  const [editorAberto, setEditorAberto] = useState(false);
+  const [editorMode, setEditorMode] = useState<AdvancedEditorMode>('oficial');
+  const [visualOverrides, setVisualOverrides] = useState<PmrcVisualOverrides>(() =>
+    criarVisualOverridesPadrao()
+  );
+  const [usandoFormularioBlocos, setUsandoFormularioBlocos] = useState(false);
+  const [blueprintAtivo, setBlueprintAtivo] = useState<PmrcCustomFormBlueprint>(() =>
+    criarBlueprintInicialPmrc('oficio')
+  );
+  const [textoOriginalOficial, setTextoOriginalOficial] = useState('');
+  const [modelosSalvos, setModelosSalvos] = useState<ModeloDocumento[]>([]);
+  const [modeloSalvoAtivoId, setModeloSalvoAtivoId] = useState<string | null>(null);
+  const [salvandoModelo, setSalvandoModelo] = useState(false);
+  const [confirmExcluirSalvoId, setConfirmExcluirSalvoId] = useState<string | null>(null);
 
   // Refs para preservar seleções de deep-link durante carregamentos assíncronos
   const pendingEstagiarioIdRef = useRef<string | null>(null);
@@ -142,12 +184,17 @@ export function DocumentStudioPanel({
   const [exportandoJson, setExportandoJson] = useState(false);
   const [gerandoKitId, setGerandoKitId] = useState<PmrcZipKitId | null>(null);
 
-  // Carrega tabela de cargos e pleitos/memorandos (para preenchimento e filtragem cruzada)
+  // Carrega tabela de cargos, pleitos/memorandos e modelos personalizados salvos pela equipe
   useEffect(() => {
-    void Promise.all([listarCargosVagas(250), listarSolicitacoes(undefined, 250)])
-      .then(([cgs, sols]) => {
+    void Promise.all([
+      listarCargosVagas(250),
+      listarSolicitacoes(undefined, 250),
+      listarModelosDocumentos(),
+    ])
+      .then(([cgs, sols, mods]) => {
         setCargos(cgs);
         setSolicitacoes(sols);
+        setModelosSalvos(mods.filter((m) => m.ativo !== false));
       })
       .catch(() => {
         // silencioso
@@ -278,11 +325,23 @@ export function DocumentStudioPanel({
     [formId]
   );
 
-  // Carrega Estágios ou Apenados sob demanda quando o usuário abre essas categorias
+  // Spec efetivo para o Seletor Adaptativo (respeita targetMode do formulário criado em blocos)
+  const specParaSeletor = useMemo(() => {
+    if (!usandoFormularioBlocos) return specAtual;
+    return {
+      ...specAtual,
+      titulo: blueprintAtivo.nomeModelo || 'Formulário Personalizado',
+      tituloCurto: blueprintAtivo.nomeModelo || 'Personalizado',
+      targetMode: blueprintAtivo.targetMode,
+    };
+  }, [usandoFormularioBlocos, specAtual, blueprintAtivo.nomeModelo, blueprintAtivo.targetMode]);
+
+  // Carrega Estágios ou Apenados sob demanda quando o usuário abre essas categorias ou blocos vinculados
   useEffect(() => {
+    const targetEfetivo = usandoFormularioBlocos ? blueprintAtivo.targetMode : specAtual.targetMode;
     const precisaEstagios =
-      specAtual.targetMode === 'estagiario_unico' ||
-      specAtual.targetMode === 'estagiarios_relatorio' ||
+      targetEfetivo === 'estagiario_unico' ||
+      targetEfetivo === 'estagiarios_relatorio' ||
       categoria === 'estagios_relatorios';
 
     if (precisaEstagios && !estagiosCarregados) {
@@ -319,7 +378,7 @@ export function DocumentStudioPanel({
     }
 
     const precisaApenados =
-      specAtual.targetMode === 'apenado_unico' || categoria === 'apenados_expedientes';
+      targetEfetivo === 'apenado_unico' || categoria === 'apenados_expedientes';
     if (precisaApenados && !apenadosCarregados) {
       setApenadosCarregados(true);
       void listarApenados(250)
@@ -337,7 +396,14 @@ export function DocumentStudioPanel({
           // silencioso
         });
     }
-  }, [specAtual.targetMode, categoria, estagiosCarregados, apenadosCarregados]);
+  }, [
+    specAtual.targetMode,
+    usandoFormularioBlocos,
+    blueprintAtivo.targetMode,
+    categoria,
+    estagiosCarregados,
+    apenadosCarregados,
+  ]);
 
   // Garante estagiário selecionado ao mudar para formulários estritamente individuais (CIEE / Carta / Conta-Salário)
   useEffect(() => {
@@ -404,7 +470,9 @@ export function DocumentStudioPanel({
   useEffect(() => {
     let cancelled = false;
     const precisaFoto =
-      specAtual.camposRelevantes.includes('foto_3x4') &&
+      (specAtual.camposRelevantes.includes('foto_3x4') ||
+        visualOverrides.foto3x4Modo === 'forcar' ||
+        (usandoFormularioBlocos && blueprintAtivo.cabecalho.exibirFoto3x4)) &&
       custom.incluirFotoDrive &&
       driveConectado &&
       candidatoSelecionado;
@@ -427,10 +495,19 @@ export function DocumentStudioPanel({
     return () => {
       cancelled = true;
     };
-  }, [candidatoSelecionado?.id, specAtual.id, custom.incluirFotoDrive, driveConectado]);
+  }, [
+    candidatoSelecionado?.id,
+    specAtual.id,
+    visualOverrides.foto3x4Modo,
+    usandoFormularioBlocos,
+    blueprintAtivo.cabecalho.exibirFoto3x4,
+    custom.incluirFotoDrive,
+    driveConectado,
+  ]);
 
   // Modelos filtrados pela categoria e busca
   const modelosFiltrados = useMemo(() => {
+    if (categoria === 'meus_formularios') return [];
     const termo = buscaModelo.trim().toLowerCase();
     return CATALOGO_FORMULARIOS_PMRC.filter((m) => {
       if (categoria !== 'todos' && m.categoria !== categoria) return false;
@@ -443,6 +520,17 @@ export function DocumentStudioPanel({
     });
   }, [categoria, buscaModelo]);
 
+  const modelosSalvosFiltrados = useMemo(() => {
+    const termo = buscaModelo.trim().toLowerCase();
+    if (!termo) return modelosSalvos;
+    return modelosSalvos.filter(
+      (m) =>
+        m.titulo.toLowerCase().includes(termo) ||
+        m.codigo.toLowerCase().includes(termo) ||
+        m.modulo.toLowerCase().includes(termo)
+    );
+  }, [modelosSalvos, buscaModelo]);
+
   // Salário automático do cargo do candidato (sugestão para Conta-Salário Servidor)
   const salarioSugeridoCandidato = useMemo(() => {
     if (!candidatoSelecionado) return '';
@@ -454,7 +542,7 @@ export function DocumentStudioPanel({
     return cg?.salarioBase ? formatarMoedaBRL(cg.salarioBase) : '';
   }, [candidatoSelecionado, cargos]);
 
-  // Contexto completo passado ao gerador vetorial
+  // Contexto completo passado ao gerador vetorial (incluindo visualOverrides sem perda)
   const contextoAtual = useMemo<PmrcFormContext>(() => {
     const estSel = estagiarioId ? estagiarios.find((e) => e.id === estagiarioId) ?? null : null;
     const apSel = apenadoId ? apenados.find((a) => a.id === apenadoId) ?? null : apenados[0] ?? null;
@@ -473,6 +561,7 @@ export function DocumentStudioPanel({
       frequenciasApenado,
       configs,
       custom,
+      visualOverrides,
     };
   }, [
     candidatoSelecionado,
@@ -490,16 +579,25 @@ export function DocumentStudioPanel({
     frequenciasApenado,
     configs,
     custom,
+    visualOverrides,
   ]);
 
-  // Gera e atualiza o PDF em tempo real no Visualizador na Tela (debounce 220ms)
+  // Gera e atualiza o PDF em tempo real no Visualizador na Tela (Oficial ou Formulário por Blocos)
   useEffect(() => {
     let cancelled = false;
     setGerandoPdf(true);
     const timer = setTimeout(() => {
-      void gerarDocumentoPmrc(formId, contextoAtual)
+      const promessa = usandoFormularioBlocos
+        ? gerarPdfFormularioPersonalizado(blueprintAtivo, contextoAtual)
+        : gerarDocumentoPmrc(formId, contextoAtual);
+
+      void promessa
         .then((res) => {
-          if (!cancelled) setDocAtual(res);
+          if (cancelled) return;
+          setDocAtual(res);
+          if (!usandoFormularioBlocos && !temVisualOverridesAtivos(visualOverrides)) {
+            setTextoOriginalOficial(res.textoSei);
+          }
         })
         .catch((err) => {
           if (!cancelled) {
@@ -515,7 +613,211 @@ export function DocumentStudioPanel({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [formId, contextoAtual]);
+  }, [formId, contextoAtual, usandoFormularioBlocos, blueprintAtivo]);
+
+  // Seleciona um formulário oficial do catálogo (preservando design puro)
+  function handleSelecionarFormularioOficial(novoFormId: PmrcFormId) {
+    setUsandoFormularioBlocos(false);
+    setModeloSalvoAtivoId(null);
+    setVisualOverrides(criarVisualOverridesPadrao());
+    setFormId(novoFormId);
+  }
+
+  // Abre o Editor Avançado no modo apropriado
+  function handleAbrirEditorOficial() {
+    if (docAtual && !usandoFormularioBlocos && !textoOriginalOficial) {
+      setTextoOriginalOficial(docAtual.textoSei);
+    }
+    setEditorMode(usandoFormularioBlocos ? 'blocos' : 'oficial');
+    setEditorAberto(true);
+  }
+
+  function handleCriarNovoFormulario() {
+    const moduloPadrao: ModuloRH =
+      specAtual.categoria === 'estagios_relatorios'
+        ? 'estagios'
+        : specAtual.categoria === 'apenados_expedientes'
+          ? 'apenados'
+          : 'concursos';
+    setModeloSalvoAtivoId(null);
+    setBlueprintAtivo(criarBlueprintInicialPmrc('oficio', moduloPadrao, specAtual.targetMode));
+    setUsandoFormularioBlocos(true);
+    setEditorMode('blocos');
+    setEditorAberto(true);
+  }
+
+  function handleAlterarModoEditor(proximoModo: AdvancedEditorMode) {
+    setEditorMode(proximoModo);
+    if (proximoModo === 'blocos') {
+      setUsandoFormularioBlocos(true);
+    } else {
+      setUsandoFormularioBlocos(false);
+    }
+  }
+
+  function handleClonarOficialParaBlocos() {
+    if (!docAtual) return;
+    const moduloMap: Record<PmrcFormCategory, ModuloRH> = {
+      cartas_checklists: 'concursos',
+      declaracoes_termos: 'concursos',
+      convocacao_memorandos: 'concursos',
+      estagios_relatorios: 'estagios',
+      apenados_expedientes: 'apenados',
+    };
+    const clonado = clonarDocumentoOficialParaBlocos({
+      docAtual,
+      tituloModelo: specAtual.tituloCurto,
+      descricao: specAtual.descricao,
+      modulo: moduloMap[specAtual.categoria],
+      targetMode: specAtual.targetMode,
+      orientacao: specAtual.orientacao,
+      exibirFoto3x4: specAtual.camposRelevantes.includes('foto_3x4'),
+      overrides: visualOverrides,
+    });
+    setModeloSalvoAtivoId(null);
+    setBlueprintAtivo(clonado);
+    setUsandoFormularioBlocos(true);
+    setEditorMode('blocos');
+    onNotify(
+      'info',
+      'Documento clonado para blocos editáveis PMRC. O formulário oficial original permanece intacto.'
+    );
+  }
+
+  function handleAplicarStarter(starterId: PmrcStarterId) {
+    setBlueprintAtivo(
+      criarBlueprintInicialPmrc(starterId, blueprintAtivo.modulo, blueprintAtivo.targetMode)
+    );
+    setUsandoFormularioBlocos(true);
+  }
+
+  function handleAbrirModeloSalvo(modelo: ModeloDocumento, abrirNoEditor = false) {
+    const parsed = interpretarTemplateAvancado(modelo);
+    if (!parsed) {
+      onNotify('erro', `Não foi possível interpretar o modelo "${modelo.titulo}".`);
+      return;
+    }
+
+    setModeloSalvoAtivoId(modelo.id || modelo.codigo);
+
+    if (parsed.modo === 'variante_oficial') {
+      setUsandoFormularioBlocos(false);
+      setFormId(parsed.baseFormId);
+      setVisualOverrides({ ...criarVisualOverridesPadrao(), ...parsed.overrides });
+      setEditorMode('oficial');
+      if (abrirNoEditor) setEditorAberto(true);
+      onNotify('info', `Variante oficial "${modelo.titulo}" carregada mantendo o layout original.`);
+    } else {
+      setBlueprintAtivo(parsed);
+      setUsandoFormularioBlocos(true);
+      setEditorMode('blocos');
+      if (abrirNoEditor) setEditorAberto(true);
+      onNotify('info', `Formulário personalizado "${modelo.titulo}" carregado.`);
+    }
+  }
+
+  async function handleSalvarVarianteOficial(meta: {
+    nome: string;
+    descricao: string;
+    modulo: ModuloRH;
+  }) {
+    setSalvandoModelo(true);
+    try {
+      const codigo = `VAR_${sanitizarNomeArquivo(meta.nome).toUpperCase().slice(0, 32)}_${Date.now().toString(36).slice(-4)}`;
+      const payload = serializarTemplateAvancado({
+        versao: 2,
+        modo: 'variante_oficial',
+        nomeModelo: meta.nome,
+        descricao: meta.descricao,
+        modulo: meta.modulo,
+        baseFormId: formId,
+        overrides: visualOverrides,
+      });
+      const id = await salvarModeloDocumento({
+        codigo,
+        titulo: meta.nome,
+        modulo: meta.modulo,
+        formato: 'pdf_oficial',
+        versao: 1,
+        corpoTemplate: payload,
+        cabecalhoBrasao: !visualOverrides.ocultarBrasao,
+        ativo: true,
+      });
+      setModeloSalvoAtivoId(id);
+      const lista = await listarModelosDocumentos(true);
+      setModelosSalvos(lista.filter((m) => m.ativo !== false));
+      onNotify(
+        'sucesso',
+        `Variante "${meta.nome}" salva em Meus Formulários (pronta para reutilização).`
+      );
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao salvar variante oficial.');
+    } finally {
+      setSalvandoModelo(false);
+    }
+  }
+
+  async function handleSalvarFormularioBlocos(meta: {
+    nome: string;
+    descricao: string;
+    modulo: ModuloRH;
+    atualizarId?: string;
+  }) {
+    setSalvandoModelo(true);
+    try {
+      const existente = meta.atualizarId
+        ? modelosSalvos.find((m) => m.id === meta.atualizarId || m.codigo === meta.atualizarId)
+        : undefined;
+      const codigo =
+        existente?.codigo ||
+        `FORM_${sanitizarNomeArquivo(meta.nome).toUpperCase().slice(0, 32)}_${Date.now().toString(36).slice(-4)}`;
+      const bpAtualizado: PmrcCustomFormBlueprint = {
+        ...blueprintAtivo,
+        nomeModelo: meta.nome,
+        descricao: meta.descricao,
+        modulo: meta.modulo,
+      };
+      setBlueprintAtivo(bpAtualizado);
+      const id = await salvarModeloDocumento(
+        {
+          codigo,
+          titulo: meta.nome,
+          modulo: meta.modulo,
+          formato: 'pdf_oficial',
+          versao: existente ? (existente.versao || 1) + 1 : 1,
+          corpoTemplate: serializarTemplateAvancado(bpAtualizado),
+          cabecalhoBrasao: bpAtualizado.cabecalho.exibirBrasao,
+          ativo: true,
+        },
+        meta.atualizarId
+      );
+      setModeloSalvoAtivoId(id);
+      const lista = await listarModelosDocumentos(true);
+      setModelosSalvos(lista.filter((m) => m.ativo !== false));
+      onNotify(
+        'sucesso',
+        meta.atualizarId
+          ? `Formulário "${meta.nome}" atualizado com sucesso.`
+          : `Novo formulário "${meta.nome}" salvo em Meus Formulários.`
+      );
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao salvar formulário.');
+    } finally {
+      setSalvandoModelo(false);
+    }
+  }
+
+  async function handleExcluirModeloSalvo(modelo: ModeloDocumento) {
+    if (!modelo.id) return;
+    try {
+      await excluirModeloDocumento(modelo.id);
+      if (modeloSalvoAtivoId === modelo.id) setModeloSalvoAtivoId(null);
+      setModelosSalvos((prev) => prev.filter((m) => m.id !== modelo.id));
+      onNotify('sucesso', `Formulário "${modelo.titulo}" removido.`);
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao excluir formulário salvo.');
+    }
+  }
 
   async function handleCopiarSeiAtual() {
     if (!docAtual) return;
@@ -539,10 +841,18 @@ export function DocumentStudioPanel({
         estagios_relatorios: 'estagios',
         apenados_expedientes: 'apenados',
       };
+      const moduloFinal = usandoFormularioBlocos
+        ? blueprintAtivo.modulo
+        : moduloMap[specAtual.categoria];
+      const tipoFinal = usandoFormularioBlocos
+        ? blueprintAtivo.nomeModelo || docAtual.titulo
+        : specAtual.tituloCurto;
+      const targetFinal = usandoFormularioBlocos ? blueprintAtivo.targetMode : specAtual.targetMode;
+
       await emitirDocumentoComVinculoCandidato({
         documento: {
-          modulo: moduloMap[specAtual.categoria],
-          tipoDocumento: specAtual.tituloCurto,
+          modulo: moduloFinal,
+          tipoDocumento: tipoFinal,
           numero: custom.numeroDocumento || undefined,
           ano: custom.anoDocumento,
           seiNup: custom.seiNup || candidatoSelecionado?.seiNup || undefined,
@@ -553,21 +863,16 @@ export function DocumentStudioPanel({
             undefined,
           assunto: `${docAtual.titulo} — ${docAtual.subtitulo}`,
           textoHtml: docAtual.textoSei,
-          candidatoId:
-            specAtual.targetMode === 'candidato_unico' ? candidatoSelecionado?.id : undefined,
-          candidatoNome:
-            specAtual.targetMode === 'candidato_unico' ? candidatoSelecionado?.nome : undefined,
+          candidatoId: targetFinal === 'candidato_unico' ? candidatoSelecionado?.id : undefined,
+          candidatoNome: targetFinal === 'candidato_unico' ? candidatoSelecionado?.nome : undefined,
           editalCodigo:
-            specAtual.targetMode === 'candidato_unico'
-              ? candidatoSelecionado?.editalCodigo
-              : undefined,
+            targetFinal === 'candidato_unico' ? candidatoSelecionado?.editalCodigo : undefined,
           dataEmissao: custom.dataEmissaoIso,
           status: 'emitido',
         },
-        candidato:
-          specAtual.targetMode === 'candidato_unico' ? candidatoSelecionado ?? undefined : undefined,
+        candidato: targetFinal === 'candidato_unico' ? candidatoSelecionado ?? undefined : undefined,
       });
-      onNotify('sucesso', `Documento "${specAtual.tituloCurto}" registrado no histórico da Central.`);
+      onNotify('sucesso', `Documento "${tipoFinal}" registrado no histórico da Central.`);
       await onDocumentoRegistrado();
     } catch (err) {
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao registrar na Central.');
@@ -577,21 +882,28 @@ export function DocumentStudioPanel({
   }
 
   const idExternoAtual = useMemo(() => {
+    const target = usandoFormularioBlocos ? blueprintAtivo.targetMode : specAtual.targetMode;
     let alvoId = 'GERAL';
-    if (specAtual.targetMode === 'candidato_unico' && candidatoSelecionado?.id) {
+    if (target === 'candidato_unico' && candidatoSelecionado?.id) {
       alvoId = candidatoSelecionado.id.slice(0, 18);
-    } else if (specAtual.targetMode === 'estagiario_unico' && estagiarioId) {
+    } else if (target === 'estagiario_unico' && estagiarioId) {
       alvoId = estagiarioId.slice(0, 18);
-    } else if (specAtual.targetMode === 'apenado_unico' && apenadoId) {
+    } else if (target === 'apenado_unico' && apenadoId) {
       alvoId = apenadoId.slice(0, 18);
-    } else if (specAtual.targetMode === 'candidatos_lote') {
+    } else if (target === 'candidatos_lote') {
       alvoId = `LOTE${candidatosDoLote.length}`;
-    } else if (specAtual.targetMode === 'estagiarios_relatorio') {
+    } else if (target === 'estagiarios_relatorio') {
       alvoId = `${custom.anoCompetencia}${String(custom.mesCompetencia).padStart(2, '0')}`;
     }
+    const baseSlug = usandoFormularioBlocos
+      ? `CUSTOM-${sanitizarNomeArquivo(blueprintAtivo.nomeModelo || 'FORM').slice(0, 22)}`
+      : formId;
     const numSlug = custom.numeroDocumento ? `-${custom.numeroDocumento.replace(/[^a-zA-Z0-9]/g, '')}` : '';
-    return `SGRH-${formId}-${alvoId}${numSlug}-${custom.dataEmissaoIso}`.slice(0, 110);
+    return `SGRH-${baseSlug}-${alvoId}${numSlug}-${custom.dataEmissaoIso}`.slice(0, 110);
   }, [
+    usandoFormularioBlocos,
+    blueprintAtivo.targetMode,
+    blueprintAtivo.nomeModelo,
     specAtual.targetMode,
     candidatoSelecionado?.id,
     estagiarioId,
@@ -611,19 +923,22 @@ export function DocumentStudioPanel({
 
   function montarDraftAtualDocsPmrc(): PmrcBridgeDraftInput | null {
     if (!docAtual) return null;
-    const inferido = inferirCategoriaPmrcPorTipo(specAtual.titulo);
+    const target = usandoFormularioBlocos ? blueprintAtivo.targetMode : specAtual.targetMode;
+    const inferido = inferirCategoriaPmrcPorTipo(
+      usandoFormularioBlocos ? `${docAtual.titulo} ${blueprintAtivo.nomeModelo}` : docAtual.titulo
+    );
     const estSel = estagiarioId ? estagiarios.find((e) => e.id === estagiarioId) ?? null : null;
     const apSel = apenadoId ? apenados.find((a) => a.id === apenadoId) ?? null : null;
     const nomeAlvo =
-      specAtual.targetMode === 'estagiario_unico'
+      target === 'estagiario_unico'
         ? estSel?.nome || ''
-        : specAtual.targetMode === 'apenado_unico'
+        : target === 'apenado_unico'
           ? apSel?.nome || ''
           : candidatoSelecionado?.nome || '';
     const cargoAlvo =
-      specAtual.targetMode === 'estagiario_unico'
+      target === 'estagiario_unico'
         ? estSel?.curso || 'Estagiário'
-        : specAtual.targetMode === 'apenado_unico'
+        : target === 'apenado_unico'
           ? 'Prestador de Serviços à Comunidade'
           : candidatoSelecionado?.cargoNome || '';
     const secretariaAlvo =
@@ -653,12 +968,14 @@ export function DocumentStudioPanel({
       dataDocumento: custom.dataEmissaoIso,
       conteudoTexto: docAtual.textoSei,
       dadosEstruturados: {
-        tipoMovimentacao: specAtual.tituloCurto,
+        tipoMovimentacao: usandoFormularioBlocos
+          ? blueprintAtivo.nomeModelo
+          : specAtual.tituloCurto,
         lotacao: secretariaAlvo,
         vinculo:
-          specAtual.categoria === 'estagios_relatorios'
+          target === 'estagiario_unico' || target === 'estagiarios_relatorio'
             ? 'Estagiário (Lei 11.788/2008)'
-            : specAtual.categoria === 'apenados_expedientes'
+            : target === 'apenado_unico'
               ? 'Prestação de Serviços à Comunidade (TJ-RJ)'
               : 'Servidor / Candidato PMRC',
       },
@@ -797,32 +1114,77 @@ export function DocumentStudioPanel({
         </div>
       )}
 
-      {/* Faixa de Categorias + Pacotes ZIP em 1 Clique */}
+      {/* Faixa de Categorias + Editor Avançado + Pacotes ZIP em 1 Clique */}
       <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-3">
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 pb-3">
-          {CATEGORIAS_PMRC_DOCS.map((cat) => {
-            const active = categoria === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => {
-                  setCategoria(cat.id);
-                  if (cat.id !== 'todos') {
-                    const primeiro = CATALOGO_FORMULARIOS_PMRC.find((m) => m.categoria === cat.id);
-                    if (primeiro) setFormId(primeiro.id);
-                  }
-                }}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-blue-900 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {cat.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {CATEGORIAS_PMRC_DOCS.map((cat) => {
+              const active = categoria === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => {
+                    setCategoria(cat.id);
+                    setEditorAberto(false);
+                    if (cat.id !== 'todos') {
+                      const primeiro = CATALOGO_FORMULARIOS_PMRC.find((m) => m.categoria === cat.id);
+                      if (primeiro) handleSelecionarFormularioOficial(primeiro.id);
+                    }
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-blue-900 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                setCategoria('meus_formularios');
+                setEditorAberto(false);
+              }}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                categoria === 'meus_formularios'
+                  ? 'bg-blue-900 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              Meus Formulários ({modelosSalvos.length})
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleAbrirEditorOficial}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                editorAberto && editorMode === 'oficial'
+                  ? 'bg-blue-900 text-white border-blue-900'
+                  : 'bg-white text-blue-950 border-blue-300 hover:bg-blue-50'
+              }`}
+            >
+              <PenLine className="w-3.5 h-3.5" />
+              Editor Avançado
+            </button>
+            <button
+              type="button"
+              onClick={handleCriarNovoFormulario}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                editorAberto && editorMode === 'blocos'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
+              }`}
+            >
+              <FilePlus2 className="w-3.5 h-3.5" />
+              Novo Formulário
+            </button>
+          </div>
         </div>
 
         {/* Barra de Pacotes ZIP 1-Clique */}
@@ -856,15 +1218,44 @@ export function DocumentStudioPanel({
         </div>
       </div>
 
-      {/* Layout Split-Screen: Esquerda (Catálogo + Dados + Campos) | Direita (Visualizador PDF Live) */}
+      {/* Layout Split-Screen: Esquerda (Catálogo/Seletor/Campos OU Editor Avançado) | Direita (Visualizador PDF Live) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        {/* COLUNA ESQUERDA — CONTROLE E SELEÇÃO */}
-        <div className="xl:col-span-5 space-y-4">
-          {/* 1. Catálogo de Modelos */}
+        {/* COLUNA ESQUERDA — CONTROLE E SELEÇÃO OU EDITOR AVANÇADO */}
+        <div className={editorAberto ? 'xl:col-span-6 space-y-3' : 'xl:col-span-5 space-y-4'}>
+          {editorAberto ? (
+            <DocumentAdvancedEditor
+              mode={editorMode}
+              onChangeMode={handleAlterarModoEditor}
+              onClose={() => setEditorAberto(false)}
+              tituloFormularioOficial={specAtual.titulo}
+              textoOriginalOficial={textoOriginalOficial || docAtual?.textoSei || ''}
+              overrides={visualOverrides}
+              onChangeOverrides={setVisualOverrides}
+              onResetOverrides={() => {
+                setVisualOverrides(criarVisualOverridesPadrao());
+                onNotify('info', 'Layout e conteúdo originais do formulário oficial restaurados.');
+              }}
+              onClonarOficialParaBlocos={handleClonarOficialParaBlocos}
+              onSalvarVarianteOficial={handleSalvarVarianteOficial}
+              blueprint={blueprintAtivo}
+              onChangeBlueprint={setBlueprintAtivo}
+              onAplicarStarter={handleAplicarStarter}
+              onSalvarFormularioBlocos={handleSalvarFormularioBlocos}
+              modeloSalvoAtivoId={modeloSalvoAtivoId}
+              modelosSalvos={modelosSalvos}
+              onAbrirModeloSalvo={(m) => handleAbrirModeloSalvo(m, true)}
+              onExcluirModeloSalvo={handleExcluirModeloSalvo}
+              salvandoModelo={salvandoModelo}
+            />
+          ) : (
+            <>
+          {/* 1. Catálogo de Modelos (Oficiais ou Meus Formulários Salvos) */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-800 uppercase tracking-wide">
-                1. Modelo Oficial ({modelosFiltrados.length})
+                {categoria === 'meus_formularios'
+                  ? `1. Meus Formulários Salvos (${modelosSalvosFiltrados.length})`
+                  : `1. Modelo Oficial (${modelosFiltrados.length})`}
               </span>
               <div className="relative w-48">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -878,48 +1269,134 @@ export function DocumentStudioPanel({
               </div>
             </div>
             <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
-              {modelosFiltrados.map((m) => {
-                const selected = m.id === formId;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setFormId(m.id)}
-                    className={`w-full text-left px-3.5 py-2.5 transition-colors flex items-start justify-between gap-2 ${
-                      selected
-                        ? 'bg-blue-50/90 border-l-4 border-l-blue-900'
-                        : 'hover:bg-slate-50 border-l-4 border-l-transparent'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p
-                        className={`text-xs font-semibold truncate ${
-                          selected ? 'text-blue-950' : 'text-slate-900'
+              {categoria === 'meus_formularios' ? (
+                <>
+                  {modelosSalvosFiltrados.map((m) => {
+                    const parsed = interpretarTemplateAvancado(m);
+                    const selected = modeloSalvoAtivoId === (m.id || m.codigo);
+                    return (
+                      <div
+                        key={m.id || m.codigo}
+                        className={`px-3.5 py-2.5 transition-colors flex items-center justify-between gap-2 ${
+                          selected ? 'bg-blue-50/90' : 'hover:bg-slate-50'
                         }`}
                       >
-                        {m.titulo}
+                        <button
+                          type="button"
+                          onClick={() => handleAbrirModeloSalvo(m, false)}
+                          className="text-left min-w-0 flex-1"
+                        >
+                          <p
+                            className={`text-xs font-semibold truncate ${
+                              selected ? 'text-blue-950' : 'text-slate-900'
+                            }`}
+                          >
+                            {m.titulo}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                            {parsed?.modo === 'variante_oficial'
+                              ? 'Variante Oficial (design preservado)'
+                              : 'Formulário Estruturado PMRC'}{' '}
+                            · {m.modulo} · v{m.versao || 1}
+                          </p>
+                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleAbrirModeloSalvo(m, true)}
+                            className="px-2 py-1 text-[11px] font-medium text-blue-900 hover:bg-blue-100 rounded"
+                            title="Abrir no Editor Avançado"
+                          >
+                            Editar
+                          </button>
+                          {m.id &&
+                            (confirmExcluirSalvoId === m.id ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void handleExcluirModeloSalvo(m);
+                                  setConfirmExcluirSalvoId(null);
+                                }}
+                                className="px-2 py-1 text-[10px] font-semibold bg-rose-600 text-white rounded"
+                              >
+                                Confirmar
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmExcluirSalvoId(m.id!)}
+                                className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                                title="Excluir formulário"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {modelosSalvosFiltrados.length === 0 && (
+                    <div className="p-5 text-center space-y-2">
+                      <p className="text-xs text-slate-500">
+                        Nenhum formulário personalizado salvo ainda.
                       </p>
-                      <p className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">
-                        {m.descricao}
-                      </p>
+                      <button
+                        type="button"
+                        onClick={handleCriarNovoFormulario}
+                        className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-950 rounded-lg inline-flex items-center gap-1.5"
+                      >
+                        <FilePlus2 className="w-3.5 h-3.5" />
+                        Criar Primeiro Formulário
+                      </button>
                     </div>
-                    <span className="text-[10px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded shrink-0">
-                      {m.paginasEstimadas}
-                    </span>
-                  </button>
-                );
-              })}
-              {modelosFiltrados.length === 0 && (
-                <p className="p-4 text-xs text-center text-slate-500">
-                  Nenhum modelo encontrado para "{buscaModelo}".
-                </p>
+                  )}
+                </>
+              ) : (
+                <>
+                  {modelosFiltrados.map((m) => {
+                    const selected = !usandoFormularioBlocos && m.id === formId;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => handleSelecionarFormularioOficial(m.id)}
+                        className={`w-full text-left px-3.5 py-2.5 transition-colors flex items-start justify-between gap-2 ${
+                          selected
+                            ? 'bg-blue-50/90 border-l-4 border-l-blue-900'
+                            : 'hover:bg-slate-50 border-l-4 border-l-transparent'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p
+                            className={`text-xs font-semibold truncate ${
+                              selected ? 'text-blue-950' : 'text-slate-900'
+                            }`}
+                          >
+                            {m.titulo}
+                          </p>
+                          <p className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">
+                            {m.descricao}
+                          </p>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded shrink-0">
+                          {m.paginasEstimadas}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {modelosFiltrados.length === 0 && (
+                    <p className="p-4 text-xs text-center text-slate-500">
+                      Nenhum modelo encontrado para "{buscaModelo}".
+                    </p>
+                  )}
+                </>
               )}
             </div>
           </div>
 
           {/* 2. Seletor Adaptativo Inteligente (Candidato / Convocação / Lote / Estagiário / Apenado) */}
           <DocumentSmartSelector
-            specAtual={specAtual}
+            specAtual={specParaSeletor}
             candidatos={candidatos}
             solicitacoes={solicitacoes}
             candidatoId={candidatoId}
@@ -942,7 +1419,7 @@ export function DocumentStudioPanel({
             baseCompletaCarregada={baseCompletaCarregada}
           />
 
-          {/* 3. Personalizar Campos Específicos do Documento */}
+          {/* 3. Personalizar Campos Específicos do Documento + Atalho Editor Avançado */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <button
               type="button"
@@ -951,7 +1428,7 @@ export function DocumentStudioPanel({
             >
               <span className="text-xs font-semibold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
                 <SlidersHorizontal className="w-3.5 h-3.5 text-blue-900" />
-                3. Personalizar Campos &amp; Assinaturas
+                3. Personalizar Campos, Conteúdo &amp; Assinaturas
               </span>
               {mostrarCamposAvancados ? (
                 <ChevronUp className="w-4 h-4 text-slate-500" />
@@ -961,6 +1438,47 @@ export function DocumentStudioPanel({
             </button>
 
             <div className="p-4 space-y-3 border-t border-slate-100">
+              {/* Faixa contextual de acesso ao Editor Avançado (sem perder o estilo atual) */}
+              <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900">
+                    {usandoFormularioBlocos
+                      ? `Formulário personalizado: ${blueprintAtivo.nomeModelo}`
+                      : temVisualOverridesAtivos(visualOverrides)
+                        ? 'Personalização ativa no formulário oficial'
+                        : 'Editar conteúdo, estilo ou criar novo formulário'}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {usandoFormularioBlocos
+                      ? 'Edite blocos, tabelas, variáveis vivas e salve na biblioteca da equipe.'
+                      : 'Corrija trechos, cabeçalho, cores e cláusulas preservando 100% do layout atual.'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {!usandoFormularioBlocos && temVisualOverridesAtivos(visualOverrides) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVisualOverrides(criarVisualOverridesPadrao());
+                        onNotify('info', 'Padrão oficial restaurado.');
+                      }}
+                      className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Restaurar
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleAbrirEditorOficial}
+                    className="px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-950 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <PenLine className="w-3.5 h-3.5" />
+                    Abrir Editor Avançado
+                  </button>
+                </div>
+              </div>
+
               {/* Campos rápidos sempre visíveis conforme tipo do formulário */}
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
@@ -1488,10 +2006,12 @@ export function DocumentStudioPanel({
               )}
             </div>
           </div>
+            </>
+          )}
         </div>
 
         {/* COLUNA DIREITA — VISUALIZADOR DE PDF LIVE NA TELA */}
-        <div className="xl:col-span-7 xl:sticky xl:top-4">
+        <div className={editorAberto ? 'xl:col-span-6 xl:sticky xl:top-4' : 'xl:col-span-7 xl:sticky xl:top-4'}>
           <PdfOnScreenViewer
             blob={docAtual?.blob ?? null}
             nomeArquivo={docAtual?.nomeArquivo ?? 'documento_pmrc.pdf'}

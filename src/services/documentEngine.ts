@@ -244,39 +244,120 @@ export function baixarBlob(blob: Blob, nomeArquivo: string): void {
 // 3. GERADOR GENÉRICO DE PDF OFICIAL (Ofícios, Memorandos, Despachos, Termos)
 // =============================================================================
 
-export async function gerarPdfTextoOficial(params: {
+export interface ParametrosPdfTextoOficial {
   titulo: string;
   subtitulo?: string;
   corpo: string;
   config?: ConfigInstitucionalDoc;
-}): Promise<Blob> {
-  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  orientacao?: 'portrait' | 'landscape';
+  incluirAssinatura?: boolean;
+  assinanteNome?: string;
+  assinanteCargo?: string;
+  assinanteMatricula?: string;
+  dataExtenso?: string;
+}
+
+export async function gerarPdfTextoOficialComMetadados(
+  params: ParametrosPdfTextoOficial
+): Promise<{ blob: Blob; paginas: number }> {
+  const doc = new jsPDF({
+    orientation: params.orientacao ?? 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
   let y = await aplicarCabecalhoPMRC(doc, params.titulo, params.subtitulo, params.config);
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10.5);
-  doc.setTextColor(15, 23, 42);
+  const maxWidth = pageWidth - 32;
 
   const paragrafos = params.corpo.split('\n');
   for (const linha of paragrafos) {
     const texto = linha.trim();
     if (!texto) {
-      y += 4;
+      y += 3.8;
       continue;
     }
-    const wrapped = doc.splitTextToSize(texto, pageWidth - 32);
-    if (y + wrapped.length * 5.2 > pageHeight - 22) {
+
+    const ehTituloSecao = texto.startsWith('## ') || (/^\*\*[^*]+\*\*$/.test(texto) && texto.length < 110);
+    const limpo = texto.replace(/^##\s+/, '').replace(/^\*\*([^*]+)\*\*$/, '$1');
+
+    if (ehTituloSecao) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      doc.setTextColor(30, 58, 138);
+    } else {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10.5);
+      doc.setTextColor(15, 23, 42);
+    }
+
+    const wrapped = doc.splitTextToSize(limpo, maxWidth);
+    const alturaBloco = wrapped.length * 5.2 + (ehTituloSecao ? 2.5 : 1.5);
+    if (y + alturaBloco > pageHeight - 22) {
       doc.addPage();
       y = 20;
     }
     doc.text(wrapped, 16, y);
-    y += wrapped.length * 5.2 + 1.5;
+    y += alturaBloco;
+  }
+
+  if (params.incluirAssinatura) {
+    const espacoNecessario = 38;
+    if (y + espacoNecessario > pageHeight - 18) {
+      doc.addPage();
+      y = 24;
+    } else {
+      y += 8;
+    }
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text(params.dataExtenso || formatarDataExtensoPTBR(), pageWidth - 16, y, {
+      align: 'right',
+    });
+
+    const sigY = y + 20;
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.35);
+    doc.line(pageWidth / 2 - 42, sigY, pageWidth / 2 + 42, sigY);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      params.assinanteNome ||
+        params.config?.assinanteDiretorNome ||
+        DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorNome,
+      pageWidth / 2,
+      sigY + 5,
+      { align: 'center' }
+    );
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    const cargoLinha = [
+      params.assinanteCargo ||
+        params.config?.assinanteDiretorCargo ||
+        DADOS_INSTITUCIONAIS_PADRAO.assinanteDiretorCargo,
+      params.assinanteMatricula ? `Mat. ${params.assinanteMatricula}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    doc.text(cargoLinha, pageWidth / 2, sigY + 9.5, { align: 'center' });
   }
 
   aplicarRodapePMRC(doc);
-  return doc.output('blob');
+  return {
+    blob: doc.output('blob'),
+    paginas: doc.getNumberOfPages(),
+  };
+}
+
+export async function gerarPdfTextoOficial(params: ParametrosPdfTextoOficial): Promise<Blob> {
+  const res = await gerarPdfTextoOficialComMetadados(params);
+  return res.blob;
 }
 
 // =============================================================================

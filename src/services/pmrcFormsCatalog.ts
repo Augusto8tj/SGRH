@@ -3,7 +3,10 @@ import { formatarCPF } from './domainRules.ts';
 import { gerarPdfConcursoPmrc } from './pmrcPdfConcursos.ts';
 import { gerarPdfEstagioOuApenadoPmrc } from './pmrcPdfEstagiosApenados.ts';
 import {
+  aplicarSubstituicoesEmTexto,
+  executarComOverridesVisuais,
   sanitizarNomeArquivo,
+  temVisualOverridesAtivos,
   type PmrcFormCategory,
   type PmrcFormContext,
   type PmrcFormId,
@@ -569,13 +572,43 @@ export async function gerarDocumentoPmrc(
   formId: PmrcFormId,
   ctx: PmrcFormContext
 ): Promise<PmrcGeneratedDoc> {
-  const resConcurso = await gerarPdfConcursoPmrc(formId, ctx);
-  if (resConcurso) return resConcurso;
+  const res = await executarComOverridesVisuais(
+    ctx.visualOverrides,
+    ctx.fotoCandidatoDataUrl,
+    async () => {
+      const resConcurso = await gerarPdfConcursoPmrc(formId, ctx);
+      if (resConcurso) return resConcurso;
 
-  const resEstagioApenado = await gerarPdfEstagioOuApenadoPmrc(formId, ctx);
-  if (resEstagioApenado) return resEstagioApenado;
+      const resEstagioApenado = await gerarPdfEstagioOuApenadoPmrc(formId, ctx);
+      if (resEstagioApenado) return resEstagioApenado;
 
-  throw new Error(`Formulário "${formId}" não encontrado no motor de documentos PMRC.`);
+      throw new Error(`Formulário "${formId}" não encontrado no motor de documentos PMRC.`);
+    }
+  );
+
+  const ov = ctx.visualOverrides;
+  if (!temVisualOverridesAtivos(ov) || !ov) return res;
+
+  const tituloFinal = ov.tituloCustom?.trim() || aplicarSubstituicoesEmTexto(res.titulo, ov.substituicoesTexto);
+  const subtituloFinal =
+    ov.subtituloCustom?.trim() || aplicarSubstituicoesEmTexto(res.subtitulo, ov.substituicoesTexto);
+  let textoSeiFinal = aplicarSubstituicoesEmTexto(res.textoSei, ov.substituicoesTexto);
+  if (ov.notaAdicionalCorpo?.trim()) {
+    const tituloAd = ov.notaAdicionalTitulo?.trim() || 'OBSERVAÇÕES E CLÁUSULAS COMPLEMENTARES';
+    textoSeiFinal = `${textoSeiFinal}\n\n${tituloAd.toUpperCase()}\n${ov.notaAdicionalCorpo.trim()}`;
+  }
+  const nomeArquivoFinal = ov.tituloCustom?.trim()
+    ? `${sanitizarNomeArquivo(ov.tituloCustom.trim())}.pdf`
+    : res.nomeArquivo;
+
+  return {
+    ...res,
+    titulo: tituloFinal,
+    subtitulo: subtituloFinal,
+    textoSei: textoSeiFinal,
+    nomeArquivo: nomeArquivoFinal,
+    paginas: ov.notaAdicionalCorpo?.trim() ? res.paginas + 1 : res.paginas,
+  };
 }
 
 // =============================================================================

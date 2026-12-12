@@ -2405,6 +2405,12 @@ export async function salvarModeloDocumento(
   return id;
 }
 
+export async function excluirModeloDocumento(templateId: string): Promise<void> {
+  exigirUsuarioAutenticado();
+  await gasDeleteRecord('document_templates', templateId);
+  invalidateRepoCache('document_templates');
+}
+
 export async function inicializarBaseInstitucional(anoAtual = new Date().getFullYear()): Promise<{
   jaInicializado: boolean;
   itensCriados: number;
