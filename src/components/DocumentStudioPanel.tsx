@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CheckSquare,
   ChevronDown,
   ChevronUp,
   FileArchive,
@@ -9,8 +8,6 @@ import {
   Loader2,
   Search,
   SlidersHorizontal,
-  Square,
-  Users,
   X,
 } from 'lucide-react';
 import type {
@@ -24,17 +21,20 @@ import type {
   FrequenciaApenado,
   LancamentoFolhaEstagio,
   ModuloRH,
+  SolicitacaoPleito,
   TutorEstagio,
 } from '../types/database.ts';
 import {
   emitirDocumentoComVinculoCandidato,
   listarApenados,
+  listarCandidatos,
   listarCargosVagas,
   listarContratosEstagiario,
   listarEstagiarios,
   listarFolhasEstagio,
   listarFrequenciasApenado,
   listarLancamentosFolha,
+  listarSolicitacoes,
   listarTutores,
   obterCandidatosCacheCompletoLocal,
   registrarAuditoriaLGPD,
@@ -68,7 +68,8 @@ import {
 import { useDrivePhotos } from '../contexts/DrivePhotosContext.tsx';
 import { PdfOnScreenViewer, PdfPreviewModal } from './PdfOnScreenViewer.tsx';
 import { HelpTooltip } from './HelpTooltip.tsx';
-import { formatarMoedaBRL, nomeMesPTBR } from '../services/domainRules.ts';
+import { DocumentSmartSelector } from './DocumentSmartSelector.tsx';
+import { formatarMoedaBRL } from '../services/domainRules.ts';
 
 interface DocumentStudioPanelProps {
   candidatosIniciais: Candidato[];
@@ -106,9 +107,10 @@ export function DocumentStudioPanel({
 
   // Registros do sistema (carregados sob demanda conforme categoria)
   const [candidatos, setCandidatos] = useState<Candidato[]>(candidatosIniciais);
+  const [solicitacoes, setSolicitacoes] = useState<SolicitacaoPleito[]>([]);
   const [cargos, setCargos] = useState<CargoVaga[]>([]);
-  const [buscaCandidato, setBuscaCandidato] = useState('');
-  const [buscaEstagiario, setBuscaEstagiario] = useState('');
+  const [carregandoTodosCandidatos, setCarregandoTodosCandidatos] = useState(false);
+  const [baseCompletaCarregada, setBaseCompletaCarregada] = useState(false);
   const [candidatoId, setCandidatoId] = useState<string>(candidatosIniciais[0]?.id || '');
   const [loteCandidatoIds, setLoteCandidatoIds] = useState<string[]>(
     candidatosIniciais.slice(0, 5).map((c) => c.id || '').filter(Boolean)
@@ -140,14 +142,34 @@ export function DocumentStudioPanel({
   const [exportandoJson, setExportandoJson] = useState(false);
   const [gerandoKitId, setGerandoKitId] = useState<PmrcZipKitId | null>(null);
 
-  // Carrega tabela de cargos (para preenchimento automático de salário em Conta-Salário Servidor)
+  // Carrega tabela de cargos e pleitos/memorandos (para preenchimento e filtragem cruzada)
   useEffect(() => {
-    void listarCargosVagas(250)
-      .then(setCargos)
+    void Promise.all([listarCargosVagas(250), listarSolicitacoes(undefined, 250)])
+      .then(([cgs, sols]) => {
+        setCargos(cgs);
+        setSolicitacoes(sols);
+      })
       .catch(() => {
         // silencioso
       });
   }, []);
+
+  async function handleCarregarBaseCompletaCandidatos() {
+    if (carregandoTodosCandidatos || baseCompletaCarregada) return;
+    setCarregandoTodosCandidatos(true);
+    try {
+      const todos = await listarCandidatos(8000);
+      if (todos.length > 0) {
+        setCandidatos(todos);
+        setBaseCompletaCarregada(true);
+        onNotify('info', `Base completa carregada no compositor (${todos.length} candidatos).`);
+      }
+    } catch {
+      onNotify('erro', 'Não foi possível carregar a lista completa de candidatos.');
+    } finally {
+      setCarregandoTodosCandidatos(false);
+    }
+  }
 
   // Aplica intenção de deep-link vinda de outras páginas do sistema
   useEffect(() => {
@@ -233,6 +255,7 @@ export function DocumentStudioPanel({
     void obterCandidatosCacheCompletoLocal().then((full) => {
       if (full && full.length > candidatosIniciais.length) {
         setCandidatos(full);
+        setBaseCompletaCarregada(true);
       }
     });
   }, [candidatosIniciais]);
@@ -420,54 +443,6 @@ export function DocumentStudioPanel({
     });
   }, [categoria, buscaModelo]);
 
-  // Candidatos filtrados no seletor
-  const candidatosFiltrados = useMemo(() => {
-    const termo = buscaCandidato.trim().toLowerCase();
-    if (!termo) return candidatos.slice(0, 80);
-    return candidatos
-      .filter(
-        (c) =>
-          c.nome.toLowerCase().includes(termo) ||
-          c.cargoNome.toLowerCase().includes(termo) ||
-          c.cpf.includes(termo.replace(/\D/g, '')) ||
-          (c.editalCodigo || '').toLowerCase().includes(termo)
-      )
-      .slice(0, 80);
-  }, [candidatos, buscaCandidato]);
-
-  // Secretarias e Supervisores únicos para filtros de Estágios
-  const secretariasEstagio = useMemo(
-    () =>
-      Array.from(new Set(estagiarios.map((e) => e.secretaria).filter(Boolean))).sort((a, b) =>
-        a.localeCompare(b)
-      ),
-    [estagiarios]
-  );
-
-  const supervisoresEstagio = useMemo(() => {
-    const nomes = new Set<string>();
-    estagiarios.forEach((e) => {
-      if (e.tutorNome) nomes.add(e.tutorNome);
-    });
-    tutores.forEach((t) => {
-      if (t.nome) nomes.add(t.nome);
-    });
-    return Array.from(nomes).sort((a, b) => a.localeCompare(b));
-  }, [estagiarios, tutores]);
-
-  const estagiariosFiltrados = useMemo(() => {
-    const termo = buscaEstagiario.trim().toLowerCase();
-    if (!termo) return estagiarios;
-    return estagiarios.filter(
-      (e) =>
-        e.nome.toLowerCase().includes(termo) ||
-        (e.curso || '').toLowerCase().includes(termo) ||
-        (e.secretaria || '').toLowerCase().includes(termo) ||
-        (e.inscricaoCiee || '').toLowerCase().includes(termo) ||
-        e.cpf.includes(termo.replace(/\D/g, ''))
-    );
-  }, [estagiarios, buscaEstagiario]);
-
   // Salário automático do cargo do candidato (sugestão para Conta-Salário Servidor)
   const salarioSugeridoCandidato = useMemo(() => {
     if (!candidatoSelecionado) return '';
@@ -541,12 +516,6 @@ export function DocumentStudioPanel({
       clearTimeout(timer);
     };
   }, [formId, contextoAtual]);
-
-  function toggleLoteCandidato(id: string) {
-    setLoteCandidatoIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
-  }
 
   async function handleCopiarSeiAtual() {
     if (!docAtual) return;
@@ -948,327 +917,30 @@ export function DocumentStudioPanel({
             </div>
           </div>
 
-          {/* 2. Vínculo com Dados Reais (Candidato / Lote / Estagiário / Apenado) */}
-          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5 text-blue-900" />
-                2. Dados Preenchidos Automaticamente
-              </span>
-              <span className="text-[11px] font-mono text-slate-500">
-                {specAtual.orientacao === 'paisagem' ? 'A4 Paisagem' : 'A4 Retrato'}
-              </span>
-            </div>
-
-            {/* MODO CANDIDATO ÚNICO */}
-            {specAtual.targetMode === 'candidato_unico' && (
-              <div className="space-y-2.5">
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    value={buscaCandidato}
-                    onChange={(e) => setBuscaCandidato(e.target.value)}
-                    placeholder="Buscar candidato por nome, CPF ou cargo..."
-                    className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                  />
-                </div>
-                <select
-                  value={candidatoSelecionado?.id || ''}
-                  onChange={(e) => setCandidatoId(e.target.value)}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white font-medium text-slate-800"
-                >
-                  {candidatosFiltrados.length === 0 && (
-                    <option value="">Modelo em branco (nenhum candidato encontrado)</option>
-                  )}
-                  {candidatosFiltrados.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.nome} — {c.cargoNome} ({c.cpfMascarado})
-                    </option>
-                  ))}
-                </select>
-                {candidatoSelecionado && (
-                  <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                    <span>
-                      <strong>Edital:</strong> {candidatoSelecionado.editalCodigo || '—'}
-                      {candidatoSelecionado.posicaoAmpla ? ` • ${candidatoSelecionado.posicaoAmpla}º Geral` : ''}
-                      {candidatoSelecionado.posicaoCotaRacial ? ` • ${candidatoSelecionado.posicaoCotaRacial}º Cota` : ''}
-                    </span>
-                    {specAtual.camposRelevantes.includes('foto_3x4') && (
-                      <label className="inline-flex items-center gap-1.5 text-blue-900 font-medium cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={custom.incluirFotoDrive}
-                          onChange={(e) =>
-                            setCustom((prev) => ({ ...prev, incluirFotoDrive: e.target.checked }))
-                          }
-                          className="rounded border-slate-300"
-                        />
-                        Foto 3x4 do Drive
-                      </label>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* MODO LOTE DE CANDIDATOS */}
-            {specAtual.targetMode === 'candidatos_lote' && (
-              <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="text-xs text-slate-600">
-                    <strong>{candidatosDoLote.length}</strong> selecionado(s) para o lote
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setLoteCandidatoIds(
-                          candidatos
-                            .filter((c) => c.convocado || c.status === 'convocado')
-                            .slice(0, 25)
-                            .map((c) => c.id || '')
-                            .filter(Boolean)
-                        )
-                      }
-                      className="px-2 py-1 text-[11px] font-medium bg-blue-50 text-blue-900 hover:bg-blue-100 rounded"
-                    >
-                      Convocados
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setLoteCandidatoIds(
-                          candidatos
-                            .filter(
-                              (c) =>
-                                c.status === 'desistente' ||
-                                c.status === 'nao_compareceu' ||
-                                c.naoCompareceu
-                            )
-                            .slice(0, 25)
-                            .map((c) => c.id || '')
-                            .filter(Boolean)
-                        )
-                      }
-                      className="px-2 py-1 text-[11px] font-medium bg-amber-50 text-amber-900 hover:bg-amber-100 rounded"
-                    >
-                      Desist./Ausentes
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLoteCandidatoIds([])}
-                      className="px-2 py-1 text-[11px] font-medium bg-slate-100 text-slate-600 hover:bg-slate-200 rounded"
-                    >
-                      Limpar
-                    </button>
-                  </div>
-                </div>
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    value={buscaCandidato}
-                    onChange={(e) => setBuscaCandidato(e.target.value)}
-                    placeholder="Buscar para adicionar ao lote..."
-                    className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                  />
-                </div>
-                <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
-                  {candidatosFiltrados.slice(0, 35).map((c) => {
-                    const checked = Boolean(c.id && loteCandidatoIds.includes(c.id));
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => c.id && toggleLoteCandidato(c.id)}
-                        className={`w-full px-2.5 py-1.5 text-left text-xs flex items-center gap-2 ${
-                          checked ? 'bg-blue-50/70 text-blue-950' : 'hover:bg-slate-50 text-slate-700'
-                        }`}
-                      >
-                        {checked ? (
-                          <CheckSquare className="w-3.5 h-3.5 text-blue-900 shrink-0" />
-                        ) : (
-                          <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        )}
-                        <span className="font-medium truncate flex-1">{c.nome}</span>
-                        <span className="text-[10px] text-slate-500 truncate max-w-[110px]">
-                          {c.cargoNome}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* MODO ESTAGIÁRIO ÚNICO OU RELATÓRIO DE ESTÁGIOS */}
-            {(specAtual.targetMode === 'estagiario_unico' ||
-              specAtual.targetMode === 'estagiarios_relatorio') && (
-              <div className="space-y-2.5">
-                {specAtual.camposRelevantes.includes('competencia_estagio') && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                        Mês competência
-                      </label>
-                      <select
-                        value={custom.mesCompetencia}
-                        onChange={(e) =>
-                          setCustom((prev) => ({ ...prev, mesCompetencia: Number(e.target.value) }))
-                        }
-                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                      >
-                        {Array.from({ length: 12 }, (_, idx) => (
-                          <option key={idx + 1} value={idx + 1}>
-                            {String(idx + 1).padStart(2, '0')} — {nomeMesPTBR(idx + 1)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Ano</label>
-                      <input
-                        type="number"
-                        value={custom.anoCompetencia}
-                        onChange={(e) =>
-                          setCustom((prev) => ({ ...prev, anoCompetencia: Number(e.target.value) }))
-                        }
-                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {specAtual.targetMode === 'estagiario_unico' && (
-                  <div className="space-y-2">
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        value={buscaEstagiario}
-                        onChange={(e) => setBuscaEstagiario(e.target.value)}
-                        placeholder="Filtrar estagiário por nome, curso, CIEE ou CPF..."
-                        className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                        {formId === 'folha_frequencia_estagiario'
-                          ? 'Estagiário (ou gere em lote por Secretaria)'
-                          : 'Estagiário selecionado'}
-                      </label>
-                      <select
-                        value={estagiarioId}
-                        onChange={(e) => setEstagiarioId(e.target.value)}
-                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-medium text-slate-800"
-                      >
-                        {formId === 'folha_frequencia_estagiario' && (
-                          <option value="">
-                            ★ TODOS OS ATIVOS DA SECRETARIA EM LOTE (1 pág/estagiário)
-                          </option>
-                        )}
-                        {estagiariosFiltrados.length === 0 && (
-                          <option value="">Nenhum estagiário encontrado</option>
-                        )}
-                        {estagiariosFiltrados.map((est) => (
-                          <option key={est.id} value={est.id}>
-                            {est.nome} — {est.curso || est.secretaria} ({est.status})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                )}
-
-                {specAtual.camposRelevantes.includes('filtros_estagio') && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                        Filtrar Secretaria
-                      </label>
-                      <select
-                        value={custom.filtroSecretariaEstagio}
-                        onChange={(e) =>
-                          setCustom((prev) => ({ ...prev, filtroSecretariaEstagio: e.target.value }))
-                        }
-                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                      >
-                        <option value="">Todas as Secretarias ({secretariasEstagio.length})</option>
-                        {secretariasEstagio.map((s) => (
-                          <option key={s} value={s}>
-                            {s}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    {formId === 'relacao_estagiarios_supervisor' && (
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Filtrar Supervisor
-                        </label>
-                        <select
-                          value={custom.filtroSupervisorEstagio}
-                          onChange={(e) =>
-                            setCustom((prev) => ({
-                              ...prev,
-                              filtroSupervisorEstagio: e.target.value,
-                            }))
-                          }
-                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                        >
-                          <option value="">Todos os Supervisores</option>
-                          {supervisoresEstagio.map((sup) => (
-                            <option key={sup} value={sup}>
-                              {sup}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {specAtual.camposRelevantes.includes('lgpd_mascara') && (
-                  <div className="inline-flex items-center gap-1.5 pt-1">
-                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={custom.mascararCpfLgpd}
-                        onChange={(e) =>
-                          setCustom((prev) => ({ ...prev, mascararCpfLgpd: e.target.checked }))
-                        }
-                        className="rounded border-slate-300"
-                      />
-                      Mascarar CPF no relatório (LGPD — Portal da Transparência)
-                    </label>
-                    <HelpTooltip
-                      title="Mascaramento LGPD"
-                      text="Oculta dígitos do CPF (***.XXX.XXX-**) para relatórios destinados a publicação externa ou Portal da Transparência, conforme Lei nº 13.709/2018."
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* MODO APENADO / SERVIÇOS COMUNITÁRIOS */}
-            {specAtual.targetMode === 'apenado_unico' && (
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                  Prestador de Serviços à Comunidade (TJ-RJ)
-                </label>
-                <select
-                  value={apenadoId}
-                  onChange={(e) => setApenadoId(e.target.value)}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
-                >
-                  {apenados.length === 0 && <option value="">Modelo exemplo (nenhum cadastrado)</option>}
-                  {apenados.map((ap) => (
-                    <option key={ap.id} value={ap.id}>
-                      {ap.nome} — Proc. {ap.processoJudicial} ({ap.status})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
+          {/* 2. Seletor Adaptativo Inteligente (Candidato / Convocação / Lote / Estagiário / Apenado) */}
+          <DocumentSmartSelector
+            specAtual={specAtual}
+            candidatos={candidatos}
+            solicitacoes={solicitacoes}
+            candidatoId={candidatoId}
+            onSelectCandidato={setCandidatoId}
+            loteCandidatoIds={loteCandidatoIds}
+            onChangeLoteCandidatoIds={setLoteCandidatoIds}
+            estagiarios={estagiarios}
+            tutores={tutores}
+            folhas={folhas}
+            estagiarioId={estagiarioId}
+            onSelectEstagiario={setEstagiarioId}
+            apenados={apenados}
+            apenadoId={apenadoId}
+            onSelectApenado={setApenadoId}
+            custom={custom}
+            onUpdateCustom={(patch) => setCustom((prev) => ({ ...prev, ...patch }))}
+            onNotify={onNotify}
+            onCarregarBaseCompletaCandidatos={() => void handleCarregarBaseCompletaCandidatos()}
+            carregandoTodosCandidatos={carregandoTodosCandidatos}
+            baseCompletaCarregada={baseCompletaCarregada}
+          />
 
           {/* 3. Personalizar Campos Específicos do Documento */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">

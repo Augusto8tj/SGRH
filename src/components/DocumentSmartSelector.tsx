@@ -1,0 +1,1753 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  CheckSquare,
+  ChevronDown,
+  ChevronUp,
+  Filter,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Users,
+  X,
+} from 'lucide-react';
+import type {
+  Apenado,
+  Candidato,
+  Estagiario,
+  FolhaEstagio,
+  SolicitacaoPleito,
+  TutorEstagio,
+} from '../types/database.ts';
+import type { PmrcFormSpec } from '../services/pmrcFormsCatalog.ts';
+import type { PmrcFormCustomFields } from '../services/pmrcPdfPrimitives.ts';
+import { nomeMesPTBR } from '../services/domainRules.ts';
+import { HelpTooltip } from './HelpTooltip.tsx';
+
+type EscopoCandidato =
+  | 'todos'
+  | 'nome_cpf'
+  | 'convocacao'
+  | 'memorando'
+  | 'processo_sei'
+  | 'edital'
+  | 'cargo'
+  | 'secretaria';
+
+type EscopoEstagio =
+  | 'todos'
+  | 'nome_cpf'
+  | 'processo_sei'
+  | 'memorando'
+  | 'curso'
+  | 'secretaria'
+  | 'supervisor';
+
+type EscopoApenado =
+  | 'todos'
+  | 'nome_cpf'
+  | 'processo_sei'
+  | 'oficio'
+  | 'secretaria'
+  | 'vara';
+
+type QuickTagCandidato =
+  | 'convocados'
+  | 'compareceram'
+  | 'aptos_posse'
+  | 'doc_pendente'
+  | 'ausentes_desist'
+  | 'efetivos'
+  | 'temporarios'
+  | 'com_processo'
+  | 'com_foto';
+
+type QuickTagEstagio =
+  | 'ativos'
+  | 'remunerados'
+  | 'superior'
+  | 'medio_tecnico'
+  | 'teto_proximo'
+  | 'com_sei';
+
+type QuickTagApenado = 'ativos' | 'concluidos' | 'devolvidos_tj' | 'com_oficio_sei';
+
+interface DocumentSmartSelectorProps {
+  specAtual: PmrcFormSpec;
+  candidatos: Candidato[];
+  solicitacoes: SolicitacaoPleito[];
+  candidatoId: string;
+  onSelectCandidato: (id: string) => void;
+  loteCandidatoIds: string[];
+  onChangeLoteCandidatoIds: (ids: string[]) => void;
+  estagiarios: Estagiario[];
+  tutores: TutorEstagio[];
+  folhas: FolhaEstagio[];
+  estagiarioId: string;
+  onSelectEstagiario: (id: string) => void;
+  apenados: Apenado[];
+  apenadoId: string;
+  onSelectApenado: (id: string) => void;
+  custom: PmrcFormCustomFields;
+  onUpdateCustom: (patch: Partial<PmrcFormCustomFields>) => void;
+  onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
+  onCarregarBaseCompletaCandidatos?: () => void;
+  carregandoTodosCandidatos?: boolean;
+  baseCompletaCarregada?: boolean;
+}
+
+function norm(texto?: string | null): string {
+  return (texto || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function onlyDigits(texto?: string | null): string {
+  return (texto || '').replace(/\D/g, '');
+}
+
+const STATUS_CANDIDATO_LABEL: Record<string, string> = {
+  habilitado: 'Habilitado',
+  convocado: 'Convocado',
+  compareceu: 'Compareceu',
+  nao_compareceu: 'Não compareceu',
+  desistente: 'Desistente',
+  documentacao_pendente: 'Doc. pendente',
+  apto_posse: 'Apto p/ posse',
+  empossado: 'Empossado',
+  reclassificado: 'Reclassificado',
+  eliminado: 'Eliminado',
+};
+
+const QUICK_TAGS_CANDIDATO: Array<{ id: QuickTagCandidato; label: string }> = [
+  { id: 'convocados', label: 'Convocados' },
+  { id: 'compareceram', label: 'Compareceram' },
+  { id: 'aptos_posse', label: 'Aptos p/ posse' },
+  { id: 'doc_pendente', label: 'Doc. pendente' },
+  { id: 'ausentes_desist', label: 'Desist./Ausentes' },
+  { id: 'efetivos', label: 'Efetivos' },
+  { id: 'temporarios', label: 'Temporários' },
+  { id: 'com_processo', label: 'Com Processo/SEI' },
+  { id: 'com_foto', label: 'Com Foto' },
+];
+
+const QUICK_TAGS_ESTAGIO: Array<{ id: QuickTagEstagio; label: string }> = [
+  { id: 'ativos', label: 'Ativos' },
+  { id: 'remunerados', label: 'Remunerados' },
+  { id: 'superior', label: 'Superior' },
+  { id: 'medio_tecnico', label: 'Médio / Téc.' },
+  { id: 'teto_proximo', label: 'Teto ≥ 20m' },
+  { id: 'com_sei', label: 'Com SEI' },
+];
+
+const QUICK_TAGS_APENADO: Array<{ id: QuickTagApenado; label: string }> = [
+  { id: 'ativos', label: 'Em cumprimento' },
+  { id: 'concluidos', label: 'Horas concluídas' },
+  { id: 'devolvidos_tj', label: 'Devolvidos TJ' },
+  { id: 'com_oficio_sei', label: 'Com Ofício/SEI' },
+];
+
+export function DocumentSmartSelector({
+  specAtual,
+  candidatos,
+  solicitacoes,
+  candidatoId,
+  onSelectCandidato,
+  loteCandidatoIds,
+  onChangeLoteCandidatoIds,
+  estagiarios,
+  tutores,
+  folhas,
+  estagiarioId,
+  onSelectEstagiario,
+  apenados,
+  apenadoId,
+  onSelectApenado,
+  custom,
+  onUpdateCustom,
+  onNotify,
+  onCarregarBaseCompletaCandidatos,
+  carregandoTodosCandidatos = false,
+  baseCompletaCarregada = false,
+}: DocumentSmartSelectorProps) {
+  const inputBuscaRef = useRef<HTMLInputElement | null>(null);
+  const [mostrarFiltrosCombinaveis, setMostrarFiltrosCombinaveis] = useState(true);
+
+  // Busca unificada (adaptada ao tipo de documento)
+  const [termoBusca, setTermoBusca] = useState('');
+
+  // Escopos por domínio
+  const [escopoCand, setEscopoCand] = useState<EscopoCandidato>('todos');
+  const [escopoEst, setEscopoEst] = useState<EscopoEstagio>('todos');
+  const [escopoAp, setEscopoAp] = useState<EscopoApenado>('todos');
+
+  // Facetas combináveis — Candidatos / Convocações
+  const [filtroPleitoId, setFiltroPleitoId] = useState('');
+  const [filtroProcessoSei, setFiltroProcessoSei] = useState('');
+  const [filtroEdital, setFiltroEdital] = useState('');
+  const [filtroCargo, setFiltroCargo] = useState('');
+  const [filtroSecretariaCand, setFiltroSecretariaCand] = useState('');
+  const [filtroConvocacao, setFiltroConvocacao] = useState('');
+  const [tagsCand, setTagsCand] = useState<QuickTagCandidato[]>([]);
+
+  // Facetas combináveis — Estágios
+  const [filtroCursoEst, setFiltroCursoEst] = useState('');
+  const [filtroSeiEst, setFiltroSeiEst] = useState('');
+  const [filtroStatusEst, setFiltroStatusEst] = useState('');
+  const [tagsEst, setTagsEst] = useState<QuickTagEstagio[]>([]);
+
+  // Facetas combináveis — Apenados / Serviços Comunitários
+  const [filtroSecretariaAp, setFiltroSecretariaAp] = useState('');
+  const [filtroVaraAp, setFiltroVaraAp] = useState('');
+  const [tagsAp, setTagsAp] = useState<QuickTagApenado[]>([]);
+
+  const isModoCandidato =
+    specAtual.targetMode === 'candidato_unico' || specAtual.targetMode === 'candidatos_lote';
+  const isModoEstagio =
+    specAtual.targetMode === 'estagiario_unico' || specAtual.targetMode === 'estagiarios_relatorio';
+  const isModoApenado = specAtual.targetMode === 'apenado_unico';
+
+  // Atalho de teclado Alt+F para focar rapidamente o localizador do compositor
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.altKey && (e.key === 'f' || e.key === 'F')) {
+        e.preventDefault();
+        inputBuscaRef.current?.focus();
+        inputBuscaRef.current?.select();
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  // Indexação de Pleitos/Memorandos por processo/SEI/edital+secretaria para enriquecer candidatos
+  const pleitoById = useMemo(() => {
+    const map = new Map<string, SolicitacaoPleito>();
+    for (const s of solicitacoes) {
+      if (s.id) map.set(s.id, s);
+    }
+    return map;
+  }, [solicitacoes]);
+
+  const pleitoPorCandidato = useMemo(() => {
+    const map = new Map<string, SolicitacaoPleito>();
+    if (solicitacoes.length === 0) return map;
+
+    const porProc = new Map<string, SolicitacaoPleito>();
+    const porSei = new Map<string, SolicitacaoPleito>();
+    for (const s of solicitacoes) {
+      if (s.protocolo) porProc.set(norm(s.protocolo), s);
+      if (s.seiNup) porSei.set(norm(s.seiNup), s);
+    }
+
+    for (const c of candidatos) {
+      if (!c.id) continue;
+      const byProc = c.processoSolicitacao ? porProc.get(norm(c.processoSolicitacao)) : undefined;
+      if (byProc) {
+        map.set(c.id, byProc);
+        continue;
+      }
+      const bySei = c.seiNup ? porSei.get(norm(c.seiNup)) : undefined;
+      if (bySei) {
+        map.set(c.id, bySei);
+        continue;
+      }
+      if (c.editalCodigo && c.secretariaDestino) {
+        const matchEdSec = solicitacoes.find(
+          (s) =>
+            s.editalCodigo &&
+            norm(s.editalCodigo) === norm(c.editalCodigo) &&
+            norm(s.secretaria) === norm(c.secretariaDestino)
+        );
+        if (matchEdSec) map.set(c.id, matchEdSec);
+      }
+    }
+    return map;
+  }, [candidatos, solicitacoes]);
+
+  // Opções únicas para filtros combináveis — Candidatos
+  const opcoesCandidatos = useMemo(() => {
+    const editais = new Set<string>();
+    const cargos = new Set<string>();
+    const secretarias = new Set<string>();
+    const processos = new Set<string>();
+    const convocacoes = new Set<string>();
+
+    for (const s of solicitacoes) {
+      if (s.editalCodigo) editais.add(s.editalCodigo.trim());
+      if (s.secretaria) secretarias.add(s.secretaria.trim());
+      if (s.seiNup) processos.add(s.seiNup.trim());
+      if (s.protocolo) processos.add(s.protocolo.trim());
+    }
+    for (const c of candidatos) {
+      if (c.editalCodigo) editais.add(c.editalCodigo.trim());
+      if (c.cargoNome) cargos.add(c.cargoNome.trim());
+      if (c.secretariaDestino) secretarias.add(c.secretariaDestino.trim());
+      if (c.seiNup) processos.add(c.seiNup.trim());
+      if (c.processoSolicitacao) processos.add(c.processoSolicitacao.trim());
+      if (c.processoAdmissao) processos.add(c.processoAdmissao.trim());
+      if (c.numeracaoConvocacao) convocacoes.add(c.numeracaoConvocacao.trim());
+      if (c.eventoComparecimento) convocacoes.add(c.eventoComparecimento.trim());
+    }
+
+    return {
+      editais: Array.from(editais).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      cargos: Array.from(cargos).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      secretarias: Array.from(secretarias).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      processos: Array.from(processos).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      convocacoes: Array.from(convocacoes).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+    };
+  }, [candidatos, solicitacoes]);
+
+  // Opções únicas para filtros combináveis — Estágios
+  const opcoesEstagio = useMemo(() => {
+    const secretarias = new Set<string>();
+    const supervisores = new Set<string>();
+    const cursos = new Set<string>();
+    const processosSei = new Set<string>();
+
+    for (const e of estagiarios) {
+      if (e.secretaria) secretarias.add(e.secretaria.trim());
+      if (e.tutorNome) supervisores.add(e.tutorNome.trim());
+      if (e.curso) cursos.add(e.curso.trim());
+      if (e.seiNup) processosSei.add(e.seiNup.trim());
+    }
+    for (const t of tutores) {
+      if (t.nome) supervisores.add(t.nome.trim());
+      if (t.secretaria) secretarias.add(t.secretaria.trim());
+    }
+    for (const f of folhas) {
+      if (f.seiNup) processosSei.add(f.seiNup.trim());
+      if (f.numeroMemorando) processosSei.add(`Memo ${f.numeroMemorando} (${f.competencia})`);
+    }
+
+    return {
+      secretarias: Array.from(secretarias).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      supervisores: Array.from(supervisores).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      cursos: Array.from(cursos).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      processosSei: Array.from(processosSei).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+    };
+  }, [estagiarios, tutores, folhas]);
+
+  // Opções únicas para filtros combináveis — Apenados
+  const opcoesApenado = useMemo(() => {
+    const secretarias = new Set<string>();
+    const varas = new Set<string>();
+    for (const a of apenados) {
+      if (a.secretariaLotacao) secretarias.add(a.secretariaLotacao.trim());
+      else if (a.localLotacao) secretarias.add(a.localLotacao.trim());
+      if (a.varaComarca) varas.add(a.varaComarca.trim());
+    }
+    return {
+      secretarias: Array.from(secretarias).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      varas: Array.from(varas).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+    };
+  }, [apenados]);
+
+  // Lista filtrada de Candidatos (combinando omnibox + escopo + facetas + atalhos)
+  const candidatosFiltrados = useMemo(() => {
+    const termo = norm(termoBusca);
+    const digits = onlyDigits(termoBusca);
+    const pleitoSel = filtroPleitoId ? pleitoById.get(filtroPleitoId) : undefined;
+
+    return candidatos.filter((c) => {
+      const pleito = c.id ? pleitoPorCandidato.get(c.id) : undefined;
+      const memoText = pleito?.memorando || '';
+      const procText = [
+        c.seiNup,
+        c.processoSolicitacao,
+        c.processoAdmissao,
+        pleito?.seiNup,
+        pleito?.protocolo,
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const convText = [c.numeracaoConvocacao, c.eventoComparecimento, STATUS_CANDIDATO_LABEL[c.status]]
+        .filter(Boolean)
+        .join(' ');
+      const secText = c.secretariaDestino || pleito?.secretaria || '';
+
+      // Faceta Pleito / Memorando
+      if (pleitoSel) {
+        const bateProc =
+          (pleitoSel.protocolo && norm(c.processoSolicitacao) === norm(pleitoSel.protocolo)) ||
+          (pleitoSel.seiNup && norm(c.seiNup) === norm(pleitoSel.seiNup));
+        const bateSecEdital =
+          (!pleitoSel.editalCodigo || norm(c.editalCodigo) === norm(pleitoSel.editalCodigo)) &&
+          norm(secText) === norm(pleitoSel.secretaria);
+        if (!bateProc && !bateSecEdital && pleito?.id !== pleitoSel.id) return false;
+      }
+
+      // Facetas individuais combináveis
+      if (filtroProcessoSei && !norm(procText).includes(norm(filtroProcessoSei))) return false;
+      if (filtroEdital && norm(c.editalCodigo) !== norm(filtroEdital)) return false;
+      if (filtroCargo && norm(c.cargoNome) !== norm(filtroCargo)) return false;
+      if (filtroSecretariaCand && norm(secText) !== norm(filtroSecretariaCand)) return false;
+      if (filtroConvocacao && !norm(convText).includes(norm(filtroConvocacao))) return false;
+
+      // Atalhos rápidos combináveis (AND)
+      for (const tag of tagsCand) {
+        if (tag === 'convocados' && !(c.convocado || c.status === 'convocado')) return false;
+        if (tag === 'compareceram' && !(c.compareceu || c.status === 'compareceu')) return false;
+        if (tag === 'aptos_posse' && c.status !== 'apto_posse' && c.status !== 'empossado') return false;
+        if (tag === 'doc_pendente' && c.status !== 'documentacao_pendente') return false;
+        if (
+          tag === 'ausentes_desist' &&
+          !(c.status === 'desistente' || c.status === 'nao_compareceu' || c.naoCompareceu)
+        ) {
+          return false;
+        }
+        if (tag === 'efetivos' && c.tipoConvocacao !== 'efetiva') return false;
+        if (tag === 'temporarios' && c.tipoConvocacao !== 'temporaria') return false;
+        if (tag === 'com_processo' && !procText.trim() && !memoText.trim()) return false;
+        if (tag === 'com_foto' && !c.fotoArquivo) return false;
+      }
+
+      // Busca textual por escopo
+      if (termo) {
+        if (escopoCand === 'nome_cpf') {
+          const hitNome = norm(c.nome).includes(termo);
+          const hitInsc = norm(c.inscricao).includes(termo);
+          const hitCpf = digits.length >= 2 && onlyDigits(c.cpf).includes(digits);
+          if (!hitNome && !hitInsc && !hitCpf) return false;
+        } else if (escopoCand === 'convocacao') {
+          if (!norm(convText).includes(termo)) return false;
+        } else if (escopoCand === 'memorando') {
+          if (!norm(memoText).includes(termo)) return false;
+        } else if (escopoCand === 'processo_sei') {
+          if (!norm(procText).includes(termo)) return false;
+        } else if (escopoCand === 'edital') {
+          if (!norm(c.editalCodigo).includes(termo)) return false;
+        } else if (escopoCand === 'cargo') {
+          if (!norm(c.cargoNome).includes(termo)) return false;
+        } else if (escopoCand === 'secretaria') {
+          if (!norm(secText).includes(termo)) return false;
+        } else {
+          const haystack = norm(
+            [c.nome, c.inscricao, c.cargoNome, c.editalCodigo, secText, procText, memoText, convText].join(
+              ' '
+            )
+          );
+          const hitCpf = digits.length >= 2 && onlyDigits(c.cpf).includes(digits);
+          if (!haystack.includes(termo) && !hitCpf) return false;
+        }
+      }
+
+      return true;
+    });
+  }, [
+    candidatos,
+    termoBusca,
+    escopoCand,
+    filtroPleitoId,
+    filtroProcessoSei,
+    filtroEdital,
+    filtroCargo,
+    filtroSecretariaCand,
+    filtroConvocacao,
+    tagsCand,
+    pleitoById,
+    pleitoPorCandidato,
+  ]);
+
+  // Folha da competência ativa (para expor memorando da folha nos filtros de estágios)
+  const folhaAtual = useMemo(() => {
+    const comp = `${custom.anoCompetencia}-${String(custom.mesCompetencia).padStart(2, '0')}`;
+    return folhas.find((f) => f.competencia === comp) ?? null;
+  }, [folhas, custom.anoCompetencia, custom.mesCompetencia]);
+
+  // Lista filtrada de Estagiários
+  const estagiariosFiltrados = useMemo(() => {
+    const termo = norm(termoBusca);
+    const digits = onlyDigits(termoBusca);
+    const memoFolha = folhaAtual?.numeroMemorando || '';
+    const seiFolha = folhaAtual?.seiNup || '';
+
+    return estagiarios.filter((e) => {
+      if (custom.filtroSecretariaEstagio && norm(e.secretaria) !== norm(custom.filtroSecretariaEstagio)) {
+        return false;
+      }
+      if (custom.filtroSupervisorEstagio && norm(e.tutorNome) !== norm(custom.filtroSupervisorEstagio)) {
+        return false;
+      }
+      if (filtroCursoEst && norm(e.curso) !== norm(filtroCursoEst)) return false;
+      if (filtroStatusEst && e.status !== filtroStatusEst) return false;
+      if (filtroSeiEst) {
+        const alvo = norm(filtroSeiEst);
+        const bateEst = norm(e.seiNup).includes(alvo);
+        const bateFolha = norm(`${seiFolha} Memo ${memoFolha}`).includes(alvo);
+        if (!bateEst && !bateFolha) return false;
+      }
+
+      for (const tag of tagsEst) {
+        if (tag === 'ativos' && e.status !== 'ativo') return false;
+        if (tag === 'remunerados' && e.tipoRemuneracao !== 'remunerado') return false;
+        if (tag === 'superior' && e.nivel !== 'superior' && e.nivel !== 'pos_graduacao') return false;
+        if (tag === 'medio_tecnico' && e.nivel !== 'medio' && e.nivel !== 'tecnico') return false;
+        if (tag === 'teto_proximo' && (e.mesesAcumuladosCnpj || 0) < 20) return false;
+        if (tag === 'com_sei' && !e.seiNup) return false;
+      }
+
+      if (termo) {
+        if (escopoEst === 'nome_cpf') {
+          const hit =
+            norm(e.nome).includes(termo) ||
+            norm(e.inscricaoCiee).includes(termo) ||
+            (digits.length >= 2 && onlyDigits(e.cpf).includes(digits));
+          if (!hit) return false;
+        } else if (escopoEst === 'processo_sei') {
+          if (!norm(`${e.seiNup || ''} ${seiFolha}`).includes(termo)) return false;
+        } else if (escopoEst === 'memorando') {
+          if (!norm(memoFolha).includes(termo)) return false;
+        } else if (escopoEst === 'curso') {
+          if (!norm(`${e.curso || ''} ${e.instituicaoEnsino || ''} ${e.nivel}`).includes(termo)) {
+            return false;
+          }
+        } else if (escopoEst === 'secretaria') {
+          if (!norm(`${e.secretaria || ''} ${e.setor || ''}`).includes(termo)) return false;
+        } else if (escopoEst === 'supervisor') {
+          if (!norm(e.tutorNome).includes(termo)) return false;
+        } else {
+          const haystack = norm(
+            [
+              e.nome,
+              e.curso,
+              e.instituicaoEnsino,
+              e.secretaria,
+              e.setor,
+              e.tutorNome,
+              e.inscricaoCiee,
+              e.seiNup,
+              memoFolha,
+              seiFolha,
+            ].join(' ')
+          );
+          const hitCpf = digits.length >= 2 && onlyDigits(e.cpf).includes(digits);
+          if (!haystack.includes(termo) && !hitCpf) return false;
+        }
+      }
+
+      return true;
+    });
+  }, [
+    estagiarios,
+    termoBusca,
+    escopoEst,
+    custom.filtroSecretariaEstagio,
+    custom.filtroSupervisorEstagio,
+    filtroCursoEst,
+    filtroStatusEst,
+    filtroSeiEst,
+    tagsEst,
+    folhaAtual,
+  ]);
+
+  // Lista filtrada de Apenados
+  const apenadosFiltrados = useMemo(() => {
+    const termo = norm(termoBusca);
+    const digits = onlyDigits(termoBusca);
+
+    return apenados.filter((a) => {
+      const loc = a.secretariaLotacao || a.localLotacao || '';
+      if (filtroSecretariaAp && norm(loc) !== norm(filtroSecretariaAp)) return false;
+      if (filtroVaraAp && norm(a.varaComarca) !== norm(filtroVaraAp)) return false;
+
+      for (const tag of tagsAp) {
+        if (tag === 'ativos' && a.status !== 'ativo') return false;
+        if (
+          tag === 'concluidos' &&
+          !(
+            a.status === 'concluido' ||
+            (a.cargaHorariaTotalPena > 0 && a.horasCumpridasTotal >= a.cargaHorariaTotalPena)
+          )
+        ) {
+          return false;
+        }
+        if (tag === 'devolvidos_tj' && a.status !== 'devolvido_tj') return false;
+        if (tag === 'com_oficio_sei' && !a.seiNup && !a.oficioTJ && !a.oficioPMRC) return false;
+      }
+
+      if (termo) {
+        if (escopoAp === 'nome_cpf') {
+          const hit =
+            norm(a.nome).includes(termo) ||
+            (digits.length >= 2 && onlyDigits(a.cpf).includes(digits));
+          if (!hit) return false;
+        } else if (escopoAp === 'processo_sei') {
+          if (!norm(`${a.processoJudicial} ${a.processoPMRC || ''} ${a.seiNup || ''}`).includes(termo)) {
+            return false;
+          }
+        } else if (escopoAp === 'oficio') {
+          if (!norm(`${a.oficioTJ || ''} ${a.oficioPMRC || ''}`).includes(termo)) return false;
+        } else if (escopoAp === 'secretaria') {
+          if (!norm(`${a.secretariaLotacao || ''} ${a.localLotacao || ''}`).includes(termo)) return false;
+        } else if (escopoAp === 'vara') {
+          if (!norm(a.varaComarca).includes(termo)) return false;
+        } else {
+          const haystack = norm(
+            [
+              a.nome,
+              a.processoJudicial,
+              a.processoPMRC,
+              a.seiNup,
+              a.oficioTJ,
+              a.oficioPMRC,
+              a.secretariaLotacao,
+              a.localLotacao,
+              a.varaComarca,
+            ].join(' ')
+          );
+          const hitCpf = digits.length >= 2 && onlyDigits(a.cpf).includes(digits);
+          if (!haystack.includes(termo) && !hitCpf) return false;
+        }
+      }
+
+      return true;
+    });
+  }, [apenados, termoBusca, escopoAp, filtroSecretariaAp, filtroVaraAp, tagsAp]);
+
+  // Contagem de filtros ativos para badge do botão e botão "Limpar"
+  const filtrosAtivosCount = useMemo(() => {
+    let n = termoBusca.trim() ? 1 : 0;
+    if (isModoCandidato) {
+      if (filtroPleitoId) n++;
+      if (filtroProcessoSei) n++;
+      if (filtroEdital) n++;
+      if (filtroCargo) n++;
+      if (filtroSecretariaCand) n++;
+      if (filtroConvocacao) n++;
+      n += tagsCand.length;
+    } else if (isModoEstagio) {
+      if (custom.filtroSecretariaEstagio) n++;
+      if (custom.filtroSupervisorEstagio) n++;
+      if (filtroCursoEst) n++;
+      if (filtroStatusEst) n++;
+      if (filtroSeiEst) n++;
+      n += tagsEst.length;
+    } else if (isModoApenado) {
+      if (filtroSecretariaAp) n++;
+      if (filtroVaraAp) n++;
+      n += tagsAp.length;
+    }
+    return n;
+  }, [
+    termoBusca,
+    isModoCandidato,
+    isModoEstagio,
+    isModoApenado,
+    filtroPleitoId,
+    filtroProcessoSei,
+    filtroEdital,
+    filtroCargo,
+    filtroSecretariaCand,
+    filtroConvocacao,
+    tagsCand.length,
+    custom.filtroSecretariaEstagio,
+    custom.filtroSupervisorEstagio,
+    filtroCursoEst,
+    filtroStatusEst,
+    filtroSeiEst,
+    tagsEst.length,
+    filtroSecretariaAp,
+    filtroVaraAp,
+    tagsAp.length,
+  ]);
+
+  function limparTodosFiltros() {
+    setTermoBusca('');
+    if (isModoCandidato) {
+      setEscopoCand('todos');
+      setFiltroPleitoId('');
+      setFiltroProcessoSei('');
+      setFiltroEdital('');
+      setFiltroCargo('');
+      setFiltroSecretariaCand('');
+      setFiltroConvocacao('');
+      setTagsCand([]);
+    } else if (isModoEstagio) {
+      setEscopoEst('todos');
+      setFiltroCursoEst('');
+      setFiltroStatusEst('');
+      setFiltroSeiEst('');
+      setTagsEst([]);
+      onUpdateCustom({ filtroSecretariaEstagio: '', filtroSupervisorEstagio: '' });
+    } else if (isModoApenado) {
+      setEscopoAp('todos');
+      setFiltroSecretariaAp('');
+      setFiltroVaraAp('');
+      setTagsAp([]);
+    }
+  }
+
+  function toggleTagCand(tag: QuickTagCandidato) {
+    setTagsCand((prev) => (prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]));
+  }
+  function toggleTagEst(tag: QuickTagEstagio) {
+    setTagsEst((prev) => (prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]));
+  }
+  function toggleTagAp(tag: QuickTagApenado) {
+    setTagsAp((prev) => (prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]));
+  }
+
+  function toggleCandidatoNoLote(id: string) {
+    if (loteCandidatoIds.includes(id)) {
+      onChangeLoteCandidatoIds(loteCandidatoIds.filter((item) => item !== id));
+    } else {
+      onChangeLoteCandidatoIds([...loteCandidatoIds, id]);
+    }
+  }
+
+  function aplicarMetadadosPleito(pleito: SolicitacaoPleito) {
+    const patch: Partial<PmrcFormCustomFields> = {};
+    if (pleito.seiNup) patch.seiNup = pleito.seiNup;
+    if (pleito.memorando) patch.numeroDocumento = pleito.memorando;
+    if (pleito.secretaria) patch.secretariaDestino = pleito.secretaria;
+    if (pleito.protocolo) patch.numeroProcessoAdm = pleito.protocolo;
+    onUpdateCustom(patch);
+    onNotify(
+      'sucesso',
+      `Metadados sincronizados do pleito ${pleito.memorando ? `Memo ${pleito.memorando}` : pleito.protocolo} (${pleito.secretaria}).`
+    );
+  }
+
+  function aplicarMetadadosCandidato(c: Candidato) {
+    const pleito = c.id ? pleitoPorCandidato.get(c.id) : undefined;
+    const patch: Partial<PmrcFormCustomFields> = {};
+    if (c.seiNup || pleito?.seiNup) patch.seiNup = c.seiNup || pleito?.seiNup || '';
+    if (c.secretariaDestino || pleito?.secretaria) {
+      patch.secretariaDestino = c.secretariaDestino || pleito?.secretaria || '';
+    }
+    if (pleito?.memorando) patch.numeroDocumento = pleito.memorando;
+    if (c.processoSolicitacao || c.processoAdmissao || pleito?.protocolo) {
+      patch.numeroProcessoAdm = c.processoAdmissao || c.processoSolicitacao || pleito?.protocolo || '';
+    }
+    onUpdateCustom(patch);
+    onNotify('sucesso', `Processo, Secretaria e Memorando de ${c.nome} aplicados ao documento.`);
+  }
+
+  function aplicarMetadadosEstagiario(e: Estagiario) {
+    const patch: Partial<PmrcFormCustomFields> = {};
+    if (e.seiNup || folhaAtual?.seiNup) patch.seiNup = e.seiNup || folhaAtual?.seiNup || '';
+    if (e.secretaria) {
+      patch.secretariaDestino = e.secretaria;
+      patch.filtroSecretariaEstagio = e.secretaria;
+    }
+    if (e.setor) patch.estagioLocalSetor = e.setor;
+    if (e.tutorNome) patch.filtroSupervisorEstagio = e.tutorNome;
+    if (folhaAtual?.numeroMemorando) patch.numeroDocumento = folhaAtual.numeroMemorando;
+    onUpdateCustom(patch);
+    onNotify('sucesso', `SEI, Secretaria e lotação de ${e.nome} aplicados ao documento.`);
+  }
+
+  function aplicarMetadadosApenado(a: Apenado) {
+    const patch: Partial<PmrcFormCustomFields> = {};
+    if (a.seiNup) patch.seiNup = a.seiNup;
+    if (a.secretariaLotacao || a.localLotacao) {
+      patch.secretariaDestino = a.secretariaLotacao || a.localLotacao || '';
+    }
+    if (a.oficioPMRC) patch.numeroDocumento = a.oficioPMRC;
+    if (a.processoPMRC || a.processoJudicial) {
+      patch.numeroProcessoAdm = a.processoPMRC || a.processoJudicial;
+    }
+    onUpdateCustom(patch);
+    onNotify('sucesso', `Processo, Ofício e lotação de ${a.nome} aplicados ao documento.`);
+  }
+
+  // Registros selecionados atuais
+  const candidatoSelecionado = useMemo(
+    () => candidatos.find((c) => c.id === candidatoId) ?? candidatos[0] ?? null,
+    [candidatos, candidatoId]
+  );
+  const estagiarioSelecionado = useMemo(
+    () => (estagiarioId ? estagiarios.find((e) => e.id === estagiarioId) ?? null : null),
+    [estagiarios, estagiarioId]
+  );
+  const apenadoSelecionado = useMemo(
+    () => (apenadoId ? apenados.find((a) => a.id === apenadoId) ?? null : apenados[0] ?? null),
+    [apenados, apenadoId]
+  );
+  const pleitoSelecionado = filtroPleitoId ? pleitoById.get(filtroPleitoId) ?? null : null;
+
+  // Placeholder dinâmico do omnibox conforme modo e escopo
+  const placeholderOmnibox = useMemo(() => {
+    if (isModoCandidato) {
+      const map: Record<EscopoCandidato, string> = {
+        todos: 'Buscar candidato, convocação, memorando, SEI, edital, cargo ou secretaria...',
+        nome_cpf: 'Nome completo, CPF ou nº de inscrição...',
+        convocacao: 'Nº da convocação, evento de comparecimento ou status...',
+        memorando: 'Número do memorando vinculado ao pleito...',
+        processo_sei: 'Número do processo SEI (NUP) ou protocolo...',
+        edital: 'Código ou ano do edital (ex.: 01/2023)...',
+        cargo: 'Nome do cargo (ex.: Professor, Enfermeiro)...',
+        secretaria: 'Sigla ou nome da secretaria de destino...',
+      };
+      return map[escopoCand];
+    }
+    if (isModoEstagio) {
+      const map: Record<EscopoEstagio, string> = {
+        todos: 'Buscar estagiário, curso, CIEE, SEI, memorando folha, secretaria ou tutor...',
+        nome_cpf: 'Nome do estagiário, CPF ou inscrição CIEE...',
+        processo_sei: 'Processo SEI do estagiário ou da folha...',
+        memorando: 'Número do memorando da folha de estágios...',
+        curso: 'Curso acadêmico, instituição ou nível...',
+        secretaria: 'Secretaria ou setor de lotação...',
+        supervisor: 'Nome do supervisor / tutor de estágio...',
+      };
+      return map[escopoEst];
+    }
+    const mapAp: Record<EscopoApenado, string> = {
+      todos: 'Buscar prestador, CPF, processo TJ/PMRC, ofício, SEI, vara ou local...',
+      nome_cpf: 'Nome do prestador ou CPF...',
+      processo_sei: 'Processo judicial TJ-RJ, processo PMRC ou SEI...',
+      oficio: 'Número do ofício TJ ou ofício PMRC...',
+      secretaria: 'Secretaria ou local de prestação de serviço...',
+      vara: 'Vara criminal ou comarca de origem...',
+    };
+    return mapAp[escopoAp];
+  }, [isModoCandidato, isModoEstagio, escopoCand, escopoEst, escopoAp]);
+
+  const tituloModo = useMemo(() => {
+    if (specAtual.targetMode === 'candidato_unico') return '2. Compositor · Candidato / Servidor';
+    if (specAtual.targetMode === 'candidatos_lote') return '2. Compositor · Lote de Convocação';
+    if (specAtual.targetMode === 'estagiario_unico') return '2. Compositor · Estagiário (CIEE)';
+    if (specAtual.targetMode === 'estagiarios_relatorio') {
+      return '2. Compositor · Escopo do Relatório de Estágios';
+    }
+    return '2. Compositor · Serviços Comunitários (TJ-RJ)';
+  }, [specAtual.targetMode]);
+
+  const totalBase = isModoCandidato
+    ? candidatos.length
+    : isModoEstagio
+      ? estagiarios.length
+      : apenados.length;
+  const totalFiltrado = isModoCandidato
+    ? candidatosFiltrados.length
+    : isModoEstagio
+      ? estagiariosFiltrados.length
+      : apenadosFiltrados.length;
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+      {/* Cabeçalho do Compositor Adaptativo */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+          <Users className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+          {tituloModo}
+        </span>
+        <div className="flex items-center gap-2 text-[11px] text-slate-500 tabular-nums">
+          <span>
+            <strong className="text-slate-800">{totalFiltrado}</strong> de {totalBase}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono">
+            {specAtual.orientacao === 'paisagem' ? 'A4 Paisagem' : 'A4 Retrato'}
+          </span>
+        </div>
+      </div>
+
+      {/* Omnibox Unificado + Seletor de Escopo + Toggle de Filtros Combináveis */}
+      <div className="space-y-2.5">
+        <div className="flex flex-col sm:flex-row gap-1.5">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              ref={inputBuscaRef}
+              value={termoBusca}
+              onChange={(e) => setTermoBusca(e.target.value)}
+              placeholder={placeholderOmnibox}
+              aria-label="Localizador inteligente para composição do documento"
+              className="w-full min-h-[38px] pl-8 pr-16 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+            />
+            <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+              {termoBusca ? (
+                <button
+                  type="button"
+                  onClick={() => setTermoBusca('')}
+                  aria-label="Limpar busca"
+                  className="p-1 text-slate-400 hover:text-slate-700 rounded"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono text-slate-400 bg-slate-100 border border-slate-200 rounded">
+                  Alt+F
+                </kbd>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isModoCandidato && (
+              <select
+                value={escopoCand}
+                onChange={(e) => setEscopoCand(e.target.value as EscopoCandidato)}
+                aria-label="Campo do localizador de candidato"
+                className="min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-slate-50 text-slate-800 font-medium focus:outline-none focus:border-blue-900"
+              >
+                <option value="todos">Todos os campos</option>
+                <option value="nome_cpf">Nome / CPF</option>
+                <option value="convocacao">Convocação</option>
+                <option value="memorando">Memorando</option>
+                <option value="processo_sei">Processo / SEI</option>
+                <option value="edital">Edital</option>
+                <option value="cargo">Cargo</option>
+                <option value="secretaria">Secretaria</option>
+              </select>
+            )}
+
+            {isModoEstagio && (
+              <select
+                value={escopoEst}
+                onChange={(e) => setEscopoEst(e.target.value as EscopoEstagio)}
+                aria-label="Campo do localizador de estagiário"
+                className="min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-slate-50 text-slate-800 font-medium focus:outline-none focus:border-blue-900"
+              >
+                <option value="todos">Todos os campos</option>
+                <option value="nome_cpf">Estagiário / CIEE</option>
+                <option value="processo_sei">Processo / SEI</option>
+                <option value="memorando">Memorando Folha</option>
+                <option value="curso">Curso / Nível</option>
+                <option value="secretaria">Secretaria</option>
+                <option value="supervisor">Tutor / Supervisor</option>
+              </select>
+            )}
+
+            {isModoApenado && (
+              <select
+                value={escopoAp}
+                onChange={(e) => setEscopoAp(e.target.value as EscopoApenado)}
+                aria-label="Campo do localizador de prestador"
+                className="min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-slate-50 text-slate-800 font-medium focus:outline-none focus:border-blue-900"
+              >
+                <option value="todos">Todos os campos</option>
+                <option value="nome_cpf">Prestador / CPF</option>
+                <option value="processo_sei">Processo TJ / SEI</option>
+                <option value="oficio">Ofício TJ / PMRC</option>
+                <option value="secretaria">Secretaria / Local</option>
+                <option value="vara">Vara / Comarca</option>
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setMostrarFiltrosCombinaveis((v) => !v)}
+              aria-expanded={mostrarFiltrosCombinaveis}
+              className={`min-h-[38px] px-2.5 py-1.5 text-xs font-medium rounded-lg border inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                mostrarFiltrosCombinaveis || filtrosAtivosCount > 0
+                  ? 'bg-blue-50 text-blue-950 border-blue-200'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <Filter className="w-3.5 h-3.5 shrink-0" />
+              <span>Filtros{filtrosAtivosCount > 0 ? ` (${filtrosAtivosCount})` : ''}</span>
+              {mostrarFiltrosCombinaveis ? (
+                <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Atalhos Rápidos Combináveis (1-clique) */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isModoCandidato &&
+            QUICK_TAGS_CANDIDATO.map((item) => {
+              const active = tagsCand.includes(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => toggleTagCand(item.id)}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-blue-900 text-white border-blue-900'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+
+          {isModoEstagio &&
+            QUICK_TAGS_ESTAGIO.map((item) => {
+              const active = tagsEst.includes(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => toggleTagEst(item.id)}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-blue-900 text-white border-blue-900'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+
+          {isModoApenado &&
+            QUICK_TAGS_APENADO.map((item) => {
+              const active = tagsAp.includes(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => toggleTagAp(item.id)}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-blue-900 text-white border-blue-900'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+
+          {filtrosAtivosCount > 0 && (
+            <button
+              type="button"
+              onClick={limparTodosFiltros}
+              className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Limpar filtros
+            </button>
+          )}
+        </div>
+
+        {/* Painel de Filtros Combináveis em Cascata (Memorando, Processo/SEI, Edital, Cargo, Secretaria...) */}
+        {mostrarFiltrosCombinaveis && (
+          <div className="bg-slate-50/80 border border-slate-200 rounded-lg p-3 space-y-2.5">
+            {isModoCandidato && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                      Memorando / Pleito ({solicitacoes.length})
+                    </label>
+                    <select
+                      value={filtroPleitoId}
+                      onChange={(e) => setFiltroPleitoId(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                    >
+                      <option value="">Todos os memorandos / pleitos</option>
+                      {solicitacoes.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.memorando ? `Memo ${s.memorando}` : s.protocolo} · {s.secretaria}
+                          {s.seiNup ? ` · ${s.seiNup}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                      Processo / SEI ({opcoesCandidatos.processos.length})
+                    </label>
+                    <select
+                      value={filtroProcessoSei}
+                      onChange={(e) => setFiltroProcessoSei(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white text-slate-800"
+                    >
+                      <option value="">Todos os processos / SEI</option>
+                      {opcoesCandidatos.processos.map((p) => (
+                        <option key={p} value={p}>
+                          {p}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                      Edital ({opcoesCandidatos.editais.length})
+                    </label>
+                    <select
+                      value={filtroEdital}
+                      onChange={(e) => setFiltroEdital(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                    >
+                      <option value="">Todos os editais</option>
+                      {opcoesCandidatos.editais.map((ed) => (
+                        <option key={ed} value={ed}>
+                          {ed}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                      Cargo ({opcoesCandidatos.cargos.length})
+                    </label>
+                    <select
+                      value={filtroCargo}
+                      onChange={(e) => setFiltroCargo(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                    >
+                      <option value="">Todos os cargos</option>
+                      {opcoesCandidatos.cargos.map((cg) => (
+                        <option key={cg} value={cg}>
+                          {cg}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                      Secretaria ({opcoesCandidatos.secretarias.length})
+                    </label>
+                    <select
+                      value={filtroSecretariaCand}
+                      onChange={(e) => setFiltroSecretariaCand(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                    >
+                      <option value="">Todas as secretarias</option>
+                      {opcoesCandidatos.secretarias.map((sec) => (
+                        <option key={sec} value={sec}>
+                          {sec}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                      Convocação / Evento ({opcoesCandidatos.convocacoes.length})
+                    </label>
+                    <select
+                      value={filtroConvocacao}
+                      onChange={(e) => setFiltroConvocacao(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                    >
+                      <option value="">Todas as convocações</option>
+                      {opcoesCandidatos.convocacoes.map((conv) => (
+                        <option key={conv} value={conv}>
+                          {conv}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/80">
+                  {pleitoSelecionado ? (
+                    <button
+                      type="button"
+                      onClick={() => aplicarMetadadosPleito(pleitoSelecionado)}
+                      className="text-[11px] font-semibold text-blue-900 hover:underline inline-flex items-center gap-1"
+                    >
+                      <Sparkles className="w-3 h-3 shrink-0" />
+                      Aplicar Memo/SEI/Secretaria deste pleito no documento
+                    </button>
+                  ) : (
+                    <span className="text-[11px] text-slate-500">
+                      Combine os filtros acima para localizar o candidato ou montar o lote.
+                    </span>
+                  )}
+
+                  {onCarregarBaseCompletaCandidatos && !baseCompletaCarregada && (
+                    <button
+                      type="button"
+                      disabled={carregandoTodosCandidatos}
+                      onClick={onCarregarBaseCompletaCandidatos}
+                      className="text-[11px] font-semibold text-blue-900 hover:underline disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {carregandoTodosCandidatos
+                        ? 'Carregando base completa...'
+                        : 'Carregar todos os candidatos'}
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+
+            {isModoEstagio && (
+              <div className="space-y-2">
+                {specAtual.camposRelevantes.includes('competencia_estagio') && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                        Mês competência
+                      </label>
+                      <select
+                        value={custom.mesCompetencia}
+                        onChange={(e) => onUpdateCustom({ mesCompetencia: Number(e.target.value) })}
+                        className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                      >
+                        {Array.from({ length: 12 }, (_, idx) => (
+                          <option key={idx + 1} value={idx + 1}>
+                            {String(idx + 1).padStart(2, '0')} — {nomeMesPTBR(idx + 1)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                        Ano
+                      </label>
+                      <input
+                        type="number"
+                        value={custom.anoCompetencia}
+                        onChange={(e) => onUpdateCustom({ anoCompetencia: Number(e.target.value) })}
+                        className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white tabular-nums"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                      Secretaria ({opcoesEstagio.secretarias.length})
+                    </label>
+                    <select
+                      value={custom.filtroSecretariaEstagio}
+                      onChange={(e) => onUpdateCustom({ filtroSecretariaEstagio: e.target.value })}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                    >
+                      <option value="">Todas as secretarias</option>
+                      {opcoesEstagio.secretarias.map((sec) => (
+                        <option key={sec} value={sec}>
+                          {sec}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                      Tutor / Supervisor ({opcoesEstagio.supervisores.length})
+                    </label>
+                    <select
+                      value={custom.filtroSupervisorEstagio}
+                      onChange={(e) => onUpdateCustom({ filtroSupervisorEstagio: e.target.value })}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                    >
+                      <option value="">Todos os supervisores</option>
+                      {opcoesEstagio.supervisores.map((sup) => (
+                        <option key={sup} value={sup}>
+                          {sup}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                      Curso ({opcoesEstagio.cursos.length})
+                    </label>
+                    <select
+                      value={filtroCursoEst}
+                      onChange={(e) => setFiltroCursoEst(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                    >
+                      <option value="">Todos os cursos</option>
+                      {opcoesEstagio.cursos.map((cur) => (
+                        <option key={cur} value={cur}>
+                          {cur}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                      Processo SEI / Memo Folha
+                    </label>
+                    <select
+                      value={filtroSeiEst}
+                      onChange={(e) => setFiltroSeiEst(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white text-slate-800"
+                    >
+                      <option value="">Todos os processos / memos</option>
+                      {opcoesEstagio.processosSei.map((sei) => (
+                        <option key={sei} value={sei}>
+                          {sei}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {isModoApenado && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                    Secretaria / Local ({opcoesApenado.secretarias.length})
+                  </label>
+                  <select
+                    value={filtroSecretariaAp}
+                    onChange={(e) => setFiltroSecretariaAp(e.target.value)}
+                    className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                  >
+                    <option value="">Todos os locais</option>
+                    {opcoesApenado.secretarias.map((sec) => (
+                      <option key={sec} value={sec}>
+                        {sec}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                    Vara / Comarca ({opcoesApenado.varas.length})
+                  </label>
+                  <select
+                    value={filtroVaraAp}
+                    onChange={(e) => setFiltroVaraAp(e.target.value)}
+                    className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                  >
+                    <option value="">Todas as varas</option>
+                    {opcoesApenado.varas.map((v) => (
+                      <option key={v} value={v}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* LISTA DE SELEÇÃO ADAPTATIVA POR TIPO DE DOCUMENTO */}
+
+        {/* A. CANDIDATO ÚNICO */}
+        {specAtual.targetMode === 'candidato_unico' && (
+          <div className="space-y-2">
+            <div className="max-h-52 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {candidatosFiltrados.length === 0 ? (
+                <p className="p-4 text-xs text-center text-slate-500">
+                  Nenhum candidato encontrado para os filtros combinados.
+                </p>
+              ) : (
+                candidatosFiltrados.slice(0, 60).map((c) => {
+                  const selected = c.id === candidatoSelecionado?.id;
+                  const pleito = c.id ? pleitoPorCandidato.get(c.id) : undefined;
+                  const sec = c.secretariaDestino || pleito?.secretaria;
+                  const proc = c.seiNup || c.processoSolicitacao || pleito?.seiNup;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => c.id && onSelectCandidato(c.id)}
+                      className={`w-full text-left px-3 py-2 transition-colors flex items-start justify-between gap-2 ${
+                        selected ? 'bg-blue-50/90 text-blue-950' : 'hover:bg-slate-50 text-slate-800'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold truncate">{c.nome}</span>
+                          {selected && <Check className="w-3.5 h-3.5 text-blue-900 shrink-0" />}
+                        </div>
+                        <p className="text-[11px] text-slate-500 truncate mt-0.5 tabular-nums">
+                          {c.cargoNome}
+                          {c.editalCodigo ? ` · Edital ${c.editalCodigo}` : ''}
+                          {sec ? ` · ${sec}` : ''}
+                        </p>
+                        {(proc || pleito?.memorando || c.numeracaoConvocacao) && (
+                          <p className="text-[10px] font-mono text-slate-500 truncate mt-0.5 tabular-nums">
+                            {[
+                              pleito?.memorando ? `Memo ${pleito.memorando}` : '',
+                              proc ? `Proc. ${proc}` : '',
+                              c.numeracaoConvocacao ? `Conv. ${c.numeracaoConvocacao}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        )}
+                      </div>
+                      <span className="text-[10px] font-medium text-slate-500 whitespace-nowrap shrink-0">
+                        {STATUS_CANDIDATO_LABEL[c.status] || c.status}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+              {candidatosFiltrados.length > 60 && (
+                <p className="px-3 py-1.5 text-[11px] text-slate-500 bg-slate-50 text-center">
+                  Exibindo 60 de {candidatosFiltrados.length}. Refine os filtros acima para restringir.
+                </p>
+              )}
+            </div>
+
+            {candidatoSelecionado && (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-700 tabular-nums">
+                  <span className="truncate">
+                    <strong className="text-slate-900">{candidatoSelecionado.nome}</strong>
+                    {candidatoSelecionado.editalCodigo
+                      ? ` · Edital ${candidatoSelecionado.editalCodigo}`
+                      : ''}
+                    {candidatoSelecionado.posicaoAmpla
+                      ? ` · ${candidatoSelecionado.posicaoAmpla}º Geral`
+                      : ''}
+                    {candidatoSelecionado.posicaoCotaRacial
+                      ? ` · ${candidatoSelecionado.posicaoCotaRacial}º Cota`
+                      : ''}
+                  </span>
+                  {specAtual.camposRelevantes.includes('foto_3x4') && (
+                    <label className="inline-flex items-center gap-1.5 text-blue-900 font-medium cursor-pointer whitespace-nowrap">
+                      <input
+                        type="checkbox"
+                        checked={custom.incluirFotoDrive}
+                        onChange={(e) => onUpdateCustom({ incluirFotoDrive: e.target.checked })}
+                        className="rounded border-slate-300"
+                      />
+                      Foto 3x4 do Drive
+                    </label>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-500 font-mono truncate">
+                    CPF {candidatoSelecionado.cpfMascarado}
+                    {candidatoSelecionado.seiNup ? ` · ${candidatoSelecionado.seiNup}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => aplicarMetadadosCandidato(candidatoSelecionado)}
+                    className="font-semibold text-blue-900 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                    Sincronizar SEI/Secretaria
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* B. LOTE DE CANDIDATOS */}
+        {specAtual.targetMode === 'candidatos_lote' && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+              <span className="text-slate-600 tabular-nums">
+                <strong className="text-slate-900">{loteCandidatoIds.length}</strong> no lote ·{' '}
+                <span>{candidatosFiltrados.length} filtrados</span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={candidatosFiltrados.length === 0}
+                  onClick={() => {
+                    const ids = candidatosFiltrados
+                      .slice(0, 50)
+                      .map((c) => c.id || '')
+                      .filter(Boolean);
+                    onChangeLoteCandidatoIds(ids);
+                  }}
+                  className="px-2 py-1 text-[11px] font-medium bg-blue-50 text-blue-900 hover:bg-blue-100 disabled:opacity-50 rounded whitespace-nowrap"
+                >
+                  Usar filtrados ({Math.min(50, candidatosFiltrados.length)})
+                </button>
+                <button
+                  type="button"
+                  disabled={candidatosFiltrados.length === 0}
+                  onClick={() => {
+                    const novos = candidatosFiltrados
+                      .slice(0, 50)
+                      .map((c) => c.id || '')
+                      .filter(Boolean);
+                    onChangeLoteCandidatoIds(Array.from(new Set([...loteCandidatoIds, ...novos])));
+                  }}
+                  className="px-2 py-1 text-[11px] font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 disabled:opacity-50 rounded whitespace-nowrap"
+                >
+                  + Somar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeLoteCandidatoIds([])}
+                  className="px-2 py-1 text-[11px] font-medium bg-slate-100 text-slate-600 hover:bg-slate-200 rounded whitespace-nowrap"
+                >
+                  Limpar lote
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-52 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {candidatosFiltrados.length === 0 ? (
+                <p className="p-4 text-xs text-center text-slate-500">
+                  Nenhum candidato corresponde aos filtros ativos.
+                </p>
+              ) : (
+                candidatosFiltrados.slice(0, 60).map((c) => {
+                  const checked = Boolean(c.id && loteCandidatoIds.includes(c.id));
+                  const pleito = c.id ? pleitoPorCandidato.get(c.id) : undefined;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => c.id && toggleCandidatoNoLote(c.id)}
+                      className={`w-full px-2.5 py-2 text-left text-xs flex items-start gap-2 transition-colors ${
+                        checked ? 'bg-blue-50/80 text-blue-950' : 'hover:bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      {checked ? (
+                        <CheckSquare className="w-3.5 h-3.5 text-blue-900 shrink-0 mt-0.5" />
+                      ) : (
+                        <Square className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium truncate">{c.nome}</p>
+                        <p className="text-[10px] text-slate-500 truncate tabular-nums">
+                          {c.cargoNome}
+                          {c.editalCodigo ? ` · ${c.editalCodigo}` : ''}
+                          {c.secretariaDestino || pleito?.secretaria
+                            ? ` · ${c.secretariaDestino || pleito?.secretaria}`
+                            : ''}
+                        </p>
+                      </div>
+                      <span className="text-[10px] text-slate-500 whitespace-nowrap shrink-0">
+                        {STATUS_CANDIDATO_LABEL[c.status] || c.status}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* C. ESTAGIÁRIO ÚNICO */}
+        {specAtual.targetMode === 'estagiario_unico' && (
+          <div className="space-y-2">
+            {specAtual.id === 'folha_frequencia_estagiario' && (
+              <button
+                type="button"
+                onClick={() => onSelectEstagiario('')}
+                className={`w-full px-3 py-2 text-xs font-semibold rounded-lg border text-left transition-colors flex items-center justify-between gap-2 ${
+                  !estagiarioId
+                    ? 'bg-blue-900 text-white border-blue-900'
+                    : 'bg-blue-50/70 text-blue-950 border-blue-200 hover:bg-blue-100/70'
+                }`}
+              >
+                <span className="truncate">
+                  Todos os estagiários ativos em lote (1 página por estagiário)
+                </span>
+                {!estagiarioId && <Check className="w-3.5 h-3.5 shrink-0" />}
+              </button>
+            )}
+
+            <div className="max-h-52 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {estagiariosFiltrados.length === 0 ? (
+                <p className="p-4 text-xs text-center text-slate-500">
+                  Nenhum estagiário encontrado para os filtros aplicados.
+                </p>
+              ) : (
+                estagiariosFiltrados.slice(0, 60).map((est) => {
+                  const selected = est.id === estagiarioId;
+                  return (
+                    <button
+                      key={est.id}
+                      type="button"
+                      onClick={() => est.id && onSelectEstagiario(est.id)}
+                      className={`w-full text-left px-3 py-2 transition-colors flex items-start justify-between gap-2 ${
+                        selected ? 'bg-blue-50/90 text-blue-950' : 'hover:bg-slate-50 text-slate-800'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold truncate">{est.nome}</span>
+                          {selected && <Check className="w-3.5 h-3.5 text-blue-900 shrink-0" />}
+                        </div>
+                        <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {est.curso || 'Curso não informado'}
+                          {est.secretaria ? ` · ${est.secretaria}` : ''}
+                          {est.tutorNome ? ` · Tutor: ${est.tutorNome}` : ''}
+                        </p>
+                        {(est.inscricaoCiee || est.seiNup) && (
+                          <p className="text-[10px] font-mono text-slate-500 truncate mt-0.5 tabular-nums">
+                            {[
+                              est.inscricaoCiee ? `CIEE ${est.inscricaoCiee}` : '',
+                              est.seiNup ? `SEI ${est.seiNup}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        )}
+                      </div>
+                      <span className="text-[10px] font-mono text-slate-500 whitespace-nowrap shrink-0 tabular-nums">
+                        {est.mesesAcumuladosCnpj || 0}/24m · {est.status}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {estagiarioSelecionado && (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-slate-700 truncate">
+                  <strong className="text-slate-900">{estagiarioSelecionado.nome}</strong> ·{' '}
+                  {estagiarioSelecionado.secretaria || 'Sem secretaria'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => aplicarMetadadosEstagiario(estagiarioSelecionado)}
+                  className="font-semibold text-blue-900 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <SlidersHorizontal className="w-3 h-3" />
+                  Sincronizar SEI/Secretaria
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* D. RELATÓRIOS & FOLHA DE ESTÁGIOS */}
+        {specAtual.targetMode === 'estagiarios_relatorio' && (
+          <div className="space-y-2">
+            <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 text-xs text-slate-700 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                <span>
+                  <strong className="text-slate-900">{estagiariosFiltrados.length}</strong> estagiário(s)
+                  no escopo filtrado
+                </span>
+                {folhaAtual && (
+                  <span className="text-[11px] font-mono text-slate-600">
+                    Folha {folhaAtual.competencia}
+                    {folhaAtual.numeroMemorando ? ` · Memo ${folhaAtual.numeroMemorando}` : ''}
+                  </span>
+                )}
+              </div>
+              {(folhaAtual?.seiNup || folhaAtual?.numeroMemorando) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateCustom({
+                      seiNup: folhaAtual.seiNup || custom.seiNup,
+                      numeroDocumento: folhaAtual.numeroMemorando || custom.numeroDocumento,
+                    });
+                    onNotify('sucesso', `Memorando e SEI da folha ${folhaAtual.competencia} sincronizados.`);
+                  }}
+                  className="text-[11px] font-semibold text-blue-900 hover:underline inline-flex items-center gap-1"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  Usar Memorando / SEI da folha {folhaAtual.competencia} no cabeçalho
+                </button>
+              )}
+            </div>
+
+            {estagiariosFiltrados.length > 0 && (
+              <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                {estagiariosFiltrados.slice(0, 30).map((est) => (
+                  <div
+                    key={est.id}
+                    className="px-3 py-1.5 text-[11px] flex items-center justify-between gap-2 text-slate-700"
+                  >
+                    <span className="font-medium text-slate-900 truncate">{est.nome}</span>
+                    <span className="text-slate-500 truncate max-w-[160px]">
+                      {est.secretaria}
+                      {est.tutorNome ? ` · ${est.tutorNome}` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* E. APENADO / SERVIÇOS COMUNITÁRIOS */}
+        {specAtual.targetMode === 'apenado_unico' && (
+          <div className="space-y-2">
+            <div className="max-h-52 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {apenadosFiltrados.length === 0 ? (
+                <p className="p-4 text-xs text-center text-slate-500">
+                  Nenhum prestador de serviço comunitário encontrado.
+                </p>
+              ) : (
+                apenadosFiltrados.slice(0, 60).map((ap) => {
+                  const selected = ap.id === apenadoSelecionado?.id;
+                  return (
+                    <button
+                      key={ap.id}
+                      type="button"
+                      onClick={() => ap.id && onSelectApenado(ap.id)}
+                      className={`w-full text-left px-3 py-2 transition-colors flex items-start justify-between gap-2 ${
+                        selected ? 'bg-blue-50/90 text-blue-950' : 'hover:bg-slate-50 text-slate-800'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold truncate">{ap.nome}</span>
+                          {selected && <Check className="w-3.5 h-3.5 text-blue-900 shrink-0" />}
+                        </div>
+                        <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5 tabular-nums">
+                          Proc. {ap.processoJudicial}
+                          {ap.oficioPMRC ? ` · Of. ${ap.oficioPMRC}` : ''}
+                          {ap.seiNup ? ` · ${ap.seiNup}` : ''}
+                        </p>
+                        {(ap.secretariaLotacao || ap.localLotacao || ap.varaComarca) && (
+                          <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                            {[ap.secretariaLotacao || ap.localLotacao, ap.varaComarca]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        )}
+                      </div>
+                      <span className="text-[10px] font-mono text-slate-600 whitespace-nowrap shrink-0 tabular-nums">
+                        {ap.horasCumpridasTotal}/{ap.cargaHorariaTotalPena}h
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {apenadoSelecionado && (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-slate-700 truncate tabular-nums">
+                  <strong className="text-slate-900">{apenadoSelecionado.nome}</strong> ·{' '}
+                  {apenadoSelecionado.horasCumpridasTotal}h de{' '}
+                  {apenadoSelecionado.cargaHorariaTotalPena}h
+                </span>
+                <button
+                  type="button"
+                  onClick={() => aplicarMetadadosApenado(apenadoSelecionado)}
+                  className="font-semibold text-blue-900 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <SlidersHorizontal className="w-3 h-3" />
+                  Sincronizar SEI/Ofício
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Controle LGPD quando relevante no formulário ativo */}
+        {specAtual.camposRelevantes.includes('lgpd_mascara') && (
+          <div className="inline-flex items-center gap-1.5 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={custom.mascararCpfLgpd}
+                onChange={(e) => onUpdateCustom({ mascararCpfLgpd: e.target.checked })}
+                className="rounded border-slate-300"
+              />
+              Mascarar CPF no relatório (LGPD — Portal da Transparência)
+            </label>
+            <HelpTooltip
+              title="Mascaramento LGPD"
+              text="Oculta dígitos do CPF (***.XXX.XXX-**) para relatórios destinados a publicação externa ou Portal da Transparência, conforme Lei nº 13.709/2018."
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
