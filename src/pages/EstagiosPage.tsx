@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Download,
+  Edit3,
   Eye,
   EyeOff,
   FileJson,
@@ -11,8 +12,10 @@ import {
   Loader2,
   Lock,
   Plus,
+  RefreshCw,
   Search,
   Send,
+  Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -32,6 +35,7 @@ import type {
 } from '../types/database.ts';
 import {
   criarOuAbrirFolhaEstagio,
+  excluirContratoEstagioERecalcular,
   finalizarFolhaEstagio,
   listarConfiguracoesRH,
   listarContratosEstagiario,
@@ -46,12 +50,15 @@ import {
   salvarLancamentoFolhaEstagio,
   salvarTutor,
   salvarTutoresEmLote,
+  sincronizarTetoEstagiariosComContratos,
   vincularEstagiariosEmLote,
   vincularTutorAEstagiario,
 } from '../services/rhRepository.ts';
 import type { ResultadoPreviaImportacaoTutoresLocal } from '../services/spreadsheetImporter.ts';
 import {
   calcularLancamentoEstagio,
+  calcularMesesAcumuladosContratos,
+  calcularPrazoEfetivoContrato,
   calcularPrazoMesesContrato,
   calcularTotaisFolhaEstagio,
   formatarCPF,
@@ -178,10 +185,13 @@ export function EstagiosPage({
   const [loading, setLoading] = useState(true);
 
   const [estagiarios, setEstagiarios] = useState<Estagiario[]>([]);
+  const [estagiariosRaw, setEstagiariosRaw] = useState<Estagiario[]>([]);
   const [tutores, setTutores] = useState<TutorEstagio[]>([]);
   const [todosContratos, setTodosContratos] = useState<ContratoEstagio[]>([]);
+  const [contratosRaw, setContratosRaw] = useState<ContratoEstagio[]>([]);
   const [folhas, setFolhas] = useState<FolhaEstagio[]>([]);
   const [configs, setConfigs] = useState<Record<string, ConfiguracaoRH>>({});
+  const [sincronizandoTeto, setSincronizandoTeto] = useState(false);
 
   // Filtros e Seleção — Estagiários & Tutores
   const [busca, setBusca] = useState('');
@@ -205,6 +215,9 @@ export function EstagiosPage({
   const [contratosLista, setContratosLista] = useState<ContratoEstagio[]>([]);
   const [loadingContratos, setLoadingContratos] = useState(false);
   const [salvandoContrato, setSalvandoContrato] = useState(false);
+  const [editContratoId, setEditContratoId] = useState<string | undefined>(undefined);
+  const [confirmExcluirContratoId, setConfirmExcluirContratoId] = useState<string | null>(null);
+  const [excluindoContratoId, setExcluindoContratoId] = useState<string | null>(null);
   const [formContrato, setFormContrato] = useState({
     numeroContrato: '',
     tipoContrato: 'inicial' as TipoContratoEstagio,
@@ -275,9 +288,30 @@ export function EstagiosPage({
         listarFolhasEstagio(120, forceRefresh),
         listarConfiguracoesRH(forceRefresh),
       ]);
-      setEstagiarios(estList);
+      const contratosPorEst = new Map<string, ContratoEstagio[]>();
+      const ctrReconciliados = ctrList.map((c) => {
+        const prazoEfetivo = calcularPrazoEfetivoContrato(c);
+        const rec: ContratoEstagio = { ...c, prazoMeses: prazoEfetivo };
+        const arr = contratosPorEst.get(c.estagiarioId) || [];
+        arr.push(rec);
+        contratosPorEst.set(c.estagiarioId, arr);
+        return rec;
+      });
+
+      const estReconciliados = estList.map((est) => {
+        const ctrs = est.id ? contratosPorEst.get(est.id) || [] : [];
+        if (ctrs.length === 0) return est;
+        return {
+          ...est,
+          mesesAcumuladosCnpj: calcularMesesAcumuladosContratos(ctrs, est.mesesAcumuladosCnpj),
+        };
+      });
+
+      setEstagiariosRaw(estList);
+      setContratosRaw(ctrList);
+      setEstagiarios(estReconciliados);
       setTutores(tutList);
-      setTodosContratos(ctrList);
+      setTodosContratos(ctrReconciliados);
       setFolhas(folList);
       setConfigs(cfgMap);
 
@@ -286,13 +320,13 @@ export function EstagiosPage({
         setFolhaSelecionadaId(firstFolhaId);
       }
 
-      const ativos = estList.filter((e) => e.status === 'ativo').length;
-      const alertas = estList.filter((e) => {
+      const ativos = estReconciliados.filter((e) => e.status === 'ativo').length;
+      const alertas = estReconciliados.filter((e) => {
         const check = verificarTeto24Meses(e.mesesAcumuladosCnpj, e.pcd);
         return e.status === 'ativo' && (check.nivel === 'atencao' || check.nivel === 'excedido');
       }).length;
       onContextSummary(
-        `Módulo Estágios (CIEE): ${estList.length} estagiários (${ativos} ativos), ${alertas} em atenção/excedido no teto de 24 meses, ${tutList.length} tutores e ${folList.length} folhas mensais.`
+        `Módulo Estágios (CIEE): ${estReconciliados.length} estagiários (${ativos} ativos), ${alertas} em atenção/excedido no teto de 24 meses, ${tutList.length} tutores e ${folList.length} folhas mensais.`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao carregar módulo de estágios.';
@@ -345,6 +379,55 @@ export function EstagiosPage({
     }
     return mapa;
   }, [todosContratos]);
+
+  const divergenciasTeto = useMemo(() => {
+    const porEstRaw = new Map<string, ContratoEstagio[]>();
+    let contratosDivergentes = 0;
+    for (const c of contratosRaw) {
+      const arr = porEstRaw.get(c.estagiarioId) || [];
+      arr.push(c);
+      porEstRaw.set(c.estagiarioId, arr);
+      const prazoReal = calcularPrazoEfetivoContrato(c);
+      if (Math.abs((Number(c.prazoMeses) || 0) - prazoReal) >= 0.01) {
+        contratosDivergentes++;
+      }
+    }
+    let estagiariosDivergentes = 0;
+    for (const est of estagiariosRaw) {
+      if (!est.id) continue;
+      const ctrs = porEstRaw.get(est.id) || [];
+      if (ctrs.length === 0) continue;
+      const totalReal = calcularMesesAcumuladosContratos(ctrs, 0);
+      if (Math.abs((Number(est.mesesAcumuladosCnpj) || 0) - totalReal) >= 0.01) {
+        estagiariosDivergentes++;
+      }
+    }
+    return {
+      estagiarios: estagiariosDivergentes,
+      contratos: contratosDivergentes,
+    };
+  }, [estagiariosRaw, contratosRaw]);
+
+  async function handleSincronizarTetoNaPlanilha() {
+    setSincronizandoTeto(true);
+    try {
+      const res = await sincronizarTetoEstagiariosComContratos(estagiariosRaw, contratosRaw);
+      onNotify(
+        'sucesso',
+        res.estagiariosAtualizados > 0 || res.contratosAtualizados > 0
+          ? `Teto 24M sincronizado na planilha: ${res.estagiariosAtualizados} estagiário(s) e ${res.contratosAtualizados} contrato(s) atualizados.`
+          : 'Todos os contratos e tempos acumulados já estão sincronizados na planilha.'
+      );
+      await carregarTudo(true);
+    } catch (err) {
+      onNotify(
+        'erro',
+        err instanceof Error ? err.message : 'Erro ao sincronizar Teto 24M na planilha.'
+      );
+    } finally {
+      setSincronizandoTeto(false);
+    }
+  }
 
   const estagiariosFiltrados = useMemo(() => {
     const q = busca.trim().toLowerCase();
@@ -522,12 +605,11 @@ export function EstagiosPage({
     }
   }
 
-  async function abrirModalContratos(est: Estagiario) {
-    if (!est.id) return;
-    setEstContratosAlvo(est);
-    setLoadingContratos(true);
+  function resetFormularioContrato(est: Estagiario) {
     const hoje = hojeISO();
     const fimUmAno = `${Number(hoje.slice(0, 4)) + 1}${hoje.slice(4)}`;
+    setEditContratoId(undefined);
+    setConfirmExcluirContratoId(null);
     setFormContrato({
       numeroContrato: '',
       tipoContrato: 'inicial',
@@ -541,9 +623,23 @@ export function EstagiosPage({
       ativo: true,
       seiNup: est.seiNup || '',
     });
+  }
+
+  async function abrirModalContratos(est: Estagiario) {
+    if (!est.id) return;
+    setEstContratosAlvo(est);
+    setLoadingContratos(true);
+    resetFormularioContrato(est);
     try {
       const lista = await listarContratosEstagiario(est.id);
-      setContratosLista(lista);
+      const listaRec = lista.map((c) => ({ ...c, prazoMeses: calcularPrazoEfetivoContrato(c) }));
+      setContratosLista(listaRec);
+      if (listaRec.length > 0) {
+        setEstContratosAlvo({
+          ...est,
+          mesesAcumuladosCnpj: calcularMesesAcumuladosContratos(listaRec, est.mesesAcumuladosCnpj),
+        });
+      }
     } catch (err) {
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao listar contratos.');
     } finally {
@@ -551,37 +647,87 @@ export function EstagiosPage({
     }
   }
 
+  function iniciarEdicaoContrato(c: ContratoEstagio) {
+    setEditContratoId(c.id);
+    setConfirmExcluirContratoId(null);
+    setFormContrato({
+      numeroContrato: c.numeroContrato,
+      tipoContrato: c.tipoContrato,
+      dataInicio: c.dataInicio,
+      dataFinal: c.dataFinal,
+      cargaHorariaDiaria: c.cargaHorariaDiaria || 6,
+      valorBolsa: c.valorBolsa ?? bolsaPadrao,
+      valorTransporte: c.valorTransporte ?? transportePadrao,
+      valorTaxaCiee: c.valorTaxaCiee ?? taxaCieePadrao,
+      regime: c.regime || estContratosAlvo?.tipoRemuneracao || 'remunerado',
+      ativo: c.ativo,
+      seiNup: c.seiNup || '',
+    });
+  }
+
   async function handleAdicionarContrato(e: React.FormEvent) {
     e.preventDefault();
     if (!estContratosAlvo?.id) return;
     setSalvandoContrato(true);
     try {
-      const { mesesAcumulados } = await salvarContratoEstagioERecalcular(estContratosAlvo.id, {
-        numeroContrato: formContrato.numeroContrato,
-        tipoContrato: formContrato.tipoContrato,
-        dataInicio: formContrato.dataInicio,
-        dataFinal: formContrato.dataFinal,
-        cargaHorariaDiaria: Number(formContrato.cargaHorariaDiaria) || 6,
-        valorBolsa: Number(formContrato.valorBolsa) || 0,
-        valorTransporte: Number(formContrato.valorTransporte) || 0,
-        valorTaxaCiee: Number(formContrato.valorTaxaCiee) || 0,
-        regime: formContrato.regime,
-        ativo: formContrato.ativo,
-        seiNup: formContrato.seiNup || undefined,
-      });
+      const eraEdicao = Boolean(editContratoId);
+      const { mesesAcumulados } = await salvarContratoEstagioERecalcular(
+        estContratosAlvo.id,
+        {
+          numeroContrato: formContrato.numeroContrato,
+          tipoContrato: formContrato.tipoContrato,
+          dataInicio: formContrato.dataInicio,
+          dataFinal: formContrato.dataFinal,
+          cargaHorariaDiaria: Number(formContrato.cargaHorariaDiaria) || 6,
+          valorBolsa: Number(formContrato.valorBolsa) || 0,
+          valorTransporte: Number(formContrato.valorTransporte) || 0,
+          valorTaxaCiee: Number(formContrato.valorTaxaCiee) || 0,
+          regime: formContrato.regime,
+          ativo: formContrato.ativo,
+          seiNup: formContrato.seiNup || undefined,
+        },
+        editContratoId
+      );
       const lista = await listarContratosEstagiario(estContratosAlvo.id);
-      setContratosLista(lista);
+      setContratosLista(lista.map((c) => ({ ...c, prazoMeses: calcularPrazoEfetivoContrato(c) })));
       setEstContratosAlvo({ ...estContratosAlvo, mesesAcumuladosCnpj: mesesAcumulados });
-      setFormContrato((prev) => ({ ...prev, numeroContrato: '' }));
+      resetFormularioContrato(estContratosAlvo);
       onNotify(
         'sucesso',
-        `Contrato registrado. Tempo acumulado atualizado para ${mesesAcumulados} meses no CNPJ.`
+        `${eraEdicao ? 'Contrato atualizado' : 'Contrato registrado'}. Teto 24M recalculado para ${mesesAcumulados.toFixed(1)} meses no CNPJ.`
       );
-      await carregarTudo();
+      await carregarTudo(true);
     } catch (err) {
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao salvar contrato.');
     } finally {
       setSalvandoContrato(false);
+    }
+  }
+
+  async function handleExcluirContrato(contratoId: string) {
+    if (!estContratosAlvo?.id) return;
+    setExcluindoContratoId(contratoId);
+    try {
+      const { mesesAcumulados } = await excluirContratoEstagioERecalcular(
+        estContratosAlvo.id,
+        contratoId
+      );
+      const lista = await listarContratosEstagiario(estContratosAlvo.id);
+      setContratosLista(lista.map((c) => ({ ...c, prazoMeses: calcularPrazoEfetivoContrato(c) })));
+      setEstContratosAlvo({ ...estContratosAlvo, mesesAcumuladosCnpj: mesesAcumulados });
+      if (editContratoId === contratoId) {
+        resetFormularioContrato(estContratosAlvo);
+      }
+      setConfirmExcluirContratoId(null);
+      onNotify(
+        'sucesso',
+        `Contrato excluído. Tempo acumulado recalculado para ${mesesAcumulados.toFixed(1)} meses no CNPJ.`
+      );
+      await carregarTudo(true);
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao excluir contrato.');
+    } finally {
+      setExcluindoContratoId(null);
     }
   }
 
@@ -901,7 +1047,7 @@ export function EstagiosPage({
                 (c, i) =>
                   `${i + 1}. Contrato ${c.numeroContrato} (${c.tipoContrato}) — Vigência: ${formatarDataBR(
                     c.dataInicio
-                  )} a ${formatarDataBR(c.dataFinal)} (${c.prazoMeses.toFixed(1)} meses) · ${
+                  )} a ${formatarDataBR(c.dataFinal)} (${calcularPrazoEfetivoContrato(c).toFixed(1)} meses) · ${
                     c.ativo ? 'Ativo' : 'Encerrado'
                   } · Bolsa ${formatarMoedaBRL(c.valorBolsa)} · VT ${formatarMoedaBRL(
                     c.valorTransporte
@@ -1251,6 +1397,37 @@ export function EstagiosPage({
         <div className="space-y-4">
           <PastaFotosBar compact />
 
+          {(divergenciasTeto.estagiarios > 0 || divergenciasTeto.contratos > 0) && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 text-xs text-amber-950">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">
+                    Teto 24M recalculado em tempo real pela soma de todos os contratos anotados
+                  </p>
+                  <p className="text-amber-900/90 mt-0.5">
+                    Detectamos divergência nos valores salvos anteriormente na planilha Google Sheets
+                    ({divergenciasTeto.estagiarios} estagiário(s) e {divergenciasTeto.contratos}{' '}
+                    contrato(s)). Clique ao lado para gravar o somatório exato na planilha.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={sincronizandoTeto}
+                onClick={() => void handleSincronizarTetoNaPlanilha()}
+                className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                {sincronizandoTeto ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                {sincronizandoTeto ? 'Sincronizando...' : 'Sincronizar Teto 24M na Planilha'}
+              </button>
+            </div>
+          )}
+
           {/* KPIs do Cadastro de Estagiários */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -1476,6 +1653,9 @@ export function EstagiosPage({
                               </p>
                               <p className="text-[11px] text-slate-500">
                                 {teto.nivel === 'isento_pcd' ? 'Isento PcD' : `de ${tetoMesesCnpj}m`}
+                                {est.id && (contratosPorEstagiario.get(est.id)?.length || 0) > 0
+                                  ? ` · ${contratosPorEstagiario.get(est.id)!.length} ctr.`
+                                  : ''}
                               </p>
                             </td>
                             <td className="py-3 px-3 text-right whitespace-nowrap">
@@ -2008,6 +2188,12 @@ export function EstagiosPage({
                       }
                       className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg tabular-nums"
                     />
+                    {editEstId && (contratosPorEstagiario.get(editEstId)?.length || 0) > 0 && (
+                      <p className="text-[11px] text-blue-900 mt-1">
+                        Calculado automaticamente pela soma dos{' '}
+                        {contratosPorEstagiario.get(editEstId)!.length} contrato(s) anotado(s).
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -2090,8 +2276,12 @@ export function EstagiosPage({
 
             <div className="overflow-y-auto p-6 space-y-6">
               {(() => {
+                const mesesTotaisModal = calcularMesesAcumuladosContratos(
+                  contratosLista,
+                  estContratosAlvo.mesesAcumuladosCnpj
+                );
                 const alerta = verificarTeto24Meses(
-                  estContratosAlvo.mesesAcumuladosCnpj,
+                  mesesTotaisModal,
                   estContratosAlvo.pcd,
                   tetoMesesCnpj
                 );
@@ -2104,13 +2294,37 @@ export function EstagiosPage({
                 return (
                   <div className={`border rounded-lg p-3.5 text-sm flex items-start gap-2.5 ${cor}`}>
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{alerta.mensagem}</span>
+                    <div>
+                      <p>{alerta.mensagem}</p>
+                      {contratosLista.length > 0 && (
+                        <p className="text-xs opacity-85 mt-0.5">
+                          Somatório exato de {contratosLista.length} contrato(s) anotado(s):{' '}
+                          <strong className="tabular-nums">{mesesTotaisModal.toFixed(1)} meses</strong>{' '}
+                          (cálculo por meses civis exatos de início a término).
+                        </p>
+                      )}
+                    </div>
                   </div>
                 );
               })()}
 
               <form onSubmit={handleAdicionarContrato} className="border border-slate-200 rounded-lg p-4 space-y-3 bg-slate-50/50">
-                <p className="text-xs font-semibold text-slate-700">Adicionar Contrato ou Termo Aditivo</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-slate-700">
+                    {editContratoId
+                      ? 'Editando Contrato / Termo Aditivo'
+                      : 'Adicionar Contrato ou Termo Aditivo'}
+                  </p>
+                  {editContratoId && (
+                    <button
+                      type="button"
+                      onClick={() => resetFormularioContrato(estContratosAlvo)}
+                      className="text-xs font-medium text-slate-600 hover:text-slate-900 underline"
+                    >
+                      Cancelar edição
+                    </button>
+                  )}
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs text-slate-600 mb-1">Nº Contrato CIEE *</label>
@@ -2174,7 +2388,7 @@ export function EstagiosPage({
                   <div>
                     <label className="block text-xs text-slate-600 mb-1">Prazo calculado</label>
                     <div className="min-h-[38px] px-3 py-2 text-sm font-semibold text-blue-900 bg-white border border-slate-200 rounded-lg tabular-nums">
-                      {prazoPrevistoNovoContrato} meses
+                      {prazoPrevistoNovoContrato.toFixed(2)} meses
                     </div>
                   </div>
                   <div>
@@ -2214,19 +2428,36 @@ export function EstagiosPage({
                     />
                   </div>
                 </div>
-                <div className="flex justify-end pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formContrato.ativo}
+                      onChange={(e) =>
+                        setFormContrato({ ...formContrato, ativo: e.target.checked })
+                      }
+                      className="rounded border-slate-300 text-blue-900"
+                    />
+                    Contrato vigente / ativo
+                  </label>
                   <button
                     type="submit"
                     disabled={salvandoContrato}
                     className="min-h-[38px] px-4 py-1.5 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-lg"
                   >
-                    {salvandoContrato ? 'Registrando...' : 'Registrar Contrato e Recalcular Teto'}
+                    {salvandoContrato
+                      ? 'Salvando...'
+                      : editContratoId
+                        ? 'Atualizar Contrato e Recalcular Teto'
+                        : 'Registrar Contrato e Recalcular Teto'}
                   </button>
                 </div>
               </form>
 
               <div>
-                <h4 className="text-xs font-semibold text-slate-500 mb-2">Histórico de Contratos</h4>
+                <h4 className="text-xs font-semibold text-slate-500 mb-2">
+                  Histórico de Contratos ({contratosLista.length})
+                </h4>
                 {loadingContratos ? (
                   <p className="text-sm text-slate-500">Carregando contratos...</p>
                 ) : contratosLista.length === 0 ? (
@@ -2240,26 +2471,96 @@ export function EstagiosPage({
                           <th className="py-2.5 px-3">Vigência</th>
                           <th className="py-2.5 px-3 text-right">Prazo</th>
                           <th className="py-2.5 px-3 text-right">Bolsa + Transp.</th>
+                          <th className="py-2.5 px-3 text-right">Ações</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
-                        {contratosLista.map((c) => (
-                          <tr key={c.id}>
-                            <td className="py-2.5 px-3 font-medium text-slate-900">
-                              {c.numeroContrato} <span className="text-xs text-slate-500">({c.tipoContrato})</span>
-                            </td>
-                            <td className="py-2.5 px-3 text-slate-700 tabular-nums">
-                              {formatarDataBR(c.dataInicio)} → {formatarDataBR(c.dataFinal)}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-semibold tabular-nums">
-                              {c.prazoMeses}m
-                            </td>
-                            <td className="py-2.5 px-3 text-right tabular-nums">
-                              {formatarMoedaBRL(c.valorBolsa + c.valorTransporte)}
-                            </td>
-                          </tr>
-                        ))}
+                        {contratosLista.map((c) => {
+                          const prazoEfetivo = calcularPrazoEfetivoContrato(c);
+                          const confirmando = confirmExcluirContratoId === c.id;
+                          return (
+                            <tr key={c.id} className={editContratoId === c.id ? 'bg-blue-50/50' : ''}>
+                              <td className="py-2.5 px-3 font-medium text-slate-900">
+                                {c.numeroContrato}{' '}
+                                <span className="text-xs text-slate-500">({c.tipoContrato})</span>
+                                <span
+                                  className={`ml-1.5 text-[10px] font-semibold ${
+                                    c.ativo ? 'text-emerald-700' : 'text-slate-400'
+                                  }`}
+                                >
+                                  {c.ativo ? 'Ativo' : 'Encerrado'}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-slate-700 tabular-nums whitespace-nowrap">
+                                {formatarDataBR(c.dataInicio)} → {formatarDataBR(c.dataFinal)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-semibold tabular-nums whitespace-nowrap">
+                                {prazoEfetivo.toFixed(1)}m
+                              </td>
+                              <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
+                                {formatarMoedaBRL(c.valorBolsa + c.valorTransporte)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                {confirmando && c.id ? (
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={excluindoContratoId === c.id}
+                                      onClick={() => void handleExcluirContrato(c.id!)}
+                                      className="px-2 py-1 text-[11px] font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded"
+                                    >
+                                      {excluindoContratoId === c.id ? '...' : 'Confirmar'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmExcluirContratoId(null)}
+                                      className="px-2 py-1 text-[11px] font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
+                                    >
+                                      Não
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => iniciarEdicaoContrato(c)}
+                                      title="Editar contrato"
+                                      className="p-1.5 text-slate-500 hover:text-blue-900 hover:bg-slate-100 rounded"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                    </button>
+                                    {c.id && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmExcluirContratoId(c.id!)}
+                                        title="Excluir contrato e recalcular teto"
+                                        className="p-1.5 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
+                      <tfoot className="bg-slate-50 border-t border-slate-200 text-xs font-semibold text-slate-800">
+                        <tr>
+                          <td colSpan={2} className="py-2.5 px-3">
+                            Total Acumulado no CNPJ ({contratosLista.length} contrato
+                            {contratosLista.length > 1 ? 's' : ''})
+                          </td>
+                          <td className="py-2.5 px-3 text-right tabular-nums text-blue-900">
+                            {calcularMesesAcumuladosContratos(contratosLista, 0).toFixed(1)}m /{' '}
+                            {tetoMesesCnpj}m
+                          </td>
+                          <td colSpan={2} className="py-2.5 px-3 text-right text-slate-500 font-normal">
+                            {estContratosAlvo.pcd ? 'Isento de limite (PcD)' : 'Lei 11.788/2008'}
+                          </td>
+                        </tr>
+                      </tfoot>
                     </table>
                   </div>
                 )}

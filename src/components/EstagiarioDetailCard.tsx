@@ -32,6 +32,8 @@ import {
 } from 'lucide-react';
 import type { ContratoEstagio, Estagiario, TutorEstagio } from '../types/database.ts';
 import {
+  calcularMesesAcumuladosContratos,
+  calcularPrazoEfetivoContrato,
   formatarCPF,
   formatarDataBR,
   formatarMoedaBRL,
@@ -403,12 +405,16 @@ export function EstagiarioDetailCard({
   onAbrirTutor,
   onAbrirCentralDocumentos,
 }: EstagiarioDetailCardProps) {
-  const teto = verificarTeto24Meses(estagiario.mesesAcumuladosCnpj, estagiario.pcd);
+  const mesesEfetivos = useMemo(
+    () => calcularMesesAcumuladosContratos(contratos, estagiario.mesesAcumuladosCnpj),
+    [contratos, estagiario.mesesAcumuladosCnpj]
+  );
+  const teto = verificarTeto24Meses(mesesEfetivos, estagiario.pcd);
   const idade = calcularIdade(estagiario.dataNascimento);
   const fotoRef = useMemo(() => estagiarioToFotoRef(estagiario), [estagiario]);
   const fotoArquivoLimpo = extrairNomeArquivoLimpo(estagiario.fotoEstagiario);
 
-  const percentualTeto = Math.min(100, (estagiario.mesesAcumuladosCnpj / 24) * 100);
+  const percentualTeto = Math.min(100, (mesesEfetivos / 24) * 100);
 
   const contratoAtivo = useMemo(
     () => contratos.find((c) => c.ativo) || contratos[0] || null,
@@ -652,16 +658,24 @@ export function EstagiarioDetailCard({
                       : 'text-emerald-700'
               }`}
             >
-              {estagiario.mesesAcumuladosCnpj.toFixed(1)} / 24,0 m
+              {mesesEfetivos.toFixed(1)} / 24,0 m
             </span>
           </div>
           <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
             <div
               className={`h-full rounded-full transition-all ${barraTetoClass}`}
-              style={{ width: `${Math.max(estagiario.mesesAcumuladosCnpj > 0 ? 4 : 0, percentualTeto)}%` }}
+              style={{ width: `${Math.max(mesesEfetivos > 0 ? 4 : 0, percentualTeto)}%` }}
             />
           </div>
-          <p className="text-[11px] text-slate-600">{teto.mensagem}</p>
+          <p className="text-[11px] text-slate-600">
+            {teto.mensagem}
+            {contratos.length > 0 && (
+              <span className="text-slate-500">
+                {' '}
+                (soma exata de {contratos.length} contrato{contratos.length > 1 ? 's' : ''})
+              </span>
+            )}
+          </p>
         </section>
 
         {/* Identificação & Contato */}
@@ -950,7 +964,7 @@ export function EstagiarioDetailCard({
                   </div>
                   <p className="text-[11px] text-slate-600 tabular-nums">
                     {formatarDataBR(ctr.dataInicio)} → {formatarDataBR(ctr.dataFinal)} ·{' '}
-                    <strong>{ctr.prazoMeses.toFixed(1)}m</strong>
+                    <strong>{calcularPrazoEfetivoContrato(ctr).toFixed(1)}m</strong>
                     {ctr.cargaHorariaDiaria ? ` · ${ctr.cargaHorariaDiaria}h/dia` : ''}
                   </p>
                   {ctr.regime === 'remunerado' && (

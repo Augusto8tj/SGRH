@@ -401,6 +401,7 @@ function SgrhApplication() {
           {safeSection === 'configuracoes' && (
             <ConfiguracoesPage
               perfil={perfil}
+              onAbrirCentralDocumentos={handleAbrirCentralDocumentos}
               onNotify={handleNotify}
               onContextSummary={setScreenSummary}
             />

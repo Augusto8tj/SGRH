@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Calendar,
   Check,
   CheckSquare,
   ChevronDown,
@@ -17,13 +18,14 @@ import type {
   Apenado,
   Candidato,
   Estagiario,
+  FeriadoMunicipal,
   FolhaEstagio,
   SolicitacaoPleito,
   TutorEstagio,
 } from '../types/database.ts';
 import type { PmrcFormSpec } from '../services/pmrcFormsCatalog.ts';
 import type { PmrcFormCustomFields } from '../services/pmrcPdfPrimitives.ts';
-import { nomeMesPTBR } from '../services/domainRules.ts';
+import { formatarDataBR, gerarFeriadosDoAno, nomeMesPTBR } from '../services/domainRules.ts';
 import { HelpTooltip } from './HelpTooltip.tsx';
 
 type EscopoCandidato =
@@ -90,6 +92,7 @@ interface DocumentSmartSelectorProps {
   apenados: Apenado[];
   apenadoId: string;
   onSelectApenado: (id: string) => void;
+  feriadosCalendario?: FeriadoMunicipal[];
   custom: PmrcFormCustomFields;
   onUpdateCustom: (patch: Partial<PmrcFormCustomFields>) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
@@ -167,6 +170,7 @@ export function DocumentSmartSelector({
   apenados,
   apenadoId,
   onSelectApenado,
+  feriadosCalendario = [],
   custom,
   onUpdateCustom,
   onNotify,
@@ -877,8 +881,139 @@ export function DocumentSmartSelector({
     if (specAtual.targetMode === 'estagiarios_relatorio') {
       return '2. Compositor · Escopo do Relatório de Estágios';
     }
+    if (specAtual.targetMode === 'calendario_anual') {
+      return '2. Compositor · Calendário Oficial Anual';
+    }
     return '2. Compositor · Serviços Comunitários (TJ-RJ)';
   }, [specAtual.targetMode]);
+
+  if (specAtual.targetMode === 'calendario_anual') {
+    const anoSel =
+      custom.anoCalendario >= 2020 && custom.anoCalendario <= 2050
+        ? custom.anoCalendario
+        : new Date().getFullYear();
+    const anoBase = new Date().getFullYear();
+    const anosAtalho = Array.from(new Set([anoBase - 1, anoBase, anoBase + 1, anoBase + 2])).sort(
+      (a, b) => a - b
+    );
+    const ativosSistema = feriadosCalendario.filter(
+      (f) => f.ativo !== false && Number(f.ano) === anoSel
+    );
+    const fonteCalendario = ativosSistema.length > 0 ? ativosSistema : gerarFeriadosDoAno(anoSel);
+    const qtdFeriados = fonteCalendario.filter(
+      (f) =>
+        f.tipo !== 'ponto_facultativo' &&
+        !(f.nome || '').toLowerCase().includes('páscoa') &&
+        !(f.nome || '').toLowerCase().includes('pascoa')
+    ).length;
+    const qtdFacultativos = fonteCalendario.filter((f) => f.tipo === 'ponto_facultativo').length;
+
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+            <Calendar className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+            {tituloModo}
+          </span>
+          <span className="text-[11px] font-mono text-slate-500">A4 Paisagem</span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+          <div>
+            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+              Ano do Calendário
+            </label>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onUpdateCustom({ anoCalendario: Math.max(2020, anoSel - 1) })}
+                className="px-2.5 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg"
+                title="Ano anterior"
+              >
+                −1
+              </button>
+              <input
+                type="number"
+                min={2020}
+                max={2050}
+                value={anoSel}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (v >= 2020 && v <= 2050) onUpdateCustom({ anoCalendario: v });
+                }}
+                className="w-full min-h-[34px] px-2.5 py-1.5 text-sm font-mono font-semibold text-center border border-slate-300 rounded-lg tabular-nums"
+              />
+              <button
+                type="button"
+                onClick={() => onUpdateCustom({ anoCalendario: Math.min(2050, anoSel + 1) })}
+                className="px-2.5 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg"
+                title="Próximo ano"
+              >
+                +1
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <p className="text-[11px] font-medium text-slate-600 mb-1">Atalhos rápidos</p>
+            <div className="flex flex-wrap gap-1">
+              {anosAtalho.map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  onClick={() => onUpdateCustom({ anoCalendario: a })}
+                  className={`px-2.5 py-1.5 text-xs font-mono font-semibold rounded-lg border transition-colors ${
+                    anoSel === a
+                      ? 'bg-blue-900 text-white border-blue-900'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  {a}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-slate-800">
+              {ativosSistema.length > 0
+                ? `Sincronizado com Configurações → Calendário (${anoSel})`
+                : `Cálculo dinâmico automático para ${anoSel} (Gauss + Rio Claro)`}
+            </span>
+            <span className="text-[11px] text-slate-600 tabular-nums">
+              <strong className="text-blue-900">{qtdFeriados}</strong> feriados ·{' '}
+              <strong className="text-amber-700">{qtdFacultativos}</strong> facultativos
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            Datas móveis (Carnaval, Quarta de Cinzas, Sexta-feira Santa e Corpus Christi) são
+            recalculadas automaticamente a cada ano. Qualquer feriado ou ponto facultativo
+            adicionado em <strong>Configurações → Calendário</strong> aparece aqui automaticamente.
+          </p>
+          {fonteCalendario.length > 0 && (
+            <div className="pt-1 flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+              {fonteCalendario
+                .filter((f) => !(f.nome || '').toLowerCase().includes('páscoa') && !(f.nome || '').toLowerCase().includes('pascoa'))
+                .map((f) => (
+                  <span
+                    key={f.data}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                      f.tipo === 'ponto_facultativo'
+                        ? 'bg-orange-50 text-orange-900 border-orange-200'
+                        : 'bg-blue-50 text-blue-950 border-blue-200'
+                    }`}
+                  >
+                    {formatarDataBR(f.data).slice(0, 5)} · {f.nome}
+                  </span>
+                ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const totalBase = isModoCandidato
     ? candidatos.length

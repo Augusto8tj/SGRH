@@ -22,6 +22,7 @@ import type {
   ConfiguracaoRH,
   ContratoEstagio,
   Estagiario,
+  FeriadoMunicipal,
   FolhaEstagio,
   FrequenciaApenado,
   LancamentoFolhaEstagio,
@@ -38,11 +39,13 @@ import {
   listarCargosVagas,
   listarContratosEstagiario,
   listarEstagiarios,
+  listarFeriadosAno,
   listarFolhasEstagio,
   listarFrequenciasApenado,
   listarLancamentosFolha,
   listarModelosDocumentos,
   listarSolicitacoes,
+  listarTodosContratosEstagio,
   listarTutores,
   obterCandidatosCacheCompletoLocal,
   registrarAuditoriaLGPD,
@@ -97,7 +100,8 @@ import {
   type AdvancedEditorMode,
   type QuickRecordOption,
 } from './DocumentAdvancedEditor.tsx';
-import { formatarMoedaBRL } from '../services/domainRules.ts';
+import { calcularMesesAcumuladosContratos, formatarMoedaBRL } from '../services/domainRules.ts';
+import { obterTextoEventosPadraoCalendario } from '../services/pmrcPdfCalendario.ts';
 
 interface DocumentStudioPanelProps {
   candidatosIniciais: Candidato[];
@@ -173,6 +177,8 @@ export function DocumentStudioPanel({
   const [apenadoId, setApenadoId] = useState<string>('');
   const [frequenciasApenado, setFrequenciasApenado] = useState<FrequenciaApenado[]>([]);
   const [apenadosCarregados, setApenadosCarregados] = useState(false);
+
+  const [feriadosCalendario, setFeriadosCalendario] = useState<FeriadoMunicipal[]>([]);
 
   // Campos personalizáveis
   const [custom, setCustom] = useState<PmrcFormCustomFields>(() => criarCamposPadraoPmrc(configs));
@@ -267,6 +273,14 @@ export function DocumentStudioPanel({
       }
     }
 
+    if (initialIntent.anoCalendario && initialIntent.anoCalendario >= 2020) {
+      setCustom((prev) => ({
+        ...prev,
+        anoCalendario: initialIntent.anoCalendario!,
+        calendarioEventosTexto: '',
+      }));
+    }
+
     if (initialIntent.seiNup || initialIntent.secretaria || initialIntent.numeroDocumento) {
       setCustom((prev) => ({
         ...prev,
@@ -348,8 +362,28 @@ export function DocumentStudioPanel({
 
     if (precisaEstagios && !estagiosCarregados) {
       setEstagiosCarregados(true);
-      void Promise.all([listarEstagiarios(5000), listarTutores(1000), listarFolhasEstagio(120)])
-        .then(([ests, tuts, fls]) => {
+      void Promise.all([
+        listarEstagiarios(5000),
+        listarTutores(1000),
+        listarFolhasEstagio(120),
+        listarTodosContratosEstagio(),
+      ])
+        .then(([estsRaw, tuts, fls, todosCtrs]) => {
+          const ctrsPorEst = new Map<string, ContratoEstagio[]>();
+          for (const c of todosCtrs) {
+            if (!c.estagiarioId) continue;
+            const arr = ctrsPorEst.get(c.estagiarioId) ?? [];
+            arr.push(c);
+            ctrsPorEst.set(c.estagiarioId, arr);
+          }
+          const ests = estsRaw.map((e) => {
+            const lista = e.id ? ctrsPorEst.get(e.id) || [] : [];
+            if (lista.length === 0) return e;
+            return {
+              ...e,
+              mesesAcumuladosCnpj: calcularMesesAcumuladosContratos(lista, e.mesesAcumuladosCnpj),
+            };
+          });
           setEstagiarios(ests);
           setTutores(tuts);
           setFolhas(fls);
@@ -406,6 +440,24 @@ export function DocumentStudioPanel({
     estagiosCarregados,
     apenadosCarregados,
   ]);
+
+  // Carrega feriados e pontos facultativos do Calendário do Sistema para o ano selecionado
+  useEffect(() => {
+    const precisaCalendario =
+      formId === 'calendario_feriados_anual' || specAtual.targetMode === 'calendario_anual';
+    if (!precisaCalendario) return;
+    let cancelled = false;
+    void listarFeriadosAno(custom.anoCalendario, true)
+      .then((lista) => {
+        if (!cancelled) setFeriadosCalendario(lista);
+      })
+      .catch(() => {
+        if (!cancelled) setFeriadosCalendario([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [formId, specAtual.targetMode, custom.anoCalendario]);
 
   // Garante estagiário selecionado ao mudar para formulários estritamente individuais (CIEE / Carta / Conta-Salário)
   useEffect(() => {
@@ -583,6 +635,7 @@ export function DocumentStudioPanel({
       lancamentosFolha,
       apenado: apSel,
       frequenciasApenado,
+      feriadosCalendario,
       configs,
       custom,
       visualOverrides,
@@ -601,6 +654,7 @@ export function DocumentStudioPanel({
     apenadoId,
     apenados,
     frequenciasApenado,
+    feriadosCalendario,
     configs,
     custom,
     visualOverrides,
@@ -688,6 +742,7 @@ export function DocumentStudioPanel({
       convocacao_memorandos: 'concursos',
       estagios_relatorios: 'estagios',
       apenados_expedientes: 'apenados',
+      institucional_calendario: 'geral',
     };
     const clonado = clonarDocumentoOficialParaBlocos({
       docAtual,
@@ -946,6 +1001,7 @@ export function DocumentStudioPanel({
         convocacao_memorandos: 'concursos',
         estagios_relatorios: 'estagios',
         apenados_expedientes: 'apenados',
+        institucional_calendario: 'geral',
       };
       const moduloFinal = usandoFormularioBlocos
         ? blueprintAtivo.modulo
@@ -1002,6 +1058,8 @@ export function DocumentStudioPanel({
       const anoSlug = custom.anoCompetencia > 0 ? String(custom.anoCompetencia) : 'TODOS';
       const mesSlug = custom.mesCompetencia > 0 ? String(custom.mesCompetencia).padStart(2, '0') : 'ALL';
       alvoId = `${anoSlug}${mesSlug}`;
+    } else if (target === 'calendario_anual') {
+      alvoId = `ANO${custom.anoCalendario}`;
     }
     const baseSlug = usandoFormularioBlocos
       ? `CUSTOM-${sanitizarNomeArquivo(blueprintAtivo.nomeModelo || 'FORM').slice(0, 22)}`
@@ -1541,6 +1599,7 @@ export function DocumentStudioPanel({
             apenados={apenados}
             apenadoId={apenadoId}
             onSelectApenado={setApenadoId}
+            feriadosCalendario={feriadosCalendario}
             custom={custom}
             onUpdateCustom={(patch) => setCustom((prev) => ({ ...prev, ...patch }))}
             onNotify={onNotify}
@@ -2052,6 +2111,41 @@ export function DocumentStudioPanel({
                       rows={3}
                       value={custom.cieeAtividades}
                       onChange={(e) => setCustom((p) => ({ ...p, cieeAtividades: e.target.value }))}
+                      className="w-full p-2 text-xs border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {specAtual.camposRelevantes.includes('calendario_anual') && (
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <p className="text-[11px] font-semibold text-blue-900">
+                    Personalização do Calendário Anual ({custom.anoCalendario})
+                  </p>
+                  <div>
+                    <label className="block text-[10px] text-slate-500 mb-0.5">
+                      Divisão / Setor no cabeçalho
+                    </label>
+                    <input
+                      value={custom.calendarioSetorCabecalho}
+                      onChange={(e) =>
+                        setCustom((p) => ({ ...p, calendarioSetorCabecalho: e.target.value }))
+                      }
+                      placeholder="Divisão de Treinamento e Desenvolvimento de Recursos Humanos"
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-500 mb-0.5">
+                      Texto do quadro &ldquo;Principais Eventos Municipais *&rdquo; (deixe vazio p/ texto padrão de {custom.anoCalendario})
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={custom.calendarioEventosTexto}
+                      onChange={(e) =>
+                        setCustom((p) => ({ ...p, calendarioEventosTexto: e.target.value }))
+                      }
+                      placeholder={obterTextoEventosPadraoCalendario(custom.anoCalendario)}
                       className="w-full p-2 text-xs border border-slate-300 rounded-lg"
                     />
                   </div>

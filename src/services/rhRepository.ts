@@ -53,6 +53,8 @@ import {
   calcularDataFinalPena,
   calcularFimEstagioProbatorio,
   calcularLancamentoEstagio,
+  calcularMesesAcumuladosContratos,
+  calcularPrazoEfetivoContrato,
   calcularPrazoMesesContrato,
   calcularTotaisFolhaEstagio,
   ehConvocacaoTemporaria,
@@ -1647,9 +1649,7 @@ export async function salvarContratoEstagioERecalcular(
   await gasUpsertRecord('contratos_estagio', id, payload, Boolean(contratoId));
 
   const todosContratos = await listarContratosEstagiario(estagiarioId, true);
-  const mesesAcumulados = arredondar2(
-    todosContratos.reduce((acc, c) => acc + (c.prazoMeses || 0), 0)
-  );
+  const mesesAcumulados = calcularMesesAcumuladosContratos(todosContratos, 0);
   await gasUpsertRecord(
     'estagiarios',
     estagiarioId,
@@ -1665,6 +1665,102 @@ export async function salvarContratoEstagioERecalcular(
     resumo: `Contrato ${dados.numeroContrato} (${prazoMeses}m) — acumulado CNPJ: ${mesesAcumulados}m`,
   });
   return { contratoId: id, mesesAcumulados };
+}
+
+export async function excluirContratoEstagioERecalcular(
+  estagiarioId: string,
+  contratoId: string
+): Promise<{ mesesAcumulados: number }> {
+  exigirUsuarioAutenticado();
+  await gasDeleteRecord('contratos_estagio', contratoId);
+
+  const restantes = (await listarContratosEstagiario(estagiarioId, true)).filter(
+    (c) => c.id !== contratoId
+  );
+  const mesesAcumulados = calcularMesesAcumuladosContratos(restantes, 0);
+  await gasUpsertRecord(
+    'estagiarios',
+    estagiarioId,
+    { mesesAcumuladosCnpj: mesesAcumulados, updatedAt: agoraISO() },
+    true
+  );
+  invalidateRepoCache('estagiarios', 'estagiarios_contratos');
+
+  await registrarAuditoriaLGPD({
+    acao: 'excluir',
+    entidade: 'contratos_estagio',
+    entidadeId: contratoId,
+    resumo: `Removido contrato de estágio — acumulado CNPJ recalculado para ${mesesAcumulados}m`,
+  });
+  return { mesesAcumulados };
+}
+
+/**
+ * Recalcula e persiste na planilha o prazo efetivo de cada contrato (a partir de dataInicio/dataFinal)
+ * e a soma total `mesesAcumuladosCnpj` de todos os estagiários com contratos anotados.
+ */
+export async function sincronizarTetoEstagiariosComContratos(
+  estagiarios: Estagiario[],
+  contratos: ContratoEstagio[]
+): Promise<{ estagiariosAtualizados: number; contratosAtualizados: number }> {
+  exigirUsuarioAutenticado();
+  const agora = agoraISO();
+  const ops: GasBatchOperation[] = [];
+  let contratosAtualizados = 0;
+  let estagiariosAtualizados = 0;
+
+  const porEstagiario = new Map<string, ContratoEstagio[]>();
+  for (const c of contratos) {
+    if (!c.estagiarioId) continue;
+    const arr = porEstagiario.get(c.estagiarioId) ?? [];
+    arr.push(c);
+    porEstagiario.set(c.estagiarioId, arr);
+
+    if (c.id && c.dataInicio && c.dataFinal) {
+      const prazoEfetivo = calcularPrazoEfetivoContrato(c);
+      if (Math.abs(prazoEfetivo - Number(c.prazoMeses || 0)) >= 0.01) {
+        ops.push({
+          colecao: 'contratos_estagio',
+          id: c.id,
+          merge: true,
+          record: { prazoMeses: prazoEfetivo, updatedAt: agora },
+        });
+        contratosAtualizados++;
+      }
+    }
+  }
+
+  for (const est of estagiarios) {
+    if (!est.id) continue;
+    const lista = porEstagiario.get(est.id);
+    if (!lista || lista.length === 0) continue;
+    const totalReal = calcularMesesAcumuladosContratos(lista, est.mesesAcumuladosCnpj);
+    if (Math.abs(totalReal - Number(est.mesesAcumuladosCnpj || 0)) >= 0.01) {
+      ops.push({
+        colecao: 'estagiarios',
+        id: est.id,
+        merge: true,
+        record: { mesesAcumuladosCnpj: totalReal, updatedAt: agora },
+      });
+      estagiariosAtualizados++;
+    }
+  }
+
+  if (ops.length > 0) {
+    const CHUNK = 80;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      await gasBatchUpsert(ops.slice(i, i + CHUNK));
+    }
+    invalidateRepoCache('estagiarios', 'estagiarios_contratos');
+    await registrarAuditoriaLGPD({
+      acao: 'atualizar',
+      entidade: 'estagiarios',
+      entidadeId: 'recalculo_teto_24m',
+      resumo: `Sincronizado Teto 24M por contrato: ${estagiariosAtualizados} estagiário(s) e ${contratosAtualizados} contrato(s) atualizados`,
+    });
+  }
+
+  return { estagiariosAtualizados, contratosAtualizados };
 }
 
 export async function listarTutores(max = 1000, forceRefresh = false): Promise<TutorEstagio[]> {

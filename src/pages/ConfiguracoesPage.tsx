@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Code2,
   Edit3,
+  FileText,
   KeyRound,
   Loader2,
   Palette,
@@ -52,9 +53,11 @@ import { formatarDataBR, PARAMETROS_ESTAGIO_PADRAO } from '../services/domainRul
 import { DADOS_INSTITUCIONAIS_PADRAO } from '../services/templatesCatalog.ts';
 import { SGRH_THEMES, useSgrhTheme } from '../contexts/ThemeContext.tsx';
 import { AppsScriptConfigPanel } from '../components/AppsScriptConfigPanel.tsx';
+import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
 
 interface ConfiguracoesPageProps {
   perfil: UsuarioPerfil;
+  onAbrirCentralDocumentos?: (intent: CentralDocumentosIntent) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
   onContextSummary: (summary: string) => void;
 }
@@ -113,6 +116,7 @@ const FORM_USUARIO_VAZIO: FormUsuarioState = {
 
 export function ConfiguracoesPage({
   perfil,
+  onAbrirCentralDocumentos,
   onNotify,
   onContextSummary,
 }: ConfiguracoesPageProps) {
@@ -939,17 +943,45 @@ export function ConfiguracoesPage({
               />
             </div>
 
-            {isAdmin && (
-              <button
-                type="button"
-                disabled={sincronizandoFeriados}
-                onClick={() => void handleSincronizarFeriados()}
-                className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap"
-              >
-                <RefreshCw className={`w-4 h-4 ${sincronizandoFeriados ? 'animate-spin' : ''}`} />
-                Gerar / Sincronizar Feriados de {anoFeriado}
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2.5">
+              {onAbrirCentralDocumentos && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onAbrirCentralDocumentos({
+                      formId: 'calendario_feriados_anual',
+                      categoria: 'institucional_calendario',
+                      anoCalendario: anoFeriado,
+                      origemLabel: `Calendário do Sistema (${anoFeriado})`,
+                    })
+                  }
+                  className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg whitespace-nowrap"
+                >
+                  <FileText className="w-4 h-4" />
+                  Abrir Calendário {anoFeriado} na Central de Documentos
+                </button>
+              )}
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  disabled={sincronizandoFeriados}
+                  onClick={() => void handleSincronizarFeriados()}
+                  className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-4 h-4 ${sincronizandoFeriados ? 'animate-spin' : ''}`} />
+                  Gerar / Sincronizar Feriados de {anoFeriado}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="bg-blue-50/70 border border-blue-200 rounded-xl px-4 py-3 text-xs text-blue-950 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Vinculado à Central de Documentos:</strong> feriados e pontos facultativos
+              cadastrados aqui alimentam automaticamente o <strong>Calendário Oficial Anual (PDF)</strong>{' '}
+              e as Folhas de Frequência de Estágios.
+            </span>
           </div>
 
           {isAdmin && (

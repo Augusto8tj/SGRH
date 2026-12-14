@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import { formatarCPF } from './domainRules.ts';
 import { gerarPdfConcursoPmrc } from './pmrcPdfConcursos.ts';
 import { gerarPdfEstagioOuApenadoPmrc } from './pmrcPdfEstagiosApenados.ts';
+import { gerarPdfCalendarioAnualPmrc } from './pmrcPdfCalendario.ts';
 import {
   aplicarSubstituicoesEmTexto,
   executarComOverridesVisuais,
@@ -40,6 +41,7 @@ export interface PmrcFormSpec {
     | 'fopag_layout'
     | 'estagio_carta'
     | 'ciee_vaga'
+    | 'calendario_anual'
   >;
 }
 
@@ -48,7 +50,7 @@ export const CATEGORIAS_PMRC_DOCS: Array<{
   label: string;
   descricao: string;
 }> = [
-  { id: 'todos', label: 'Todos (40)', descricao: 'Catálogo completo de formulários e relatórios PMRC' },
+  { id: 'todos', label: 'Todos (41)', descricao: 'Catálogo completo de formulários e relatórios PMRC' },
   {
     id: 'cartas_checklists',
     label: 'Cartas & Checklists (7)',
@@ -73,6 +75,11 @@ export const CATEGORIAS_PMRC_DOCS: Array<{
     id: 'apenados_expedientes',
     label: 'Serviços Comunitários (7)',
     descricao: 'Relatório de Frequência do Apenado, Ofícios ao TJ-RJ, memorandos, despachos, termo e notificação',
+  },
+  {
+    id: 'institucional_calendario',
+    label: 'Calendário & Institucional (1)',
+    descricao: 'Calendário Anual Oficial de Feriados e Pontos Facultativos vinculado ao Calendário do Sistema',
   },
 ];
 
@@ -566,6 +573,20 @@ export const CATALOGO_FORMULARIOS_PMRC: PmrcFormSpec[] = [
     tags: ['PSC', 'Notificação'],
     camposRelevantes: [],
   },
+  // F. INSTITUCIONAL & CALENDÁRIO ANUAL
+  {
+    id: 'calendario_feriados_anual',
+    categoria: 'institucional_calendario',
+    titulo: 'Calendário de Feriados e Pontos Facultativos (Anual)',
+    tituloCurto: 'Calendário Anual PMRC',
+    descricao:
+      'Calendário oficial anual em paisagem vinculado ao Calendário do Sistema (feriados nacionais, estaduais RJ, municipais de Rio Claro e pontos facultativos), atualizado dinamicamente por ano.',
+    targetMode: 'calendario_anual',
+    orientacao: 'paisagem',
+    paginasEstimadas: '1 pág',
+    tags: ['Calendário', 'Feriados', 'Pontos Facultativos', 'Anual'],
+    camposRelevantes: ['calendario_anual'],
+  },
 ];
 
 export async function gerarDocumentoPmrc(
@@ -576,6 +597,10 @@ export async function gerarDocumentoPmrc(
     ctx.visualOverrides,
     ctx.fotoCandidatoDataUrl,
     async () => {
+      if (formId === 'calendario_feriados_anual') {
+        return gerarPdfCalendarioAnualPmrc(ctx);
+      }
+
       const resConcurso = await gerarPdfConcursoPmrc(formId, ctx);
       if (resConcurso) return resConcurso;
 

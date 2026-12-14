@@ -6,6 +6,7 @@ import type {
   ConfiguracaoRH,
   ContratoEstagio,
   Estagiario,
+  FeriadoMunicipal,
   FolhaEstagio,
   FrequenciaApenado,
   LancamentoFolhaEstagio,
@@ -29,14 +30,16 @@ export type PmrcFormCategory =
   | 'declaracoes_termos'
   | 'convocacao_memorandos'
   | 'estagios_relatorios'
-  | 'apenados_expedientes';
+  | 'apenados_expedientes'
+  | 'institucional_calendario';
 
 export type PmrcTargetMode =
   | 'candidato_unico'
   | 'candidatos_lote'
   | 'estagiario_unico'
   | 'estagiarios_relatorio'
-  | 'apenado_unico';
+  | 'apenado_unico'
+  | 'calendario_anual';
 
 export type PmrcFormId =
   // A. Cartas & Checklists Admissionais
@@ -83,7 +86,9 @@ export type PmrcFormId =
   | 'apenado_memorando'
   | 'apenado_despacho'
   | 'apenado_termo_compromisso'
-  | 'apenado_telegrama';
+  | 'apenado_telegrama'
+  // F. Institucional & Calendário Anual
+  | 'calendario_feriados_anual';
 
 export interface CentralDocumentosIntent {
   formId?: PmrcFormId;
@@ -93,6 +98,7 @@ export interface CentralDocumentosIntent {
   estagiarioId?: string;
   apenadoId?: string;
   competencia?: string; // YYYY-MM
+  anoCalendario?: number;
   seiNup?: string;
   secretaria?: string;
   numeroDocumento?: string;
@@ -176,6 +182,10 @@ export interface PmrcFormCustomFields {
   cieeSupervisorCpf: string;
   cieePrevisaoFormatura: string;
   cieeObservacoes: string;
+  // Calendário Anual de Feriados e Pontos Facultativos
+  anoCalendario: number;
+  calendarioEventosTexto: string;
+  calendarioSetorCabecalho: string;
 }
 
 export type PmrcPaletteId = 'navy' | 'grafite' | 'esmeralda' | 'bordo' | 'indigo' | 'ambar' | 'custom';
@@ -780,6 +790,7 @@ export interface PmrcFormContext {
   lancamentosFolha?: LancamentoFolhaEstagio[];
   apenado?: Apenado | null;
   frequenciasApenado?: FrequenciaApenado[];
+  feriadosCalendario?: FeriadoMunicipal[];
   configs?: Record<string, ConfiguracaoRH>;
   custom: PmrcFormCustomFields;
   visualOverrides?: PmrcVisualOverrides;
@@ -878,6 +889,9 @@ export function criarCamposPadraoPmrc(
     cieeSupervisorCpf: '',
     cieePrevisaoFormatura: '',
     cieeObservacoes: '',
+    anoCalendario: agora.getFullYear(),
+    calendarioEventosTexto: '',
+    calendarioSetorCabecalho: 'Divisão de Treinamento e Desenvolvimento de Recursos Humanos',
   };
 }
 

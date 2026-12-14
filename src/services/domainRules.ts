@@ -191,43 +191,113 @@ export function gerarFeriadosDoAno(ano: number): FeriadoGerado[] {
   const pascoa = calcularPascoaGauss(ano);
 
   const lista: Array<{ data: string; nome: string; tipo: TipoFeriado; observacao?: string }> = [
-    // Nacionais fixos (01-01 corrigido!)
-    { data: `${ano}-01-01`, nome: 'Confraternização Universal', tipo: 'nacional' },
-    { data: `${ano}-04-21`, nome: 'Tiradentes', tipo: 'nacional' },
-    { data: `${ano}-05-01`, nome: 'Dia do Trabalhador', tipo: 'nacional' },
-    { data: `${ano}-09-07`, nome: 'Independência do Brasil', tipo: 'nacional' },
-    { data: `${ano}-10-12`, nome: 'Nossa Senhora Aparecida', tipo: 'nacional' },
-    { data: `${ano}-11-02`, nome: 'Finados', tipo: 'nacional' },
-    { data: `${ano}-11-15`, nome: 'Proclamação da República', tipo: 'nacional' },
-    { data: `${ano}-11-20`, nome: 'Dia Nacional de Zumbi e da Consciência Negra', tipo: 'nacional' },
-    { data: `${ano}-12-25`, nome: 'Natal', tipo: 'nacional' },
+    // Nacionais fixos
+    {
+      data: `${ano}-01-01`,
+      nome: 'Confraternização Universal',
+      tipo: 'nacional',
+      observacao: 'LEI Nº 662, DE 6 DE ABRIL DE 1949',
+    },
+    {
+      data: `${ano}-04-21`,
+      nome: 'Tiradentes',
+      tipo: 'nacional',
+      observacao: 'LEI Nº 662, DE 6 DE ABRIL DE 1949',
+    },
+    {
+      data: `${ano}-05-01`,
+      nome: 'Dia do Trabalho',
+      tipo: 'nacional',
+      observacao: 'LEI Nº 662, DE 6 DE ABRIL DE 1949',
+    },
+    {
+      data: `${ano}-09-07`,
+      nome: 'Independência',
+      tipo: 'nacional',
+      observacao: 'LEI Nº 662, DE 6 DE ABRIL DE 1949',
+    },
+    {
+      data: `${ano}-10-12`,
+      nome: 'Nossa Senhora Aparecida',
+      tipo: 'nacional',
+      observacao: 'LEI Nº 6.802, DE 30/06/1980',
+    },
+    {
+      data: `${ano}-11-02`,
+      nome: 'Finados',
+      tipo: 'nacional',
+      observacao: 'LEI Nº 662, DE 6 DE ABRIL DE 1949',
+    },
+    {
+      data: `${ano}-11-15`,
+      nome: 'Proclamação da República',
+      tipo: 'nacional',
+      observacao: 'LEI Nº 662, DE 6 DE ABRIL DE 1949',
+    },
+    {
+      data: `${ano}-11-20`,
+      nome: 'Consciência Negra',
+      tipo: 'estadual_rj',
+      observacao: 'LEI Nº 4007, DE 11 DE NOVEMBRO DE 2002.',
+    },
+    {
+      data: `${ano}-12-25`,
+      nome: 'Natal',
+      tipo: 'nacional',
+      observacao: 'LEI Nº 662, DE 6 DE ABRIL DE 1949',
+    },
 
-    // Estaduais RJ (preservados do módulo FeriadosBrasileiros)
-    { data: `${ano}-04-23`, nome: 'Dia de São Jorge (Estadual RJ)', tipo: 'estadual_rj' },
+    // Estaduais RJ
+    {
+      data: `${ano}-04-23`,
+      nome: 'São Jorge',
+      tipo: 'estadual_rj',
+      observacao: 'Lei Estadual 5.198/2008, 05 DE MARÇO DE 2008',
+    },
     {
       data: `${ano}-10-28`,
-      nome: 'Dia do Servidor Público',
+      nome: 'Ponto Facultativo (Dia do Servidor Público)',
       tipo: 'ponto_facultativo',
-      observacao: 'Conforme decreto anual de ponto facultativo da PMRC.',
+      observacao: 'Ponto Facultativo',
     },
 
     // Móveis (Páscoa de Gauss)
-    { data: addDaysISO(pascoa, -48), nome: 'Segunda-feira de Carnaval', tipo: 'ponto_facultativo' },
-    { data: addDaysISO(pascoa, -47), nome: 'Carnaval (Terça-feira)', tipo: 'movel' },
-    { data: addDaysISO(pascoa, -46), nome: 'Quarta-feira de Cinzas', tipo: 'ponto_facultativo' },
-    { data: addDaysISO(pascoa, -2), nome: 'Sexta-feira Santa (Paixão de Cristo)', tipo: 'movel' },
+    {
+      data: addDaysISO(pascoa, -48),
+      nome: 'Segunda-feira de Carnaval',
+      tipo: 'ponto_facultativo',
+      observacao: 'Ponto Facultativo',
+    },
+    {
+      data: addDaysISO(pascoa, -47),
+      nome: 'Carnaval',
+      tipo: 'estadual_rj',
+      observacao: 'LEI 5423, DE 14 DE MAIO DE 2008',
+    },
+    {
+      data: addDaysISO(pascoa, -46),
+      nome: 'Quarta-feira de Cinzas',
+      tipo: 'ponto_facultativo',
+      observacao: 'Ponto Facultativo',
+    },
+    {
+      data: addDaysISO(pascoa, -2),
+      nome: 'Sexta-feira Santa',
+      tipo: 'movel',
+      observacao: 'Lei n.º 9.093, de 12 de setembro de 1995',
+    },
     { data: addDaysISO(pascoa, 0), nome: 'Domingo de Páscoa', tipo: 'movel' },
     { data: addDaysISO(pascoa, 60), nome: 'Corpus Christi', tipo: 'movel' },
 
     // Municipais de Rio Claro/RJ (editáveis pelo Admin RH)
     {
       data: `${ano}-05-19`,
-      nome: 'Emancipação Político-Administrativa de Rio Claro',
+      nome: 'Aniversário de Rio Claro',
       tipo: 'municipal_rc',
     },
     {
-      data: `${ano}-08-15`,
-      nome: 'Nossa Senhora da Piedade (Padroeira de Rio Claro)',
+      data: `${ano}-09-15`,
+      nome: 'Nossa Senhora da Piedade',
       tipo: 'municipal_rc',
     },
   ];
@@ -292,12 +362,71 @@ export function truncar2Legado(valor: number): number {
   return Math.trunc(valor * 100) / 100;
 }
 
+/**
+ * Calcula a duração de um contrato em meses de calendário (inclusivo da data inicial e final).
+ * Exemplo: 01/01/2025 a 31/12/2025 = exatamente 12,00 meses; 10/03/2025 a 09/09/2025 = 6,00 meses.
+ * Evita a distorção de dias/30 (que transformava 2 contratos de 1 ano em 24,33m e acusava falso excesso).
+ */
 export function calcularPrazoMesesContrato(dataInicioISO: string, dataFinalISO: string): number {
   const inicio = new Date(`${dataInicioISO}T12:00:00`);
   const fim = new Date(`${dataFinalISO}T12:00:00`);
   if (Number.isNaN(inicio.getTime()) || Number.isNaN(fim.getTime()) || fim < inicio) return 0;
-  const diffDays = (fim.getTime() - inicio.getTime()) / (1000 * 60 * 60 * 24) + 1;
-  return arredondar2(diffDays / 30);
+
+  // Data exclusiva final = dia seguinte ao término
+  const fimExclusivo = new Date(fim.getTime());
+  fimExclusivo.setDate(fimExclusivo.getDate() + 1);
+
+  let meses =
+    (fimExclusivo.getFullYear() - inicio.getFullYear()) * 12 +
+    (fimExclusivo.getMonth() - inicio.getMonth());
+  let dias = fimExclusivo.getDate() - inicio.getDate();
+
+  if (dias < 0) {
+    meses -= 1;
+    const diasMesAnterior = new Date(
+      fimExclusivo.getFullYear(),
+      fimExclusivo.getMonth(),
+      0
+    ).getDate();
+    dias += diasMesAnterior;
+  }
+
+  return arredondar2(Math.max(0, meses + dias / 30));
+}
+
+export interface ContratoPrazoMinimo {
+  dataInicio?: string;
+  dataFinal?: string;
+  prazoMeses?: number;
+}
+
+/**
+ * Retorna a duração efetiva de um contrato individual, priorizando sempre o cálculo
+ * exato entre dataInicio e dataFinal (com fallback para prazoMeses anotado se sem datas).
+ */
+export function calcularPrazoEfetivoContrato(contrato: ContratoPrazoMinimo): number {
+  if (contrato.dataInicio && contrato.dataFinal) {
+    const calculado = calcularPrazoMesesContrato(contrato.dataInicio, contrato.dataFinal);
+    if (calculado > 0) return calculado;
+  }
+  const informado = Number(contrato.prazoMeses || 0);
+  return Number.isFinite(informado) && informado > 0 ? arredondar2(informado) : 0;
+}
+
+/**
+ * Soma o tempo de cada contrato anotado para o estagiário para o cômputo do Teto de 24 meses.
+ * Se ainda não houver contratos individuais cadastrados, preserva o fallback (valor herdado).
+ */
+export function calcularMesesAcumuladosContratos(
+  contratos: ContratoPrazoMinimo[],
+  fallbackMeses = 0
+): number {
+  if (contratos && contratos.length > 0) {
+    const soma = contratos.reduce((acc, c) => acc + calcularPrazoEfetivoContrato(c), 0);
+    return arredondar2(Math.max(0, soma));
+  }
+  const fb = Number(fallbackMeses || 0);
+  return Number.isFinite(fb) && fb > 0 ? arredondar2(fb) : 0;
 }
 
 export interface AlertaTeto24Meses {
