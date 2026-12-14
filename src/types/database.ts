@@ -247,7 +247,10 @@ export interface DocumentoRH {
 
 export interface TutorEstagio {
   id?: string;
+  codigoLegado?: string;
   nome: string;
+  cpf?: string;
+  cpfMascarado?: string;
   matricula?: string;
   cargo?: string;
   formacao?: string;
@@ -256,6 +259,9 @@ export interface TutorEstagio {
   setor?: string;
   email?: string;
   telefone?: string;
+  atividades1?: string;
+  atividades2?: string;
+  atividades3?: string;
   observacoes?: string;
   ativo: boolean;
   createdBy: string;

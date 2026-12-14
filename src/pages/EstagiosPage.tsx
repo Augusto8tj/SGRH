@@ -45,8 +45,11 @@ import {
   salvarEstagiario,
   salvarLancamentoFolhaEstagio,
   salvarTutor,
+  salvarTutoresEmLote,
+  vincularEstagiariosEmLote,
   vincularTutorAEstagiario,
 } from '../services/rhRepository.ts';
+import type { ResultadoPreviaImportacaoTutoresLocal } from '../services/spreadsheetImporter.ts';
 import {
   calcularLancamentoEstagio,
   calcularPrazoMesesContrato,
@@ -147,7 +150,9 @@ const EMPTY_ESTAGIARIO = {
 };
 
 const EMPTY_TUTOR = {
+  codigoLegado: '',
   nome: '',
+  cpf: '',
   matricula: '',
   cargo: '',
   formacao: '',
@@ -156,6 +161,9 @@ const EMPTY_TUTOR = {
   setor: '',
   email: '',
   telefone: '',
+  atividades1: '',
+  atividades2: '',
+  atividades3: '',
   observacoes: '',
   ativo: true,
 };
@@ -257,15 +265,15 @@ export function EstagiosPage({
   const transportePadrao = paramEstagio?.valorTransporte ?? PARAMETROS_ESTAGIO_PADRAO.valorTransporte;
   const taxaCieePadrao = paramEstagio?.valorTaxaCiee ?? PARAMETROS_ESTAGIO_PADRAO.valorTaxaCiee;
 
-  async function carregarTudo() {
+  async function carregarTudo(forceRefresh = false) {
     setLoading(true);
     try {
       const [estList, tutList, ctrList, folList, cfgMap] = await Promise.all([
-        listarEstagiarios(),
-        listarTutores(),
-        listarTodosContratosEstagio(),
-        listarFolhasEstagio(),
-        listarConfiguracoesRH(),
+        listarEstagiarios(5000, forceRefresh),
+        listarTutores(1000, forceRefresh),
+        listarTodosContratosEstagio(forceRefresh),
+        listarFolhasEstagio(120, forceRefresh),
+        listarConfiguracoesRH(forceRefresh),
       ]);
       setEstagiarios(estList);
       setTutores(tutList);
@@ -1044,28 +1052,87 @@ export function EstagiosPage({
     candidatos: Array<{ nome: string; secretaria: string; setor?: string; estagiarioIds: string[] }>
   ) {
     try {
-      let criados = 0;
-      let vinculados = 0;
-      for (const item of candidatos) {
-        const novoId = await salvarTutor({
-          nome: item.nome,
-          secretaria: item.secretaria,
-          setor: item.setor,
-          ativo: true,
-        });
-        criados++;
+      const salvos = await salvarTutoresEmLote(
+        candidatos.map((item) => ({
+          dados: {
+            nome: item.nome,
+            secretaria: item.secretaria,
+            setor: item.setor,
+            ativo: true,
+          },
+        }))
+      );
+      const vinculos: Array<{ estagiarioId: string; tutorId: string; tutorNome: string }> = [];
+      candidatos.forEach((item, idx) => {
+        const salvo = salvos[idx];
+        if (!salvo) return;
         for (const estId of item.estagiarioIds) {
-          await vincularTutorAEstagiario(estId, { id: novoId, nome: item.nome });
-          vinculados++;
+          vinculos.push({ estagiarioId: estId, tutorId: salvo.id, tutorNome: item.nome });
         }
-      }
+      });
+      const vinculados = await vincularEstagiariosEmLote(vinculos);
       onNotify(
         'sucesso',
-        `${criados} tutor(es) importado(s) e ${vinculados} vínculo(s) de estagiários atualizados.`
+        `${salvos.length} tutor(es) importado(s) e ${vinculados} vínculo(s) de estagiários atualizados.`
       );
-      await carregarTudo();
+      await carregarTudo(true);
     } catch (err) {
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao importar tutores.');
+    }
+  }
+
+  async function handleSincronizarTutoresLote(
+    previa: ResultadoPreviaImportacaoTutoresLocal,
+    chavesSelecionadas: Set<string>,
+    vincularEstagiarios: boolean
+  ) {
+    try {
+      const alvos = previa.itens.filter(
+        (item) => chavesSelecionadas.has(item.chave) && item.acao !== 'identico'
+      );
+      if (alvos.length === 0) return;
+
+      const salvos = await salvarTutoresEmLote(
+        alvos.map((item) => ({
+          id: item.docIdDestino,
+          merge: item.acao === 'enriquecer',
+          dados: item.dados,
+        }))
+      );
+
+      let vinculados = 0;
+      if (vincularEstagiarios) {
+        const vinculos: Array<{ estagiarioId: string; tutorId: string; tutorNome: string }> = [];
+        const vistos = new Set<string>();
+        for (const item of previa.itens) {
+          if (item.estagiariosParaVincular.length === 0) continue;
+          // Vincula estagiários tanto para tutores recém-gravados quanto para já existentes na base
+          const alvoGravado = chavesSelecionadas.has(item.chave) || item.acao === 'identico';
+          if (!alvoGravado) continue;
+          for (const est of item.estagiariosParaVincular) {
+            if (vistos.has(est.id)) continue;
+            vistos.add(est.id);
+            vinculos.push({
+              estagiarioId: est.id,
+              tutorId: item.docIdDestino,
+              tutorNome: item.dados.nome,
+            });
+          }
+        }
+        vinculados = await vincularEstagiariosEmLote(vinculos);
+      }
+
+      const novosQtd = alvos.filter((i) => i.acao === 'novo').length;
+      const enriquecidosQtd = alvos.filter((i) => i.acao === 'enriquecer').length;
+      onNotify(
+        'sucesso',
+        `Sincronização concluída: ${novosQtd} novo(s), ${enriquecidosQtd} completado(s)${
+          vinculados > 0 ? ` e ${vinculados} estagiário(s) vinculado(s) automaticamente` : ''
+        } (${salvos.length} gravado(s)).`
+      );
+      await carregarTudo(true);
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao sincronizar tutores em lote.');
     }
   }
 
@@ -1075,7 +1142,9 @@ export function EstagiosPage({
     try {
       const idSalvo = await salvarTutor(
         {
+          codigoLegado: formTutor.codigoLegado || undefined,
           nome: formTutor.nome,
+          cpf: formTutor.cpf || undefined,
           matricula: formTutor.matricula || undefined,
           cargo: formTutor.cargo || undefined,
           formacao: formTutor.formacao || undefined,
@@ -1084,6 +1153,9 @@ export function EstagiosPage({
           setor: formTutor.setor || undefined,
           email: formTutor.email || undefined,
           telefone: formTutor.telefone || undefined,
+          atividades1: formTutor.atividades1 || undefined,
+          atividades2: formTutor.atividades2 || undefined,
+          atividades3: formTutor.atividades3 || undefined,
           observacoes: formTutor.observacoes || undefined,
           ativo: formTutor.ativo,
         },
@@ -1092,7 +1164,7 @@ export function EstagiosPage({
       setModalTutorAberto(false);
       setTutorSelecionadoId(idSalvo);
       onNotify('sucesso', editTutorId ? 'Tutor atualizado.' : 'Tutor cadastrado com sucesso.');
-      await carregarTudo();
+      await carregarTudo(true);
     } catch (err) {
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao salvar tutor.');
     } finally {
@@ -1536,7 +1608,9 @@ export function EstagiosPage({
           onAbrirEditarTutor={(t) => {
             setEditTutorId(t.id);
             setFormTutor({
+              codigoLegado: t.codigoLegado || '',
               nome: t.nome,
+              cpf: t.cpf ? formatarCPF(t.cpf) : '',
               matricula: t.matricula || '',
               cargo: t.cargo || '',
               formacao: t.formacao || '',
@@ -1545,6 +1619,9 @@ export function EstagiosPage({
               setor: t.setor || '',
               email: t.email || '',
               telefone: t.telefone || '',
+              atividades1: t.atividades1 || '',
+              atividades2: t.atividades2 || '',
+              atividades3: t.atividades3 || '',
               observacoes: t.observacoes || '',
               ativo: t.ativo,
             });
@@ -1552,6 +1629,7 @@ export function EstagiosPage({
           }}
           onVincularEstagiario={handleVincularEstagiarioAoTutor}
           onImportarTutoresDosEstagiarios={handleImportarTutoresDosEstagiarios}
+          onSincronizarTutoresLote={handleSincronizarTutoresLote}
           onIrParaEstagiario={(estId) => {
             setFiltroStatus('todos');
             setFiltroSecretaria('TODAS');
@@ -2500,19 +2578,54 @@ export function EstagiosPage({
               </button>
             </div>
             <form onSubmit={handleSalvarTutor} className="overflow-y-auto p-6 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Nome completo *
-                </label>
-                <input
-                  required
-                  type="text"
-                  value={formTutor.nome}
-                  onChange={(e) => setFormTutor({ ...formTutor, nome: e.target.value })}
-                  className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-9">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Nome completo *
+                  </label>
+                  <input
+                    required
+                    type="text"
+                    value={formTutor.nome}
+                    onChange={(e) => setFormTutor({ ...formTutor, nome: e.target.value })}
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Cód. Access
+                  </label>
+                  <input
+                    type="text"
+                    value={formTutor.codigoLegado}
+                    onChange={(e) => setFormTutor({ ...formTutor, codigoLegado: e.target.value })}
+                    placeholder="Opcional"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    CPF do Supervisor (CIEE)
+                  </label>
+                  <input
+                    type="text"
+                    value={formTutor.cpf}
+                    onChange={(e) => setFormTutor({ ...formTutor, cpf: e.target.value })}
+                    placeholder="000.000.000-00"
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Matrícula</label>
+                  <input
+                    type="text"
+                    value={formTutor.matricula}
+                    onChange={(e) => setFormTutor({ ...formTutor, matricula: e.target.value })}
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Secretaria *
@@ -2528,22 +2641,13 @@ export function EstagiosPage({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Setor / Unidade
+                    Local / Setor / Unidade
                   </label>
                   <input
                     type="text"
                     value={formTutor.setor}
                     onChange={(e) => setFormTutor({ ...formTutor, setor: e.target.value })}
                     className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Matrícula</label>
-                  <input
-                    type="text"
-                    value={formTutor.matricula}
-                    onChange={(e) => setFormTutor({ ...formTutor, matricula: e.target.value })}
-                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
                   />
                 </div>
                 <div>
@@ -2582,22 +2686,63 @@ export function EstagiosPage({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">E-mail</label>
-                  <input
-                    type="email"
-                    value={formTutor.email}
-                    onChange={(e) => setFormTutor({ ...formTutor, email: e.target.value })}
-                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Telefone</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Celular / Telefone</label>
                   <input
                     type="text"
                     value={formTutor.telefone}
                     onChange={(e) => setFormTutor({ ...formTutor, telefone: e.target.value })}
                     className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
                   />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">E-mail</label>
+                  <input
+                    type="text"
+                    value={formTutor.email}
+                    onChange={(e) => setFormTutor({ ...formTutor, email: e.target.value })}
+                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="sm:col-span-2 pt-2 border-t border-slate-200 space-y-2.5">
+                  <p className="text-xs font-semibold text-slate-800">
+                    Atividades Padrão do Estágio (preenchidas automaticamente no formulário CIEE)
+                  </p>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Atividade 1
+                    </label>
+                    <input
+                      type="text"
+                      value={formTutor.atividades1}
+                      onChange={(e) => setFormTutor({ ...formTutor, atividades1: e.target.value })}
+                      placeholder="Ex.: Expedir documentos administrativos..."
+                      className="w-full min-h-[36px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Atividade 2
+                    </label>
+                    <input
+                      type="text"
+                      value={formTutor.atividades2}
+                      onChange={(e) => setFormTutor({ ...formTutor, atividades2: e.target.value })}
+                      placeholder="Ex.: Arquivamento e controle de processos..."
+                      className="w-full min-h-[36px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Atividade 3
+                    </label>
+                    <input
+                      type="text"
+                      value={formTutor.atividades3}
+                      onChange={(e) => setFormTutor({ ...formTutor, atividades3: e.target.value })}
+                      placeholder="Ex.: Protocolação, numeração e atuação em processos..."
+                      className="w-full min-h-[36px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                    />
+                  </div>
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 mb-1">

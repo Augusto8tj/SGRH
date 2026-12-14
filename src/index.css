@@ -133,6 +133,15 @@ html[data-theme="grafite"] {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @keyframes sgrhTourPulse {
   0%,
   100% {

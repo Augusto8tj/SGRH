@@ -825,26 +825,45 @@ export function mapearTabelaAccdb(
     }
 
     if (destino === 'tutores') {
-      const nome = getStr(r, ['nome', 'tutor', 'nome_tutor', 'supervisor']);
-      if (nome.length < 2) {
-        registrarErro(linha, 'Nome do tutor ausente');
+      const nome = getStr(r, ['nome', 'tutor', 'nome_tutor', 'supervisor']).replace(/\s+/g, ' ').trim();
+      if (nome.length < 2 || /^[.\-_/]+$/.test(nome)) {
+        registrarErro(linha, 'Nome do tutor ausente ou inválido');
         return;
       }
-      const secretaria = getStr(r, ['secretaria', 'lotacao', 'setor', 'orgao']) || 'Administração';
+      const setor = getStr(r, ['local', 'setor', 'unidade', 'lotacao']).replace(/\s+/g, ' ').trim();
+      const secretaria =
+        getStr(r, ['secretaria', 'orgao']).replace(/\s+/g, ' ').trim() || setor || 'Administração';
       const matricula = getStr(r, ['matricula', 'mat']);
-      const id = idDeterministico('tut', matricula || nome, secretaria);
+      const codigoLegado = getStr(r, ['codigo', 'cod', 'cod_tutor', 'id_tutor']) || legacyId || '';
+      const cpfRaw = getStr(r, ['cpf_tutor', 'cpftutor', 'cpf']);
+      const cpfDigits = limparDocumento(cpfRaw);
+      const cpf = cpfDigits.length >= 10 ? cpfDigits.padStart(11, '0').slice(0, 11) : '';
+      const emailLimpo = getStr(r, ['email', 'e_mail'])
+        .replace(/^mailto:/i, '')
+        .replace(/\s+/g, '')
+        .trim();
+      const id = cpf
+        ? `tut_${cpf}`
+        : idDeterministico('tut', matricula || nome, secretaria);
       adicionarUnico({
         id,
-        legacyId,
+        legacyId: codigoLegado || legacyId,
         payload: limparCamposVazios({
+          codigoLegado: codigoLegado.slice(0, 40) || undefined,
           nome: nome.slice(0, 160),
+          cpf: cpf || undefined,
+          cpfMascarado: cpf ? mascararCPF(cpf) : undefined,
           matricula: matricula.slice(0, 40) || undefined,
-          cargo: getStr(r, ['cargo', 'funcao']).slice(0, 140) || undefined,
-          formacao: getStr(r, ['formacao', 'curso', 'graduacao']).slice(0, 140) || undefined,
-          registroConselho: getStr(r, ['conselho', 'registro', 'registro_conselho']).slice(0, 60) || undefined,
+          cargo: getStr(r, ['cargo', 'funcao']).replace(/\s+/g, ' ').trim().slice(0, 140) || undefined,
+          formacao: getStr(r, ['formacao', 'curso', 'graduacao']).replace(/\s+/g, ' ').trim().slice(0, 160) || undefined,
+          registroConselho: getStr(r, ['conselho', 'registro', 'registro_conselho']).replace(/\s+/g, ' ').trim().slice(0, 60) || undefined,
           secretaria: secretaria.slice(0, 160),
-          email: getStr(r, ['email', 'e_mail']).slice(0, 180) || undefined,
-          telefone: getStr(r, ['telefone', 'celular', 'fone']).slice(0, 40) || undefined,
+          setor: setor.slice(0, 180) || undefined,
+          email: emailLimpo.slice(0, 180) || undefined,
+          telefone: getStr(r, ['telefone', 'celular', 'fone']).replace(/\s+/g, ' ').trim().slice(0, 40) || undefined,
+          atividades1: getStr(r, ['atividades1', 'atividade1', 'atividade_1']).replace(/\s+/g, ' ').trim().slice(0, 500) || undefined,
+          atividades2: getStr(r, ['atividades2', 'atividade2', 'atividade_2']).replace(/\s+/g, ' ').trim().slice(0, 500) || undefined,
+          atividades3: getStr(r, ['atividades3', 'atividade3', 'atividade_3']).replace(/\s+/g, ' ').trim().slice(0, 500) || undefined,
           ativo: true,
         }),
       });

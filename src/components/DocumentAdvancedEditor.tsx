@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
   CheckSquare,
   Copy,
+  Download,
   FilePlus2,
   FolderOpen,
   Heading,
@@ -12,38 +13,55 @@ import {
   Palette,
   PenLine,
   Plus,
+  Redo2,
   RotateCcw,
   Save,
   Scissors,
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Stamp,
   Table2,
   Trash2,
   Type,
+  Undo2,
+  Upload,
+  UserCheck,
   Wand2,
 } from 'lucide-react';
 import type { ModeloDocumento, ModuloRH } from '../types/database.ts';
 import {
   PMRC_PALETAS_INSTITUCIONAIS,
   temVisualOverridesAtivos,
+  type PmrcBorderStyle,
   type PmrcFontFamily,
+  type PmrcFormId,
+  type PmrcHeaderStyle,
   type PmrcPaletteId,
   type PmrcTargetMode,
+  type PmrcTextColorPreset,
   type PmrcTextReplacement,
   type PmrcVisualOverrides,
 } from '../services/pmrcPdfPrimitives.ts';
 import {
+  exportarTemplatePmrcJson,
   gerarIdBloco,
+  parsearTemplatePmrcJson,
   PMRC_STARTERS_LISTA,
   PMRC_VARIAVEIS_DINAMICAS,
   type PmrcCustomBlock,
   type PmrcCustomBlockType,
   type PmrcCustomFormBlueprint,
+  type PmrcSavedTemplatePayload,
   type PmrcStarterId,
 } from '../services/pmrcCustomFormEngine.ts';
 
 export type AdvancedEditorMode = 'oficial' | 'blocos';
+
+export interface QuickRecordOption {
+  id: string;
+  label: string;
+}
 
 interface DocumentAdvancedEditorProps {
   mode: AdvancedEditorMode;
@@ -51,6 +69,7 @@ interface DocumentAdvancedEditorProps {
   onClose: () => void;
 
   // Modo A: Personalização sem perda no formulário oficial
+  formIdOficial: PmrcFormId;
   tituloFormularioOficial: string;
   textoOriginalOficial: string;
   overrides: PmrcVisualOverrides;
@@ -69,17 +88,30 @@ interface DocumentAdvancedEditorProps {
     modulo: ModuloRH;
     atualizarId?: string;
   }) => Promise<void>;
+  onImportarTemplateJson?: (payload: PmrcSavedTemplatePayload) => void;
   modeloSalvoAtivoId: string | null;
   modelosSalvos: ModeloDocumento[];
   onAbrirModeloSalvo: (modelo: ModeloDocumento) => void;
   onExcluirModeloSalvo?: (modelo: ModeloDocumento) => Promise<void>;
   salvandoModelo: boolean;
+
+  // Seletor rápido de registro ativo (para testar o PDF vivo sem sair do editor)
+  registroAtivoRotulo?: string;
+  opcoesRegistro?: QuickRecordOption[];
+  registroAtivoId?: string;
+  onTrocarRegistro?: (id: string) => void;
 }
 
 type OficialSubTab = 'conteudo' | 'cabecalho' | 'estilo' | 'salvar';
 type BlocosSubTab = 'blocos' | 'estilo' | 'modelos' | 'salvar';
 
 const MARCAS_DAGUA_RAPIDAS = ['', 'MINUTA', 'CÓPIA CONTROLADA', 'CONFIDENCIAL', 'USO INTERNO'];
+const CARIMBOS_CONTROLE_RAPIDOS = [
+  '',
+  'CONFERIDO · DRH/PMRC',
+  'CONFERE COM O ORIGINAL',
+  'URGENTE — PRAZO LEGAL',
+];
 
 const LABELS_BLOCO: Record<PmrcCustomBlockType, string> = {
   secao: 'Faixa de Seção',
@@ -92,10 +124,17 @@ const LABELS_BLOCO: Record<PmrcCustomBlockType, string> = {
   quebra_pagina: 'Quebra de Página',
 };
 
+function contarOcorrencias(base: string, trecho: string): number {
+  const needle = trecho.trim();
+  if (!base || !needle) return 0;
+  return Math.max(0, base.split(needle).length - 1);
+}
+
 export function DocumentAdvancedEditor({
   mode,
   onChangeMode,
   onClose,
+  formIdOficial,
   tituloFormularioOficial,
   textoOriginalOficial,
   overrides,
@@ -107,11 +146,16 @@ export function DocumentAdvancedEditor({
   onChangeBlueprint,
   onAplicarStarter,
   onSalvarFormularioBlocos,
+  onImportarTemplateJson,
   modeloSalvoAtivoId,
   modelosSalvos,
   onAbrirModeloSalvo,
   onExcluirModeloSalvo,
   salvandoModelo,
+  registroAtivoRotulo,
+  opcoesRegistro,
+  registroAtivoId,
+  onTrocarRegistro,
 }: DocumentAdvancedEditorProps) {
   const [abaOficial, setAbaOficial] = useState<OficialSubTab>('conteudo');
   const [abaBlocos, setAbaBlocos] = useState<BlocosSubTab>('blocos');
@@ -128,9 +172,109 @@ export function DocumentAdvancedEditor({
   const [grupoVar, setGrupoVar] = useState<'candidato' | 'estagio' | 'apenado' | 'expediente'>('candidato');
   const [blocoAtivoId, setBlocoAtivoId] = useState<string | null>(blueprint.blocos[0]?.id ?? null);
   const [confirmExcluirId, setConfirmExcluirId] = useState<string | null>(null);
+  const [erroImportJson, setErroImportJson] = useState<string | null>(null);
+  const fileInputJsonRef = useRef<HTMLInputElement | null>(null);
+
+  // Histórico local de Desfazer / Refazer por modo (até 25 passos)
+  const [histOficialPast, setHistOficialPast] = useState<PmrcVisualOverrides[]>([]);
+  const [histOficialFuture, setHistOficialFuture] = useState<PmrcVisualOverrides[]>([]);
+  const [histBlocosPast, setHistBlocosPast] = useState<PmrcCustomFormBlueprint[]>([]);
+  const [histBlocosFuture, setHistBlocosFuture] = useState<PmrcCustomFormBlueprint[]>([]);
 
   const temOverrides = temVisualOverridesAtivos(overrides);
   const substituicoes = overrides.substituicoesTexto || [];
+
+  // Wrappers com histórico para Desfazer/Refazer
+  function aplicarOverrides(next: PmrcVisualOverrides) {
+    setHistOficialPast((prev) => [...prev.slice(-24), overrides]);
+    setHistOficialFuture([]);
+    onChangeOverrides(next);
+  }
+
+  function aplicarBlueprint(next: PmrcCustomFormBlueprint) {
+    setHistBlocosPast((prev) => [...prev.slice(-24), blueprint]);
+    setHistBlocosFuture([]);
+    onChangeBlueprint(next);
+  }
+
+  const podeDesfazer =
+    mode === 'oficial' ? histOficialPast.length > 0 : histBlocosPast.length > 0;
+  const podeRefazer =
+    mode === 'oficial' ? histOficialFuture.length > 0 : histBlocosFuture.length > 0;
+
+  function handleDesfazer() {
+    if (mode === 'oficial') {
+      if (histOficialPast.length === 0) return;
+      const anterior = histOficialPast[histOficialPast.length - 1];
+      setHistOficialPast((prev) => prev.slice(0, -1));
+      setHistOficialFuture((prev) => [overrides, ...prev.slice(0, 24)]);
+      onChangeOverrides(anterior);
+    } else {
+      if (histBlocosPast.length === 0) return;
+      const anterior = histBlocosPast[histBlocosPast.length - 1];
+      setHistBlocosPast((prev) => prev.slice(0, -1));
+      setHistBlocosFuture((prev) => [blueprint, ...prev.slice(0, 24)]);
+      onChangeBlueprint(anterior);
+    }
+  }
+
+  function handleRefazer() {
+    if (mode === 'oficial') {
+      if (histOficialFuture.length === 0) return;
+      const proximo = histOficialFuture[0];
+      setHistOficialFuture((prev) => prev.slice(1));
+      setHistOficialPast((prev) => [...prev.slice(-24), overrides]);
+      onChangeOverrides(proximo);
+    } else {
+      if (histBlocosFuture.length === 0) return;
+      const proximo = histBlocosFuture[0];
+      setHistBlocosFuture((prev) => prev.slice(1));
+      setHistBlocosPast((prev) => [...prev.slice(-24), blueprint]);
+      onChangeBlueprint(proximo);
+    }
+  }
+
+  function handleExportarJsonAtual() {
+    if (mode === 'oficial') {
+      exportarTemplatePmrcJson({
+        versao: 2,
+        modo: 'variante_oficial',
+        nomeModelo: varNome.trim() || `${tituloFormularioOficial} (Variante)`,
+        descricao: varDesc.trim() || `Variante oficial de ${tituloFormularioOficial}`,
+        modulo: varModulo,
+        baseFormId: formIdOficial,
+        overrides,
+      });
+    } else {
+      exportarTemplatePmrcJson(blueprint);
+    }
+  }
+
+  async function handleSelecionarArquivoJson(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErroImportJson(null);
+    try {
+      const texto = await file.text();
+      const parsed = parsearTemplatePmrcJson(texto);
+      if (!parsed) {
+        setErroImportJson('Arquivo JSON incompatível com modelos SGRH-PMRC v2.');
+        return;
+      }
+      if (onImportarTemplateJson) {
+        onImportarTemplateJson(parsed);
+      } else if (parsed.modo === 'formulario_blocos') {
+        aplicarBlueprint(parsed);
+        onChangeMode('blocos');
+      } else {
+        aplicarOverrides(parsed.overrides);
+        onChangeMode('oficial');
+      }
+    } catch {
+      setErroImportJson('Não foi possível ler o arquivo selecionado.');
+    }
+  }
 
   // Extrai trechos legíveis do documento oficial original para correção em 1 clique
   const trechosExtraidos = useMemo(() => {
@@ -154,7 +298,11 @@ export function DocumentAdvancedEditor({
     campo: K,
     valor: PmrcVisualOverrides[K]
   ) {
-    onChangeOverrides({ ...overrides, [campo]: valor });
+    aplicarOverrides({ ...overrides, [campo]: valor });
+  }
+
+  function atualizarVariosOverrides(patch: Partial<PmrcVisualOverrides>) {
+    aplicarOverrides({ ...overrides, ...patch });
   }
 
   function adicionarSubstituicao(deInicial = '', paraInicial = '') {
@@ -181,9 +329,9 @@ export function DocumentAdvancedEditor({
     );
   }
 
-  // Manipulação de blocos no Modo Construtor
+  // Manipulação de blocos no Modo Construtor (com histórico de Desfazer/Refazer)
   function atualizarBloco(id: string, nextBloco: PmrcCustomBlock) {
-    onChangeBlueprint({
+    aplicarBlueprint({
       ...blueprint,
       blocos: blueprint.blocos.map((b) => (b.id === id ? nextBloco : b)),
     });
@@ -195,7 +343,7 @@ export function DocumentAdvancedEditor({
     const copia = [...blueprint.blocos];
     const [item] = copia.splice(index, 1);
     copia.splice(destino, 0, item);
-    onChangeBlueprint({ ...blueprint, blocos: copia });
+    aplicarBlueprint({ ...blueprint, blocos: copia });
   }
 
   function duplicarBloco(index: number) {
@@ -204,13 +352,13 @@ export function DocumentAdvancedEditor({
     clone.id = gerarIdBloco('blk');
     const copia = [...blueprint.blocos];
     copia.splice(index + 1, 0, clone);
-    onChangeBlueprint({ ...blueprint, blocos: copia });
+    aplicarBlueprint({ ...blueprint, blocos: copia });
     setBlocoAtivoId(clone.id);
   }
 
   function removerBloco(id: string) {
     const restantes = blueprint.blocos.filter((b) => b.id !== id);
-    onChangeBlueprint({ ...blueprint, blocos: restantes });
+    aplicarBlueprint({ ...blueprint, blocos: restantes });
     if (blocoAtivoId === id) {
       setBlocoAtivoId(restantes[0]?.id ?? null);
     }
@@ -301,7 +449,7 @@ export function DocumentAdvancedEditor({
         break;
     }
 
-    onChangeBlueprint({ ...blueprint, blocos: [...blueprint.blocos, novo] });
+    aplicarBlueprint({ ...blueprint, blocos: [...blueprint.blocos, novo] });
     setBlocoAtivoId(novo.id);
   }
 
@@ -364,9 +512,18 @@ export function DocumentAdvancedEditor({
 
   return (
     <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+      {/* Input oculto para importação de arquivo .pmrc-template.json */}
+      <input
+        ref={fileInputJsonRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={(e) => void handleSelecionarArquivoJson(e)}
+        className="hidden"
+      />
+
       {/* Cabeçalho do Editor Avançado */}
       <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <button
             type="button"
             onClick={onClose}
@@ -376,10 +533,50 @@ export function DocumentAdvancedEditor({
             Voltar ao Catálogo e Seletor
           </button>
 
-          <span className="text-[11px] font-medium text-slate-500 truncate">
-            Pré-visualização em tempo real à direita
-          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={!podeDesfazer}
+              onClick={handleDesfazer}
+              title="Desfazer última alteração"
+              className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white hover:bg-slate-100 disabled:opacity-40 border border-slate-300 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <Undo2 className="w-3 h-3" />
+              Desfazer
+            </button>
+            <button
+              type="button"
+              disabled={!podeRefazer}
+              onClick={handleRefazer}
+              title="Refazer alteração"
+              className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white hover:bg-slate-100 disabled:opacity-40 border border-slate-300 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <Redo2 className="w-3 h-3" />
+              Refazer
+            </button>
+          </div>
         </div>
+
+        {/* Seletor Rápido de Registro Ativo (permite testar o layout vivo com outros servidores/estagiários/apenados) */}
+        {opcoesRegistro && opcoesRegistro.length > 0 && onTrocarRegistro && (
+          <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+            <UserCheck className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+            <span className="text-[11px] font-medium text-slate-600 whitespace-nowrap shrink-0">
+              {registroAtivoRotulo || 'Registro ativo'}:
+            </span>
+            <select
+              value={registroAtivoId || ''}
+              onChange={(e) => onTrocarRegistro(e.target.value)}
+              className="flex-1 min-w-0 text-xs font-medium text-slate-900 bg-transparent focus:outline-none truncate"
+            >
+              {opcoesRegistro.map((op) => (
+                <option key={op.id} value={op.id}>
+                  {op.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {/* Seletor Principal de Modo (Preservar Oficial vs. Novo Formulário por Blocos) */}
         <div className="grid grid-cols-2 gap-1 p-1 bg-slate-200/70 rounded-lg">
@@ -408,6 +605,19 @@ export function DocumentAdvancedEditor({
             Construtor / Novo Formulário
           </button>
         </div>
+
+        {erroImportJson && (
+          <div className="px-3 py-1.5 text-[11px] text-rose-800 bg-rose-50 border border-rose-200 rounded-md flex items-center justify-between gap-2">
+            <span>{erroImportJson}</span>
+            <button
+              type="button"
+              onClick={() => setErroImportJson(null)}
+              className="text-rose-700 font-semibold hover:underline"
+            >
+              Fechar
+            </button>
+          </div>
+        )}
       </div>
 
       {/* =================================================================== */}
@@ -491,65 +701,81 @@ export function DocumentAdvancedEditor({
                     </button>
                   </div>
 
-                  {/* Lista de regras ativas */}
+                  {/* Lista de regras ativas com contador de ocorrências ao vivo */}
                   {substituicoes.length > 0 && (
                     <div className="space-y-2.5 pt-1">
-                      {substituicoes.map((regra, idx) => (
-                        <div
-                          key={regra.id}
-                          className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-slate-700 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={regra.ativo}
+                      {substituicoes.map((regra, idx) => {
+                        const ocorrencias = contarOcorrencias(textoOriginalOficial, regra.de);
+                        return (
+                          <div
+                            key={regra.id}
+                            className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-slate-700 cursor-pointer shrink-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={regra.ativo}
+                                    onChange={(e) =>
+                                      atualizarSubstituicao(regra.id, { ativo: e.target.checked })
+                                    }
+                                    className="rounded border-slate-300 text-blue-900"
+                                  />
+                                  Ajuste #{idx + 1}
+                                </label>
+                                {regra.de.trim().length > 0 && (
+                                  <span
+                                    className={`text-[10px] font-medium tabular-nums truncate ${
+                                      ocorrencias > 0 ? 'text-emerald-700' : 'text-amber-700'
+                                    }`}
+                                  >
+                                    {ocorrencias > 0
+                                      ? `${ocorrencias} ${ocorrencias === 1 ? 'ocorrência' : 'ocorrências'} detectadas`
+                                      : 'Verifique grafia (não localizado no texto SEI)'}
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => removerSubstituicao(regra.id)}
+                                className="p-1 text-slate-400 hover:text-rose-600 rounded shrink-0"
+                                title="Remover ajuste"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                Trecho original no formulário
+                              </label>
+                              <textarea
+                                rows={2}
+                                value={regra.de}
                                 onChange={(e) =>
-                                  atualizarSubstituicao(regra.id, { ativo: e.target.checked })
+                                  atualizarSubstituicao(regra.id, { de: e.target.value })
                                 }
-                                className="rounded border-slate-300 text-blue-900"
+                                placeholder="Cole ou clique num trecho abaixo..."
+                                className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-blue-900"
                               />
-                              Ajuste #{idx + 1}
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() => removerSubstituicao(regra.id)}
-                              className="p-1 text-slate-400 hover:text-rose-600 rounded"
-                              title="Remover ajuste"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                Substituir por (texto corrigido / reformulado)
+                              </label>
+                              <textarea
+                                rows={2}
+                                value={regra.para}
+                                onChange={(e) =>
+                                  atualizarSubstituicao(regra.id, { para: e.target.value })
+                                }
+                                placeholder="Digite o novo texto..."
+                                className="w-full px-2.5 py-1.5 text-xs border border-blue-300 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-blue-900"
+                              />
+                            </div>
                           </div>
-                          <div>
-                            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                              Trecho original no formulário
-                            </label>
-                            <textarea
-                              rows={2}
-                              value={regra.de}
-                              onChange={(e) =>
-                                atualizarSubstituicao(regra.id, { de: e.target.value })
-                              }
-                              placeholder="Cole ou clique num trecho abaixo..."
-                              className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-blue-900"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                              Substituir por (texto corrigido / reformulado)
-                            </label>
-                            <textarea
-                              rows={2}
-                              value={regra.para}
-                              onChange={(e) =>
-                                atualizarSubstituicao(regra.id, { para: e.target.value })
-                              }
-                              placeholder="Digite o novo texto..."
-                              className="w-full px-2.5 py-1.5 text-xs border border-blue-300 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-blue-900"
-                            />
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -594,22 +820,48 @@ export function DocumentAdvancedEditor({
 
                 {/* Cláusula / Observação institucional complementar */}
                 <div className="pt-3 border-t border-slate-200 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <h4 className="text-xs font-semibold text-slate-900">
-                      Cláusula / Observação Complementar (anexo formatado)
+                      Cláusula / Observação Complementar (quadro oficial)
                     </h4>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        atualizarOverride(
-                          'notaAdicionalCorpo',
-                          `${overrides.notaAdicionalCorpo ? `${overrides.notaAdicionalCorpo}\n\n` : ''}Em conformidade com a Lei Geral de Proteção de Dados (Lei nº 13.709/2018), os dados constantes neste expediente destinam-se exclusivamente ao registro funcional na Prefeitura Municipal de Rio Claro/RJ.`
-                        )
-                      }
-                      className="text-[11px] font-medium text-blue-900 hover:underline whitespace-nowrap"
-                    >
-                      + Cláusula LGPD
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          atualizarOverride(
+                            'notaAdicionalCorpo',
+                            `${overrides.notaAdicionalCorpo ? `${overrides.notaAdicionalCorpo}\n\n` : ''}Em conformidade com a Lei Geral de Proteção de Dados (Lei nº 13.709/2018), os dados constantes neste expediente destinam-se exclusivamente ao registro funcional na Prefeitura Municipal de Rio Claro/RJ.`
+                          )
+                        }
+                        className="text-[11px] font-medium text-blue-900 hover:underline whitespace-nowrap"
+                      >
+                        + LGPD
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          atualizarOverride(
+                            'notaAdicionalCorpo',
+                            `${overrides.notaAdicionalCorpo ? `${overrides.notaAdicionalCorpo}\n\n` : ''}Declaro estar ciente de que a omissão ou falsidade nas informações prestadas sujeita o(a) declarante às sanções penais do Art. 299 do Código Penal (Falsidade Ideológica) e administrativas cabíveis.`
+                          )
+                        }
+                        className="text-[11px] font-medium text-blue-900 hover:underline whitespace-nowrap"
+                      >
+                        + Art. 299
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          atualizarOverride(
+                            'notaAdicionalCorpo',
+                            `${overrides.notaAdicionalCorpo ? `${overrides.notaAdicionalCorpo}\n\n` : ''}Após ciência e providências da unidade destinatária, solicita-se o retorno dos autos via SEI à Divisão de Recursos Humanos (DRH/SMA) para assentamento funcional.`
+                          )
+                        }
+                        className="text-[11px] font-medium text-blue-900 hover:underline whitespace-nowrap"
+                      >
+                        + Retorno SEI
+                      </button>
+                    </div>
                   </div>
                   <input
                     value={overrides.notaAdicionalTitulo || ''}
@@ -739,12 +991,13 @@ export function DocumentAdvancedEditor({
               </div>
             )}
 
-            {/* SUB-ABA 3: ESTILO VISUAL */}
+            {/* SUB-ABA 3: ESTILO VISUAL COMPLETO (CORES, FONTES, CABEÇALHO, MOLDURA, CARIMBO) */}
             {abaOficial === 'estilo' && (
               <div className="space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-800 mb-2">
-                    Paleta Institucional do PDF
+                {/* Paletas + Seletor Livre de Cor Hex */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-slate-800">
+                    Paleta Institucional do PDF (aplicada ao cabeçalho, faixas, tabelas e quadros)
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {PMRC_PALETAS_INSTITUCIONAIS.map((pal) => {
@@ -756,12 +1009,12 @@ export function DocumentAdvancedEditor({
                           onClick={() => atualizarOverride('paletaCor', pal.id)}
                           className={`px-3 py-2 rounded-lg border text-left flex items-center gap-2.5 transition-colors ${
                             selecionada
-                              ? 'border-blue-900 bg-blue-50/60 text-slate-950'
+                              ? 'border-blue-900 bg-blue-50/70 text-slate-950'
                               : 'border-slate-200 hover:bg-slate-50 text-slate-700'
                           }`}
                         >
                           <span
-                            className="w-4 h-4 rounded-sm shrink-0 border border-black/10"
+                            className="w-4 h-4 rounded-sm shrink-0 border border-black/15"
                             style={{ backgroundColor: pal.hex }}
                           />
                           <span className="text-xs font-medium truncate">{pal.nome}</span>
@@ -769,42 +1022,248 @@ export function DocumentAdvancedEditor({
                       );
                     })}
                   </div>
+
+                  {/* Cor Personalizada (Hex Picker) */}
+                  <div
+                    className={`p-2.5 rounded-lg border flex items-center justify-between gap-2.5 transition-colors ${
+                      overrides.paletaCor === 'custom'
+                        ? 'border-blue-900 bg-blue-50/60'
+                        : 'border-slate-200 bg-slate-50/70'
+                    }`}
+                  >
+                    <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer min-w-0">
+                      <input
+                        type="color"
+                        value={overrides.corPersonalizadaHex || '#1E3A8A'}
+                        onChange={(e) =>
+                          atualizarVariosOverrides({
+                            paletaCor: 'custom',
+                            corPersonalizadaHex: e.target.value.toUpperCase(),
+                          })
+                        }
+                        className="w-7 h-7 rounded border border-slate-300 cursor-pointer shrink-0 bg-white p-0.5"
+                      />
+                      <span className="truncate">Cor Personalizada Livre</span>
+                    </label>
+                    <input
+                      value={overrides.corPersonalizadaHex || '#1E3A8A'}
+                      onChange={(e) =>
+                        atualizarVariosOverrides({
+                          paletaCor: 'custom',
+                          corPersonalizadaHex: e.target.value.toUpperCase(),
+                        })
+                      }
+                      maxLength={7}
+                      placeholder="#1E3A8A"
+                      className="w-24 px-2 py-1 text-xs font-mono border border-slate-300 rounded-md bg-white text-center"
+                    />
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-800 mb-2">
-                    Família Tipográfica Oficial
+                {/* Estilo do Cabeçalho Institucional */}
+                <div className="pt-2 border-t border-slate-100 space-y-2">
+                  <label className="block text-xs font-semibold text-slate-800">
+                    Estilo do Cabeçalho Institucional
                   </label>
                   <div className="grid grid-cols-3 gap-2">
                     {(
                       [
-                        { id: 'helvetica', label: 'Helvetica (Padrão)' },
-                        { id: 'times', label: 'Times (Clássica)' },
-                        { id: 'courier', label: 'Courier (Técnica)' },
-                      ] as Array<{ id: PmrcFontFamily; label: string }>
-                    ).map((f) => {
-                      const ativa = (overrides.fonteFamilia || 'helvetica') === f.id;
+                        { id: 'classico', label: 'Clássico PMRC' },
+                        { id: 'faixa_colorida', label: 'Faixa Colorida' },
+                        { id: 'minimalista', label: 'Minimalista' },
+                      ] as Array<{ id: PmrcHeaderStyle; label: string }>
+                    ).map((h) => {
+                      const ativo = (overrides.estiloCabecalho || 'classico') === h.id;
                       return (
                         <button
-                          key={f.id}
+                          key={h.id}
                           type="button"
-                          onClick={() => atualizarOverride('fonteFamilia', f.id)}
-                          className={`px-2.5 py-2 text-xs font-medium rounded-lg border transition-colors ${
-                            ativa
+                          onClick={() => atualizarOverride('estiloCabecalho', h.id)}
+                          className={`px-2 py-2 text-xs font-medium rounded-lg border transition-colors ${
+                            ativo
                               ? 'bg-blue-900 text-white border-blue-900'
                               : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                           }`}
                         >
-                          {f.label}
+                          {h.label}
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
+                {/* Família Tipográfica + Escala de Fonte + Cor do Texto */}
+                <div className="pt-2 border-t border-slate-100 space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 mb-2">
+                      Família Tipográfica Oficial
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'helvetica', label: 'Helvetica' },
+                          { id: 'times', label: 'Times (Clássica)' },
+                          { id: 'courier', label: 'Courier (Técnica)' },
+                        ] as Array<{ id: PmrcFontFamily; label: string }>
+                      ).map((f) => {
+                        const ativa = (overrides.fonteFamilia || 'helvetica') === f.id;
+                        return (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => atualizarOverride('fonteFamilia', f.id)}
+                            className={`px-2 py-2 text-xs font-medium rounded-lg border transition-colors ${
+                              ativa
+                                ? 'bg-blue-900 text-white border-blue-900'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1.5">
+                        Tamanho da Fonte
+                      </label>
+                      <div className="grid grid-cols-3 gap-1">
+                        {[
+                          { v: 0.92, label: '92%' },
+                          { v: 1, label: '100%' },
+                          { v: 1.08, label: '108%' },
+                        ].map((esc) => {
+                          const ativa = Math.abs((overrides.escalaFonte || 1) - esc.v) < 0.01;
+                          return (
+                            <button
+                              key={esc.label}
+                              type="button"
+                              onClick={() => atualizarOverride('escalaFonte', esc.v)}
+                              className={`py-1.5 text-[11px] font-medium rounded-md border tabular-nums ${
+                                ativa
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                              }`}
+                            >
+                              {esc.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1.5">
+                        Cor do Texto Principal
+                      </label>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(
+                          [
+                            { id: 'padrao', label: 'Padrão' },
+                            { id: 'preto', label: 'Preto' },
+                            { id: 'azul_noturno', label: 'Marinho' },
+                          ] as Array<{ id: PmrcTextColorPreset; label: string }>
+                        ).map((ct) => {
+                          const ativa = (overrides.corTexto || 'padrao') === ct.id;
+                          return (
+                            <button
+                              key={ct.id}
+                              type="button"
+                              onClick={() => atualizarOverride('corTexto', ct.id)}
+                              className={`py-1.5 text-[11px] font-medium rounded-md border ${
+                                ativa
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                              }`}
+                            >
+                              {ct.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Moldura da Página */}
+                <div className="pt-2 border-t border-slate-100 space-y-2">
+                  <label className="block text-xs font-semibold text-slate-800">
+                    Moldura Institucional da Página
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'nenhuma', label: 'Sem moldura' },
+                        { id: 'simples', label: 'Fina Simples' },
+                        { id: 'dupla', label: 'Dupla Solene' },
+                      ] as Array<{ id: PmrcBorderStyle; label: string }>
+                    ).map((b) => {
+                      const atual: PmrcBorderStyle =
+                        overrides.bordaEstilo || (overrides.bordaPagina ? 'simples' : 'nenhuma');
+                      const ativa = atual === b.id;
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          onClick={() =>
+                            atualizarVariosOverrides({
+                              bordaEstilo: b.id,
+                              bordaPagina: b.id !== 'nenhuma',
+                            })
+                          }
+                          className={`px-2 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                            ativa
+                              ? 'bg-blue-900 text-white border-blue-900'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          {b.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Carimbo de Controle Institucional */}
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                    <Stamp className="w-3.5 h-3.5 text-blue-900" />
+                    Carimbo de Controle (canto inferior direito)
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CARIMBOS_CONTROLE_RAPIDOS.map((c) => {
+                      const ativo = (overrides.carimboControle || '') === c;
+                      return (
+                        <button
+                          key={c || 'nenhum'}
+                          type="button"
+                          onClick={() => atualizarOverride('carimboControle', c)}
+                          className={`px-2.5 py-1 text-[11px] font-medium rounded-md border ${
+                            ativo
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {c || 'Sem carimbo'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <input
+                    value={overrides.carimboControle || ''}
+                    onChange={(e) => atualizarOverride('carimboControle', e.target.value)}
+                    placeholder="Ou digite o texto do carimbo (ex: CONFERIDO · DRH/PMRC)"
+                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+
+                {/* Marca d'água translúcida */}
                 <div className="space-y-2 pt-2 border-t border-slate-100">
                   <label className="block text-xs font-semibold text-slate-800">
-                    Marca d&apos;água Diagonal (opcional)
+                    Marca d&apos;água Diagonal Translúcida (opcional)
                   </label>
                   <div className="flex flex-wrap gap-1.5">
                     {MARCAS_DAGUA_RAPIDAS.map((m) => {
@@ -832,22 +1291,10 @@ export function DocumentAdvancedEditor({
                     className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
                   />
                 </div>
-
-                <div className="pt-2 border-t border-slate-100">
-                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(overrides.bordaPagina)}
-                      onChange={(e) => atualizarOverride('bordaPagina', e.target.checked)}
-                      className="rounded border-slate-300 text-blue-900"
-                    />
-                    Aplicar moldura institucional fina ao redor de todas as páginas
-                  </label>
-                </div>
               </div>
             )}
 
-            {/* SUB-ABA 4: SALVAR VARIANTE OU CLONAR PARA BLOCOS */}
+            {/* SUB-ABA 4: SALVAR VARIANTE, CLONAR OU EXPORTAR/IMPORTAR JSON */}
             {abaOficial === 'salvar' && (
               <div className="space-y-4">
                 <div className="space-y-2.5">
@@ -855,7 +1302,7 @@ export function DocumentAdvancedEditor({
                     Salvar como Variante Reutilizável (preserva o layout oficial)
                   </h4>
                   <p className="text-[11px] text-slate-600">
-                    Salva todas as suas correções de texto, cores, cabeçalho e aditivos na aba{' '}
+                    Salva todas as suas correções de texto, cores, fontes, cabeçalho e aditivos na aba{' '}
                     <strong>Meus Formulários</strong> para reutilizar com qualquer candidato, estagiário ou apenado.
                   </p>
                   <input
@@ -897,6 +1344,31 @@ export function DocumentAdvancedEditor({
                     <Save className="w-3.5 h-3.5" />
                     {salvandoModelo ? 'Salvando na planilha...' : 'Salvar em Meus Formulários'}
                   </button>
+                </div>
+
+                {/* Portabilidade JSON (Backup / Compartilhamento / Docs PMRC) */}
+                <div className="pt-3 border-t border-slate-200 space-y-2">
+                  <h4 className="text-xs font-semibold text-slate-900">
+                    Backup e Portabilidade (.pmrc-template.json)
+                  </h4>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleExportarJsonAtual}
+                      className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-lg inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Exportar JSON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fileInputJsonRef.current?.click()}
+                      className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-lg inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Importar JSON
+                    </button>
+                  </div>
                 </div>
 
                 <div className="pt-4 border-t border-slate-200 space-y-2">
@@ -1828,46 +2300,107 @@ export function DocumentAdvancedEditor({
                     />
                     Cabeçalho compacto
                   </label>
-                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={blueprint.estilo.bordaPagina}
-                      onChange={(e) =>
-                        onChangeBlueprint({
-                          ...blueprint,
-                          estilo: { ...blueprint.estilo, bordaPagina: e.target.checked },
-                        })
-                      }
-                    />
-                    Moldura na página
-                  </label>
                 </div>
 
-                {/* Paleta + Fonte */}
-                <div className="pt-2 border-t border-slate-100 space-y-2.5">
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                        Paleta Institucional
+                {/* Paleta + Cor Livre + Estilo Cabeçalho + Tipografia + Moldura + Carimbo + Marca d'água */}
+                <div className="pt-3 border-t border-slate-200 space-y-3.5">
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-slate-800">
+                      Paleta Institucional &amp; Cor Personalizada
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {PMRC_PALETAS_INSTITUCIONAIS.map((pal) => {
+                        const sel = blueprint.estilo.paletaCor === pal.id;
+                        return (
+                          <button
+                            key={pal.id}
+                            type="button"
+                            onClick={() =>
+                              aplicarBlueprint({
+                                ...blueprint,
+                                estilo: { ...blueprint.estilo, paletaCor: pal.id },
+                              })
+                            }
+                            className={`px-2.5 py-1.5 rounded-lg border text-left flex items-center gap-2 transition-colors ${
+                              sel
+                                ? 'border-blue-900 bg-blue-50/70 text-slate-950'
+                                : 'border-slate-200 hover:bg-slate-50 text-slate-700'
+                            }`}
+                          >
+                            <span
+                              className="w-3.5 h-3.5 rounded-sm shrink-0 border border-black/15"
+                              style={{ backgroundColor: pal.hex }}
+                            />
+                            <span className="text-[11px] font-medium truncate">{pal.nome}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div
+                      className={`p-2 rounded-lg border flex items-center justify-between gap-2 ${
+                        blueprint.estilo.paletaCor === 'custom'
+                          ? 'border-blue-900 bg-blue-50/60'
+                          : 'border-slate-200 bg-slate-50/70'
+                      }`}
+                    >
+                      <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                        <input
+                          type="color"
+                          value={blueprint.estilo.corPersonalizadaHex || '#1E3A8A'}
+                          onChange={(e) =>
+                            aplicarBlueprint({
+                              ...blueprint,
+                              estilo: {
+                                ...blueprint.estilo,
+                                paletaCor: 'custom',
+                                corPersonalizadaHex: e.target.value.toUpperCase(),
+                              },
+                            })
+                          }
+                          className="w-6 h-6 rounded border border-slate-300 cursor-pointer bg-white p-0.5"
+                        />
+                        <span>Cor Livre</span>
                       </label>
-                      <select
-                        value={blueprint.estilo.paletaCor}
+                      <input
+                        value={blueprint.estilo.corPersonalizadaHex || '#1E3A8A'}
                         onChange={(e) =>
-                          onChangeBlueprint({
+                          aplicarBlueprint({
                             ...blueprint,
                             estilo: {
                               ...blueprint.estilo,
-                              paletaCor: e.target.value as PmrcPaletteId,
+                              paletaCor: 'custom',
+                              corPersonalizadaHex: e.target.value.toUpperCase(),
+                            },
+                          })
+                        }
+                        maxLength={7}
+                        className="w-24 px-2 py-1 text-xs font-mono border border-slate-300 rounded-md bg-white text-center"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                        Estilo do Cabeçalho
+                      </label>
+                      <select
+                        value={blueprint.estilo.estiloCabecalho || 'classico'}
+                        onChange={(e) =>
+                          aplicarBlueprint({
+                            ...blueprint,
+                            estilo: {
+                              ...blueprint.estilo,
+                              estiloCabecalho: e.target.value as PmrcHeaderStyle,
                             },
                           })
                         }
                         className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                       >
-                        {PMRC_PALETAS_INSTITUCIONAIS.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.nome}
-                          </option>
-                        ))}
+                        <option value="classico">Clássico PMRC</option>
+                        <option value="faixa_colorida">Faixa Colorida</option>
+                        <option value="minimalista">Minimalista</option>
                       </select>
                     </div>
                     <div>
@@ -1877,7 +2410,7 @@ export function DocumentAdvancedEditor({
                       <select
                         value={blueprint.estilo.fonteFamilia}
                         onChange={(e) =>
-                          onChangeBlueprint({
+                          aplicarBlueprint({
                             ...blueprint,
                             estilo: {
                               ...blueprint.estilo,
@@ -1893,21 +2426,114 @@ export function DocumentAdvancedEditor({
                       </select>
                     </div>
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                      Marca d&apos;água (opcional)
-                    </label>
-                    <input
-                      value={blueprint.estilo.marcaDagua}
-                      onChange={(e) =>
-                        onChangeBlueprint({
-                          ...blueprint,
-                          estilo: { ...blueprint.estilo, marcaDagua: e.target.value },
-                        })
-                      }
-                      placeholder="Ex: MINUTA, CONFIDENCIAL (vazio = nenhuma)"
-                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
-                    />
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                        Escala Fonte
+                      </label>
+                      <select
+                        value={String(blueprint.estilo.escalaFonte || 1)}
+                        onChange={(e) =>
+                          aplicarBlueprint({
+                            ...blueprint,
+                            estilo: {
+                              ...blueprint.estilo,
+                              escalaFonte: Number(e.target.value) || 1,
+                            },
+                          })
+                        }
+                        className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                      >
+                        <option value="0.92">92% Compacta</option>
+                        <option value="1">100% Padrão</option>
+                        <option value="1.08">108% Confortável</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                        Cor do Texto
+                      </label>
+                      <select
+                        value={blueprint.estilo.corTexto || 'padrao'}
+                        onChange={(e) =>
+                          aplicarBlueprint({
+                            ...blueprint,
+                            estilo: {
+                              ...blueprint.estilo,
+                              corTexto: e.target.value as PmrcTextColorPreset,
+                            },
+                          })
+                        }
+                        className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                      >
+                        <option value="padrao">Padrão</option>
+                        <option value="preto">Preto Puro</option>
+                        <option value="azul_noturno">Azul Noturno</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                        Moldura Página
+                      </label>
+                      <select
+                        value={
+                          blueprint.estilo.bordaEstilo ||
+                          (blueprint.estilo.bordaPagina ? 'simples' : 'nenhuma')
+                        }
+                        onChange={(e) => {
+                          const v = e.target.value as PmrcBorderStyle;
+                          aplicarBlueprint({
+                            ...blueprint,
+                            estilo: {
+                              ...blueprint.estilo,
+                              bordaEstilo: v,
+                              bordaPagina: v !== 'nenhuma',
+                            },
+                          });
+                        }}
+                        className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                      >
+                        <option value="nenhuma">Nenhuma</option>
+                        <option value="simples">Fina Simples</option>
+                        <option value="dupla">Dupla Solene</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                        Carimbo de Controle
+                      </label>
+                      <input
+                        value={blueprint.estilo.carimboControle || ''}
+                        onChange={(e) =>
+                          aplicarBlueprint({
+                            ...blueprint,
+                            estilo: { ...blueprint.estilo, carimboControle: e.target.value },
+                          })
+                        }
+                        placeholder="Ex: CONFERIDO · DRH/PMRC"
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                        Marca d&apos;água (opcional)
+                      </label>
+                      <input
+                        value={blueprint.estilo.marcaDagua}
+                        onChange={(e) =>
+                          aplicarBlueprint({
+                            ...blueprint,
+                            estilo: { ...blueprint.estilo, marcaDagua: e.target.value },
+                          })
+                        }
+                        placeholder="Ex: MINUTA, CONFIDENCIAL"
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2093,6 +2719,31 @@ export function DocumentAdvancedEditor({
                     <FilePlus2 className="w-3.5 h-3.5" />
                     {salvandoModelo ? 'Salvando...' : 'Salvar como Novo Formulário'}
                   </button>
+                </div>
+
+                {/* Portabilidade JSON (Backup / Compartilhamento / Docs PMRC) */}
+                <div className="pt-3 border-t border-slate-200 space-y-2">
+                  <h4 className="text-xs font-semibold text-slate-900">
+                    Backup e Portabilidade (.pmrc-template.json)
+                  </h4>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleExportarJsonAtual}
+                      className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-lg inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Exportar JSON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fileInputJsonRef.current?.click()}
+                      className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-lg inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Importar JSON
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

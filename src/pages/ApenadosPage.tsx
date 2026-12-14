@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   Clock,
   Copy,
   Download,
@@ -12,6 +13,7 @@ import {
   Plus,
   Search,
   Send,
+  Sparkles,
   X,
 } from 'lucide-react';
 import type {
@@ -23,6 +25,7 @@ import type {
   TipoDocumentoApenado,
 } from '../types/database.ts';
 import {
+  atualizarStatusApenadosEmLote,
   listarApenados,
   listarConfiguracoesRH,
   listarDocumentosApenado,
@@ -39,8 +42,10 @@ import {
   formatarDataBR,
   formatarDataExtensoPTBR,
   hojeISO,
+  inferirSituacaoPorObservacoesApenado,
   mascararCPF,
   nomeMesPTBR,
+  type AnaliseObservacaoApenado,
 } from '../services/domainRules.ts';
 import {
   baixarBlob,
@@ -136,8 +141,16 @@ export function ApenadosPage({
   const [configs, setConfigs] = useState<Record<string, ConfiguracaoRH>>({});
 
   const [busca, setBusca] = useState('');
-  const [filtroStatus, setFiltroStatus] = useState<'todos' | StatusApenado>('todos');
+  const [filtroStatus, setFiltroStatus] = useState<'todos' | 'divergentes_obs' | StatusApenado>('todos');
   const [cpfsRevelados, setCpfsRevelados] = useState<Record<string, boolean>>({});
+  const [atualizandoRapidoId, setAtualizandoRapidoId] = useState<string | null>(null);
+
+  // Modal de Reconciliação em Lote (Observações -> Situação)
+  const [modalReconciliarAberto, setModalReconciliarAberto] = useState(false);
+  const [reconciliarSelecionados, setReconciliarSelecionados] = useState<Record<string, boolean>>({});
+  const [reconciliarDestinos, setReconciliarDestinos] = useState<Record<string, StatusApenado>>({});
+  const [equipararHorasConcluidos, setEquipararHorasConcluidos] = useState(true);
+  const [salvandoLote, setSalvandoLote] = useState(false);
 
   // Modal Cadastro/Edição
   const [modalFormAberto, setModalFormAberto] = useState(false);
@@ -177,18 +190,22 @@ export function ApenadosPage({
   const [preparandoPmrc, setPreparandoPmrc] = useState(false);
   const [pmrcDraft, setPmrcDraft] = useState<PmrcBridgeDraftInput | null>(null);
 
-  async function carregarTudo() {
+  async function carregarTudo(forceRefresh = false) {
     setLoading(true);
     try {
-      const [lista, cfgMap] = await Promise.all([listarApenados(), listarConfiguracoesRH()]);
+      const [lista, cfgMap] = await Promise.all([
+        listarApenados(1000, forceRefresh),
+        listarConfiguracoesRH(),
+      ]);
       setApenados(lista);
       setConfigs(cfgMap);
       const ativos = lista.filter((a) => a.status === 'ativo').length;
+      const concluidos = lista.filter((a) => a.status === 'concluido').length;
       const vencidos = lista.filter(
         (a) => a.status === 'ativo' && calcularProgressoPena(a).vencido
       ).length;
       onContextSummary(
-        `Módulo Serviços Comunitários (TJ-RJ): ${lista.length} apenados (${ativos} em cumprimento, ${vencidos} com prazo vencido e horas pendentes).`
+        `Módulo Serviços Comunitários (TJ-RJ): ${lista.length} apenados (${ativos} em cumprimento, ${concluidos} pena concluída, ${vencidos} com prazo vencido).`
       );
     } catch (err) {
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao carregar serviços comunitários.');
@@ -201,10 +218,78 @@ export function ApenadosPage({
     void carregarTudo();
   }, []);
 
+  // Mapa de análise das Observações para todos os apenados ainda marcados como "ativo"
+  const analisePorApenadoId = useMemo(() => {
+    const mapa = new Map<string, AnaliseObservacaoApenado>();
+    for (const ap of apenados) {
+      if (!ap.id || ap.status !== 'ativo') continue;
+      const analise = inferirSituacaoPorObservacoesApenado(ap.observacoes, ap.penaDescricao);
+      if (analise && analise.statusSugerido !== ap.status) {
+        mapa.set(ap.id, analise);
+      }
+    }
+    return mapa;
+  }, [apenados]);
+
+  const divergentesObservacoes = useMemo(
+    () =>
+      apenados
+        .filter((ap) => Boolean(ap.id && analisePorApenadoId.has(ap.id)))
+        .map((ap) => ({
+          apenado: ap,
+          analise: analisePorApenadoId.get(ap.id!)!,
+        })),
+    [apenados, analisePorApenadoId]
+  );
+
+  const resumoKpis = useMemo(() => {
+    let ativos = 0;
+    let concluidos = 0;
+    let devolvidos = 0;
+    let suspensos = 0;
+    let vencidos = 0;
+    for (const ap of apenados) {
+      if (ap.status === 'ativo') {
+        ativos++;
+        if (calcularProgressoPena(ap).vencido) vencidos++;
+      } else if (ap.status === 'concluido') {
+        concluidos++;
+      } else if (ap.status === 'devolvido_tj') {
+        devolvidos++;
+      } else if (ap.status === 'suspenso') {
+        suspensos++;
+      }
+    }
+    const sugConcluidos = divergentesObservacoes.filter(
+      (d) => d.analise.statusSugerido === 'concluido'
+    ).length;
+    const sugDevolvidos = divergentesObservacoes.filter(
+      (d) => d.analise.statusSugerido === 'devolvido_tj'
+    ).length;
+    const sugSuspensos = divergentesObservacoes.filter(
+      (d) => d.analise.statusSugerido === 'suspenso'
+    ).length;
+    return {
+      total: apenados.length,
+      ativos,
+      concluidos,
+      devolvidos,
+      suspensos,
+      vencidos,
+      sugConcluidos,
+      sugDevolvidos,
+      sugSuspensos,
+    };
+  }, [apenados, divergentesObservacoes]);
+
   const apenadosFiltrados = useMemo(() => {
     const q = busca.trim().toLowerCase();
     return apenados.filter((a) => {
-      if (filtroStatus !== 'todos' && a.status !== filtroStatus) return false;
+      if (filtroStatus === 'divergentes_obs') {
+        if (!a.id || !analisePorApenadoId.has(a.id)) return false;
+      } else if (filtroStatus !== 'todos' && a.status !== filtroStatus) {
+        return false;
+      }
       if (!q) return true;
       return (
         a.nome.toLowerCase().includes(q) ||
@@ -213,10 +298,95 @@ export function ApenadosPage({
         (a.oficioTJ || '').toLowerCase().includes(q) ||
         (a.oficioPMRC || '').toLowerCase().includes(q) ||
         (a.localLotacao || '').toLowerCase().includes(q) ||
-        (a.secretariaLotacao || '').toLowerCase().includes(q)
+        (a.secretariaLotacao || '').toLowerCase().includes(q) ||
+        (a.observacoes || '').toLowerCase().includes(q) ||
+        (a.penaDescricao || '').toLowerCase().includes(q)
       );
     });
-  }, [apenados, busca, filtroStatus]);
+  }, [apenados, busca, filtroStatus, analisePorApenadoId]);
+
+  function abrirModalReconciliacao() {
+    const sel: Record<string, boolean> = {};
+    const dest: Record<string, StatusApenado> = {};
+    for (const item of divergentesObservacoes) {
+      if (!item.apenado.id) continue;
+      sel[item.apenado.id] = true;
+      dest[item.apenado.id] = item.analise.statusSugerido;
+    }
+    setReconciliarSelecionados(sel);
+    setReconciliarDestinos(dest);
+    setEquipararHorasConcluidos(true);
+    setModalReconciliarAberto(true);
+  }
+
+  async function aplicarAtualizacaoRapida(ap: Apenado, novoStatus: StatusApenado) {
+    if (!ap.id) return;
+    setAtualizandoRapidoId(ap.id);
+    try {
+      const horasFinais =
+        novoStatus === 'concluido' && (ap.cargaHorariaTotalPena || 0) > (ap.horasCumpridasTotal || 0)
+          ? ap.cargaHorariaTotalPena
+          : ap.horasCumpridasTotal;
+      await atualizarStatusApenadosEmLote([
+        {
+          id: ap.id,
+          nome: ap.nome,
+          status: novoStatus,
+          horasCumpridasTotal: horasFinais,
+        },
+      ]);
+      onNotify('sucesso', `${ap.nome} atualizado para "${STATUS_APENADO_LABELS[novoStatus]}".`);
+      await carregarTudo(true);
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao atualizar situação do prestador.');
+    } finally {
+      setAtualizandoRapidoId(null);
+    }
+  }
+
+  async function handleConfirmarReconciliacaoLote() {
+    const itensParaSalvar = divergentesObservacoes
+      .filter((d) => d.apenado.id && reconciliarSelecionados[d.apenado.id])
+      .map((d) => {
+        const id = d.apenado.id!;
+        const novoStatus = reconciliarDestinos[id] || d.analise.statusSugerido;
+        const horasFinais =
+          equipararHorasConcluidos &&
+          novoStatus === 'concluido' &&
+          (d.apenado.cargaHorariaTotalPena || 0) > (d.apenado.horasCumpridasTotal || 0)
+            ? d.apenado.cargaHorariaTotalPena
+            : undefined;
+        return {
+          id,
+          nome: d.apenado.nome,
+          status: novoStatus,
+          horasCumpridasTotal: horasFinais,
+        };
+      });
+
+    if (itensParaSalvar.length === 0) {
+      onNotify('info', 'Selecione ao menos um prestador para atualizar.');
+      return;
+    }
+
+    setSalvandoLote(true);
+    try {
+      const totalAtualizados = await atualizarStatusApenadosEmLote(itensParaSalvar);
+      setModalReconciliarAberto(false);
+      if (filtroStatus === 'divergentes_obs') {
+        setFiltroStatus('todos');
+      }
+      onNotify(
+        'sucesso',
+        `${totalAtualizados} prestador(es) atualizado(s) na Planilha Google conforme as Observações.`
+      );
+      await carregarTudo(true);
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao atualizar prestadores em lote.');
+    } finally {
+      setSalvandoLote(false);
+    }
+  }
 
   async function alternarRevelarCpf(ap: Apenado) {
     if (!ap.id) return;
@@ -663,6 +833,130 @@ export function ApenadosPage({
         </div>
       </div>
 
+      {/* Resumo de Situação (cards clicáveis como filtro rápido) */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => setFiltroStatus('todos')}
+          className={`text-left p-4 rounded-xl border transition-colors ${
+            filtroStatus === 'todos'
+              ? 'bg-blue-50/70 border-blue-900'
+              : 'bg-white border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <p className="text-xs font-medium text-slate-500">Total cadastrados</p>
+          <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{resumoKpis.total}</p>
+        </button>
+        <button
+          type="button"
+          onClick={() => setFiltroStatus('ativo')}
+          className={`text-left p-4 rounded-xl border transition-colors ${
+            filtroStatus === 'ativo'
+              ? 'bg-blue-50/70 border-blue-900'
+              : 'bg-white border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <p className="text-xs font-medium text-slate-500">Em cumprimento</p>
+          <p className="text-2xl font-bold text-blue-900 tabular-nums mt-1">{resumoKpis.ativos}</p>
+          {resumoKpis.vencidos > 0 && (
+            <p className="text-[11px] text-red-700 mt-0.5 tabular-nums">
+              {resumoKpis.vencidos} com prazo vencido
+            </p>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setFiltroStatus('concluido')}
+          className={`text-left p-4 rounded-xl border transition-colors ${
+            filtroStatus === 'concluido'
+              ? 'bg-emerald-50/70 border-emerald-700'
+              : 'bg-white border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <p className="text-xs font-medium text-slate-500">Pena concluída</p>
+          <p className="text-2xl font-bold text-emerald-700 tabular-nums mt-1">
+            {resumoKpis.concluidos}
+          </p>
+        </button>
+        <button
+          type="button"
+          onClick={() => setFiltroStatus('devolvido_tj')}
+          className={`text-left p-4 rounded-xl border transition-colors ${
+            filtroStatus === 'devolvido_tj' || filtroStatus === 'suspenso'
+              ? 'bg-amber-50/70 border-amber-700'
+              : 'bg-white border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <p className="text-xs font-medium text-slate-500">Devolvidos / Suspensos</p>
+          <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+            {resumoKpis.devolvidos + resumoKpis.suspensos}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+            {resumoKpis.devolvidos} TJ-RJ · {resumoKpis.suspensos} susp.
+          </p>
+        </button>
+      </div>
+
+      {/* Faixa Inteligente de Reconciliação: detecta apenados cujo campo Observações informa pena já cumprida / devolvida */}
+      {divergentesObservacoes.length > 0 && (
+        <div className="bg-amber-50/90 border border-amber-300 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <Sparkles className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-amber-950">
+                {divergentesObservacoes.length}{' '}
+                {divergentesObservacoes.length === 1
+                  ? 'prestador está como "Em cumprimento", mas as Observações indicam outra situação'
+                  : 'prestadores estão como "Em cumprimento", mas as Observações indicam outra situação'}
+              </p>
+              <p className="text-xs text-amber-900/90 mt-0.5">
+                Identificados automaticamente pelo texto de Observações:{' '}
+                {resumoKpis.sugConcluidos > 0 && (
+                  <strong className="tabular-nums">{resumoKpis.sugConcluidos} pena concluída</strong>
+                )}
+                {resumoKpis.sugConcluidos > 0 &&
+                  (resumoKpis.sugDevolvidos > 0 || resumoKpis.sugSuspensos > 0) &&
+                  ' · '}
+                {resumoKpis.sugDevolvidos > 0 && (
+                  <strong className="tabular-nums">{resumoKpis.sugDevolvidos} devolvido ao TJ-RJ</strong>
+                )}
+                {resumoKpis.sugDevolvidos > 0 && resumoKpis.sugSuspensos > 0 && ' · '}
+                {resumoKpis.sugSuspensos > 0 && (
+                  <strong className="tabular-nums">{resumoKpis.sugSuspensos} suspenso</strong>
+                )}
+                . Revise e atualize todos de uma vez na planilha.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                setFiltroStatus((prev) => (prev === 'divergentes_obs' ? 'todos' : 'divergentes_obs'))
+              }
+              className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                filtroStatus === 'divergentes_obs'
+                  ? 'bg-amber-900 text-white border-amber-900'
+                  : 'bg-white text-amber-950 border-amber-300 hover:bg-amber-100'
+              }`}
+            >
+              {filtroStatus === 'divergentes_obs'
+                ? 'Mostrar todos'
+                : `Filtrar divergentes (${divergentesObservacoes.length})`}
+            </button>
+            <button
+              type="button"
+              onClick={abrirModalReconciliacao}
+              className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              Revisar e Atualizar em Lote ({divergentesObservacoes.length})
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-wrap items-center gap-3">
           <div className="relative flex-1 min-w-[220px] max-w-md">
@@ -671,21 +965,28 @@ export function ApenadosPage({
               type="text"
               value={busca}
               onChange={(e) => setBusca(e.target.value)}
-              placeholder="Buscar por nome, processo judicial ou lotação..."
+              placeholder="Buscar por nome, processo, lotação ou observações..."
               className="w-full min-h-[40px] pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-blue-900"
             />
           </div>
           <select
             value={filtroStatus}
-            onChange={(e) => setFiltroStatus(e.target.value as 'todos' | StatusApenado)}
+            onChange={(e) =>
+              setFiltroStatus(e.target.value as 'todos' | 'divergentes_obs' | StatusApenado)
+            }
             aria-label="Filtrar por situação"
             className="min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-700"
           >
-            <option value="todos">Todas as situações</option>
-            <option value="ativo">Em cumprimento</option>
-            <option value="concluido">Pena concluída</option>
-            <option value="devolvido_tj">Devolvido ao TJ-RJ</option>
-            <option value="suspenso">Suspenso</option>
+            <option value="todos">Todas as situações ({resumoKpis.total})</option>
+            <option value="ativo">Em cumprimento ({resumoKpis.ativos})</option>
+            <option value="concluido">Pena concluída ({resumoKpis.concluidos})</option>
+            <option value="devolvido_tj">Devolvido ao TJ-RJ ({resumoKpis.devolvidos})</option>
+            <option value="suspenso">Suspenso ({resumoKpis.suspensos})</option>
+            {divergentesObservacoes.length > 0 && (
+              <option value="divergentes_obs">
+                Revisar pelas Observações ({divergentesObservacoes.length})
+              </option>
+            )}
           </select>
         </div>
 
@@ -693,7 +994,7 @@ export function ApenadosPage({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                <th className="py-3 px-4">Prestador / Processo TJ-RJ</th>
+                <th className="py-3 px-4">Prestador / Processo TJ-RJ / Observações</th>
                 <th className="py-3 px-4">CPF (LGPD)</th>
                 <th className="py-3 px-4">Lotação / Vigência</th>
                 <th className="py-3 px-4">Progresso de Horas</th>
@@ -712,9 +1013,10 @@ export function ApenadosPage({
                 apenadosFiltrados.map((ap) => {
                   const prog = calcularProgressoPena(ap);
                   const revelado = Boolean(ap.id && cpfsRevelados[ap.id]);
+                  const analiseObs = ap.id ? analisePorApenadoId.get(ap.id) : undefined;
                   return (
                     <tr key={ap.id} className="hover:bg-slate-50/70">
-                      <td className="py-3.5 px-4">
+                      <td className="py-3.5 px-4 max-w-[340px]">
                         <p className="font-semibold text-slate-900">{ap.nome}</p>
                         <p className="text-xs font-mono text-slate-500 mt-0.5">
                           Proc. {ap.processoJudicial}
@@ -723,6 +1025,16 @@ export function ApenadosPage({
                             : ''}
                           {ap.seiNup ? ` · SEI ${ap.seiNup}` : ''}
                         </p>
+                        {ap.observacoes && (
+                          <p
+                            title={ap.observacoes}
+                            className={`text-xs mt-1 line-clamp-2 ${
+                              analiseObs ? 'text-amber-800 font-medium' : 'text-slate-500'
+                            }`}
+                          >
+                            Obs.: {ap.observacoes}
+                          </p>
+                        )}
                       </td>
                       <td className="py-3.5 px-4">
                         {ap.cpf ? (
@@ -791,6 +1103,28 @@ export function ApenadosPage({
                         >
                           {STATUS_APENADO_LABELS[ap.status]}
                         </span>
+                        {analiseObs && (
+                          <div className="mt-1.5 flex flex-col items-start gap-1">
+                            <span className="text-[11px] text-amber-800 leading-tight">
+                              Obs.: {STATUS_APENADO_LABELS[analiseObs.statusSugerido]}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={atualizandoRapidoId === ap.id}
+                              onClick={() =>
+                                void aplicarAtualizacaoRapida(ap, analiseObs.statusSugerido)
+                              }
+                              className="px-2 py-0.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                            >
+                              {atualizandoRapidoId === ap.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="w-3 h-3" />
+                              )}
+                              Aplicar
+                            </button>
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 text-right">
                         <div className="inline-flex items-center gap-2">
@@ -1107,11 +1441,44 @@ export function ApenadosPage({
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 mb-1">Observações</label>
                   <textarea
-                    rows={2}
+                    rows={3}
                     value={formApenado.observacoes}
                     onChange={(e) => setFormApenado({ ...formApenado, observacoes: e.target.value })}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
+                  {(() => {
+                    if (formApenado.status !== 'ativo') return null;
+                    const sugestao = inferirSituacaoPorObservacoesApenado(
+                      formApenado.observacoes,
+                      formApenado.penaDescricao
+                    );
+                    if (!sugestao) return null;
+                    return (
+                      <div className="mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg flex items-center justify-between gap-2">
+                        <span className="text-xs text-amber-900">
+                          {sugestao.motivo} → sugerido:{' '}
+                          <strong>{STATUS_APENADO_LABELS[sugestao.statusSugerido]}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormApenado((prev) => ({
+                              ...prev,
+                              status: sugestao.statusSugerido,
+                              horasCumpridasTotal:
+                                sugestao.statusSugerido === 'concluido' &&
+                                prev.cargaHorariaTotalPena > prev.horasCumpridasTotal
+                                  ? prev.cargaHorariaTotalPena
+                                  : prev.horasCumpridasTotal,
+                            }))
+                          }
+                          className="px-2.5 py-1 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-md whitespace-nowrap shrink-0"
+                        >
+                          Aplicar situação
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -1494,6 +1861,171 @@ export function ApenadosPage({
                     ))}
                   </div>
                 )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: RECONCILIAÇÃO EM LOTE (OBSERVAÇÕES -> SITUAÇÃO) */}
+      {modalReconciliarAberto && (
+        <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[88vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Atualizar Situação dos Apenados pelas Observações
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Confira o texto de Observações de cada registro antes de gravar a nova situação na
+                  Planilha Google.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalReconciliarAberto(false)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={
+                    divergentesObservacoes.length > 0 &&
+                    divergentesObservacoes.every(
+                      (d) => d.apenado.id && reconciliarSelecionados[d.apenado.id]
+                    )
+                  }
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    const next: Record<string, boolean> = {};
+                    for (const d of divergentesObservacoes) {
+                      if (d.apenado.id) next[d.apenado.id] = checked;
+                    }
+                    setReconciliarSelecionados(next);
+                  }}
+                  className="rounded border-slate-300 text-blue-900"
+                />
+                Selecionar todos ({divergentesObservacoes.length})
+              </label>
+
+              <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={equipararHorasConcluidos}
+                  onChange={(e) => setEquipararHorasConcluidos(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-900"
+                />
+                Equiparar horas cumpridas a 100% nos casos marcados como Pena concluída
+              </label>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-200">
+              {divergentesObservacoes.map(({ apenado: ap, analise }) => {
+                const id = ap.id!;
+                const marcado = Boolean(reconciliarSelecionados[id]);
+                const destino = reconciliarDestinos[id] || analise.statusSugerido;
+                return (
+                  <div
+                    key={id}
+                    className={`px-6 py-3.5 flex flex-col sm:flex-row sm:items-start gap-3 transition-colors ${
+                      marcado ? 'bg-white' : 'bg-slate-50/60 opacity-70'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3 flex-1 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={marcado}
+                        onChange={(e) =>
+                          setReconciliarSelecionados((prev) => ({
+                            ...prev,
+                            [id]: e.target.checked,
+                          }))
+                        }
+                        className="mt-1 rounded border-slate-300 text-blue-900 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                          <p className="text-sm font-semibold text-slate-900">{ap.nome}</p>
+                          <span className="text-xs font-mono text-slate-500">
+                            Proc. {ap.processoJudicial}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-700 bg-amber-50/70 border border-amber-200/80 rounded-md px-2.5 py-1.5 mt-1.5">
+                          <span className="font-semibold text-amber-900">Observações:</span>{' '}
+                          {ap.observacoes || ap.penaDescricao}
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          Critério detectado: <em>{analise.trechoDetectado}</em> ({analise.motivo})
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="sm:w-48 shrink-0">
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                        Nova situação
+                      </label>
+                      <select
+                        value={destino}
+                        onChange={(e) =>
+                          setReconciliarDestinos((prev) => ({
+                            ...prev,
+                            [id]: e.target.value as StatusApenado,
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-lg bg-white text-slate-800"
+                      >
+                        <option value="concluido">Pena concluída</option>
+                        <option value="devolvido_tj">Devolvido ao TJ-RJ</option>
+                        <option value="suspenso">Suspenso</option>
+                        <option value="ativo">Manter Em cumprimento</option>
+                      </select>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs text-slate-600 tabular-nums">
+                {
+                  divergentesObservacoes.filter(
+                    (d) => d.apenado.id && reconciliarSelecionados[d.apenado.id]
+                  ).length
+                }{' '}
+                de {divergentesObservacoes.length} selecionado(s) para atualização
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={salvandoLote}
+                  onClick={() => setModalReconciliarAberto(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={salvandoLote}
+                  onClick={() => void handleConfirmarReconciliacaoLote()}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5"
+                >
+                  {salvandoLote ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Gravando na Planilha...
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Aplicar atualização na Planilha
+                    </>
+                  )}
+                </button>
               </div>
             </div>
           </div>

@@ -96,6 +96,15 @@ const DESTINOS_PLANILHA: DestinoMeta[] = [
     roles: ['admin_rh', 'operador_estagios'],
   },
   {
+    id: 'tutores',
+    titulo: 'Tutores / Supervisores de Estágio (CIEE)',
+    descricao:
+      'Compatível com Tutor.csv / Tutores_Estagio.xlsx (Access legado). Consolida duplicatas por CPF ou nome e importa Formação, Registro no Conselho, E-mail, Celular, Local, Secretaria e Atividades 1/2/3.',
+    colunasExemplo:
+      'Código, Nome, Formação, Registro, Email, Celular, Cargo, Local, Secretaria, Atividades1, Atividades2, Atividades3, CPF-tutor',
+    roles: ['admin_rh', 'operador_estagios'],
+  },
+  {
     id: 'apenados',
     titulo: 'Serviços Comunitários — Apenados (TJ-RJ)',
     descricao:

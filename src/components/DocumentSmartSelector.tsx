@@ -303,22 +303,31 @@ export function DocumentSmartSelector({
     };
   }, [candidatos, solicitacoes]);
 
-  // Opções únicas para filtros combináveis — Estágios
+  // Opções únicas para filtros combináveis — Estágios (deduplicadas sem acento, priorizando cadastro oficial de Tutores)
   const opcoesEstagio = useMemo(() => {
-    const secretarias = new Set<string>();
-    const supervisores = new Set<string>();
+    const secretariasMap = new Map<string, string>();
+    const supervisoresMap = new Map<string, string>();
     const cursos = new Set<string>();
     const processosSei = new Set<string>();
 
+    // Primeiro registra nomes oficiais de tutores para que prevaleça a grafia canônica
+    for (const t of tutores) {
+      const nomeLimpo = (t.nome || '').replace(/\s+/g, ' ').trim();
+      const kNome = norm(nomeLimpo);
+      if (kNome && !supervisoresMap.has(kNome)) supervisoresMap.set(kNome, nomeLimpo);
+      const secLimpa = (t.secretaria || '').replace(/\s+/g, ' ').trim();
+      const kSec = norm(secLimpa);
+      if (kSec && !secretariasMap.has(kSec)) secretariasMap.set(kSec, secLimpa);
+    }
     for (const e of estagiarios) {
-      if (e.secretaria) secretarias.add(e.secretaria.trim());
-      if (e.tutorNome) supervisores.add(e.tutorNome.trim());
+      const secLimpa = (e.secretaria || '').replace(/\s+/g, ' ').trim();
+      const kSec = norm(secLimpa);
+      if (kSec && !secretariasMap.has(kSec)) secretariasMap.set(kSec, secLimpa);
+      const supLimpo = (e.tutorNome || '').replace(/\s+/g, ' ').trim();
+      const kSup = norm(supLimpo);
+      if (kSup && !supervisoresMap.has(kSup)) supervisoresMap.set(kSup, supLimpo);
       if (e.curso) cursos.add(e.curso.trim());
       if (e.seiNup) processosSei.add(e.seiNup.trim());
-    }
-    for (const t of tutores) {
-      if (t.nome) supervisores.add(t.nome.trim());
-      if (t.secretaria) secretarias.add(t.secretaria.trim());
     }
     for (const f of folhas) {
       if (f.seiNup) processosSei.add(f.seiNup.trim());
@@ -326,8 +335,8 @@ export function DocumentSmartSelector({
     }
 
     return {
-      secretarias: Array.from(secretarias).sort((a, b) => a.localeCompare(b, 'pt-BR')),
-      supervisores: Array.from(supervisores).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      secretarias: Array.from(secretariasMap.values()).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      supervisores: Array.from(supervisoresMap.values()).sort((a, b) => a.localeCompare(b, 'pt-BR')),
       cursos: Array.from(cursos).sort((a, b) => a.localeCompare(b, 'pt-BR')),
       processosSei: Array.from(processosSei).sort((a, b) => a.localeCompare(b, 'pt-BR')),
     };
@@ -454,32 +463,81 @@ export function DocumentSmartSelector({
     pleitoPorCandidato,
   ]);
 
-  // Folha da competência ativa (para expor memorando da folha nos filtros de estágios)
-  const folhaAtual = useMemo(() => {
-    const comp = `${custom.anoCompetencia}-${String(custom.mesCompetencia).padStart(2, '0')}`;
-    return folhas.find((f) => f.competencia === comp) ?? null;
+  // Anos disponíveis para o seletor de competência (folhas existentes + janela recente)
+  const anosCompetenciaDisponiveis = useMemo(() => {
+    const anoAtual = new Date().getFullYear();
+    const set = new Set<number>();
+    for (let a = anoAtual + 1; a >= anoAtual - 5; a--) set.add(a);
+    folhas.forEach((f) => {
+      if (f.ano && f.ano > 1990) set.add(f.ano);
+    });
+    if (custom.anoCompetencia > 0) set.add(custom.anoCompetencia);
+    return Array.from(set).sort((a, b) => b - a);
+  }, [folhas, custom.anoCompetencia]);
+
+  // Folhas compatíveis com a competência ativa (suporta Todos os meses = 0 e Todos os anos = 0)
+  const folhasDaCompetencia = useMemo(() => {
+    return folhas.filter((f) => {
+      if (custom.anoCompetencia > 0 && f.ano !== custom.anoCompetencia) return false;
+      if (custom.mesCompetencia > 0 && f.mes !== custom.mesCompetencia) return false;
+      return true;
+    });
   }, [folhas, custom.anoCompetencia, custom.mesCompetencia]);
+
+  const folhaAtual = useMemo(
+    () => folhasDaCompetencia[0] ?? null,
+    [folhasDaCompetencia]
+  );
 
   // Lista filtrada de Estagiários
   const estagiariosFiltrados = useMemo(() => {
     const termo = norm(termoBusca);
     const digits = onlyDigits(termoBusca);
-    const memoFolha = folhaAtual?.numeroMemorando || '';
-    const seiFolha = folhaAtual?.seiNup || '';
+    const memoFolha = folhasDaCompetencia
+      .map((f) => f.numeroMemorando || '')
+      .filter(Boolean)
+      .join(' ');
+    const seiFolha = folhasDaCompetencia
+      .map((f) => f.seiNup || '')
+      .filter(Boolean)
+      .join(' ');
+    const textoFolhas = folhasDaCompetencia
+      .map((f) => `${f.seiNup || ''} Memo ${f.numeroMemorando || ''}`)
+      .join(' ');
+
+    const tutorPorId = new Map<string, TutorEstagio>();
+    for (const t of tutores) {
+      if (t.id) tutorPorId.set(t.id, t);
+    }
+    const filtroSupNorm = norm(custom.filtroSupervisorEstagio);
+    const tutorAlvoFiltro = filtroSupNorm
+      ? tutores.find((t) => norm(t.nome) === filtroSupNorm) ?? null
+      : null;
+    const statusRelatorio = custom.filtroStatusEstagio || 'ativo';
 
     return estagiarios.filter((e) => {
-      if (custom.filtroSecretariaEstagio && norm(e.secretaria) !== norm(custom.filtroSecretariaEstagio)) {
-        return false;
+      const tutorResolvido = e.tutorId ? tutorPorId.get(e.tutorId) : undefined;
+      const nomeTutorEfetivo = tutorResolvido?.nome || e.tutorNome || '';
+
+      if (custom.filtroSecretariaEstagio) {
+        const secNorm = norm(custom.filtroSecretariaEstagio);
+        const bateSec =
+          norm(e.secretaria) === secNorm ||
+          (tutorResolvido?.secretaria ? norm(tutorResolvido.secretaria) === secNorm : false);
+        if (!bateSec) return false;
       }
-      if (custom.filtroSupervisorEstagio && norm(e.tutorNome) !== norm(custom.filtroSupervisorEstagio)) {
-        return false;
+      if (filtroSupNorm) {
+        const bateId = Boolean(tutorAlvoFiltro?.id && e.tutorId === tutorAlvoFiltro.id);
+        const bateNome = norm(nomeTutorEfetivo) === filtroSupNorm || norm(e.tutorNome) === filtroSupNorm;
+        if (!bateId && !bateNome) return false;
       }
       if (filtroCursoEst && norm(e.curso) !== norm(filtroCursoEst)) return false;
-      if (filtroStatusEst && e.status !== filtroStatusEst) return false;
+      const statusEfetivo = filtroStatusEst || (statusRelatorio === 'todos' ? '' : statusRelatorio);
+      if (statusEfetivo && (e.status || 'ativo').toLowerCase() !== statusEfetivo) return false;
       if (filtroSeiEst) {
         const alvo = norm(filtroSeiEst);
         const bateEst = norm(e.seiNup).includes(alvo);
-        const bateFolha = norm(`${seiFolha} Memo ${memoFolha}`).includes(alvo);
+        const bateFolha = norm(textoFolhas).includes(alvo);
         if (!bateEst && !bateFolha) return false;
       }
 
@@ -535,15 +593,17 @@ export function DocumentSmartSelector({
     });
   }, [
     estagiarios,
+    tutores,
     termoBusca,
     escopoEst,
     custom.filtroSecretariaEstagio,
     custom.filtroSupervisorEstagio,
+    custom.filtroStatusEstagio,
     filtroCursoEst,
     filtroStatusEst,
     filtroSeiEst,
     tagsEst,
-    folhaAtual,
+    folhasDaCompetencia,
   ]);
 
   // Lista filtrada de Apenados
@@ -1186,6 +1246,7 @@ export function DocumentSmartSelector({
                         onChange={(e) => onUpdateCustom({ mesCompetencia: Number(e.target.value) })}
                         className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
                       >
+                        <option value={0}>Todos os meses</option>
                         {Array.from({ length: 12 }, (_, idx) => (
                           <option key={idx + 1} value={idx + 1}>
                             {String(idx + 1).padStart(2, '0')} — {nomeMesPTBR(idx + 1)}
@@ -1197,12 +1258,18 @@ export function DocumentSmartSelector({
                       <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
                         Ano
                       </label>
-                      <input
-                        type="number"
+                      <select
                         value={custom.anoCompetencia}
                         onChange={(e) => onUpdateCustom({ anoCompetencia: Number(e.target.value) })}
                         className="w-full px-2 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white tabular-nums"
-                      />
+                      >
+                        <option value={0}>Todos os anos</option>
+                        {anosCompetenciaDisponiveis.map((anoOpt) => (
+                          <option key={anoOpt} value={anoOpt}>
+                            {anoOpt}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
                 )}
@@ -1277,6 +1344,26 @@ export function DocumentSmartSelector({
                           {sei}
                         </option>
                       ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                      Status dos Estagiários no Relatório
+                    </label>
+                    <select
+                      value={custom.filtroStatusEstagio || 'ativo'}
+                      onChange={(e) => {
+                        const val = e.target.value as 'ativo' | 'todos' | 'desligado' | 'suspenso';
+                        onUpdateCustom({ filtroStatusEstagio: val });
+                        setFiltroStatusEst(val === 'todos' ? '' : val);
+                      }}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                    >
+                      <option value="ativo">Somente Ativos</option>
+                      <option value="todos">Todos os Status (Ativos + Desligados + Suspensos)</option>
+                      <option value="desligado">Somente Desligados</option>
+                      <option value="suspenso">Somente Suspensos</option>
                     </select>
                   </div>
                 </div>

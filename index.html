@@ -247,6 +247,179 @@
               );
             };
           }
+          if (typeof AbortSignal !== 'undefined') {
+            if (typeof AbortSignal.any !== 'function') {
+              AbortSignal.any = function (signals) {
+                var controller = new AbortController();
+                var list = Array.from(signals || []);
+                for (var i = 0; i < list.length; i++) {
+                  var s = list[i];
+                  if (s && s.aborted) {
+                    controller.abort(s.reason);
+                    return controller.signal;
+                  }
+                }
+                for (var j = 0; j < list.length; j++) {
+                  (function (sig) {
+                    if (!sig || typeof sig.addEventListener !== 'function') return;
+                    sig.addEventListener(
+                      'abort',
+                      function () {
+                        if (!controller.signal.aborted) controller.abort(sig.reason);
+                      },
+                      { once: true }
+                    );
+                  })(list[j]);
+                }
+                return controller.signal;
+              };
+            }
+            if (typeof AbortSignal.timeout !== 'function') {
+              AbortSignal.timeout = function (ms) {
+                var controller = new AbortController();
+                setTimeout(function () {
+                  if (!controller.signal.aborted) controller.abort();
+                }, ms);
+                return controller.signal;
+              };
+            }
+          }
+          if (typeof Math.sumPrecise !== 'function') {
+            Math.sumPrecise = function (iterable) {
+              var sum = 0;
+              var arr = Array.from(iterable || []);
+              for (var i = 0; i < arr.length; i++) {
+                sum += Number(arr[i]);
+              }
+              return sum;
+            };
+          }
+          if (typeof Set !== 'undefined') {
+            if (typeof Set.prototype.isDisjointFrom !== 'function') {
+              Object.defineProperty(Set.prototype, 'isDisjointFrom', {
+                value: function (other) {
+                  var iter = other instanceof Set ? other : new Set(other);
+                  var disjoint = true;
+                  this.forEach(function (v) {
+                    if (iter.has(v)) disjoint = false;
+                  });
+                  return disjoint;
+                },
+                writable: true,
+                configurable: true,
+              });
+            }
+            if (typeof Set.prototype.union !== 'function') {
+              Object.defineProperty(Set.prototype, 'union', {
+                value: function (other) {
+                  var out = new Set(this);
+                  Array.from(other || []).forEach(function (v) {
+                    out.add(v);
+                  });
+                  return out;
+                },
+                writable: true,
+                configurable: true,
+              });
+            }
+            if (typeof Set.prototype.intersection !== 'function') {
+              Object.defineProperty(Set.prototype, 'intersection', {
+                value: function (other) {
+                  var otherSet = other instanceof Set ? other : new Set(other);
+                  var out = new Set();
+                  this.forEach(function (v) {
+                    if (otherSet.has(v)) out.add(v);
+                  });
+                  return out;
+                },
+                writable: true,
+                configurable: true,
+              });
+            }
+            if (typeof Set.prototype.difference !== 'function') {
+              Object.defineProperty(Set.prototype, 'difference', {
+                value: function (other) {
+                  var otherSet = other instanceof Set ? other : new Set(other);
+                  var out = new Set();
+                  this.forEach(function (v) {
+                    if (!otherSet.has(v)) out.add(v);
+                  });
+                  return out;
+                },
+                writable: true,
+                configurable: true,
+              });
+            }
+          }
+          if (typeof Uint8Array !== 'undefined') {
+            if (typeof Uint8Array.fromBase64 !== 'function') {
+              Uint8Array.fromBase64 = function (b64) {
+                var clean = String(b64 || '').replace(/\s+/g, '');
+                var bin = atob(clean);
+                var out = new Uint8Array(bin.length);
+                for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+                return out;
+              };
+            }
+            if (typeof Uint8Array.prototype.toHex !== 'function') {
+              Object.defineProperty(Uint8Array.prototype, 'toHex', {
+                value: function () {
+                  var hex = '';
+                  for (var i = 0; i < this.length; i++) {
+                    hex += (this[i] + 0x100).toString(16).slice(1);
+                  }
+                  return hex;
+                },
+                writable: true,
+                configurable: true,
+              });
+            }
+            var typedArrays = [
+              typeof Int8Array !== 'undefined' && Int8Array,
+              Uint8Array,
+              typeof Uint8ClampedArray !== 'undefined' && Uint8ClampedArray,
+              typeof Int16Array !== 'undefined' && Int16Array,
+              typeof Uint16Array !== 'undefined' && Uint16Array,
+              typeof Int32Array !== 'undefined' && Int32Array,
+              typeof Uint32Array !== 'undefined' && Uint32Array,
+              typeof Float32Array !== 'undefined' && Float32Array,
+              typeof Float64Array !== 'undefined' && Float64Array,
+            ];
+            for (var ti = 0; ti < typedArrays.length; ti++) {
+              var TA = typedArrays[ti];
+              if (TA && TA.prototype && typeof TA.prototype.at !== 'function') {
+                Object.defineProperty(TA.prototype, 'at', {
+                  value: function (n) {
+                    n = Math.trunc(n) || 0;
+                    if (n < 0) n += this.length;
+                    if (n < 0 || n >= this.length) return undefined;
+                    return this[n];
+                  },
+                  writable: true,
+                  configurable: true,
+                });
+              }
+            }
+          }
+          if (typeof Blob !== 'undefined' && typeof Blob.prototype.arrayBuffer !== 'function') {
+            Object.defineProperty(Blob.prototype, 'arrayBuffer', {
+              value: function () {
+                var self = this;
+                return new Promise(function (resolve, reject) {
+                  var reader = new FileReader();
+                  reader.onload = function () {
+                    resolve(reader.result);
+                  };
+                  reader.onerror = function () {
+                    reject(reader.error || new Error('Falha ao ler Blob.'));
+                  };
+                  reader.readAsArrayBuffer(self);
+                });
+              },
+              writable: true,
+              configurable: true,
+            });
+          }
         } catch (e) {}
       })();
     </script>

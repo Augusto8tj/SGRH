@@ -8,16 +8,19 @@ import {
   type GasBatchOperation,
 } from './gasApi.ts';
 import type {
+  Estagiario,
   StatusApenado,
   StatusCandidato,
   StatusSolicitacao,
   TipoDocumentoApenado,
+  TutorEstagio,
 } from '../types/database.ts';
 import {
   arredondar2,
   calcularDataFinalPena,
   formatarDataBR,
   hojeISO,
+  inferirSituacaoPorObservacoesApenado,
   limparDocumento,
   mascararCPF,
   validarCPF,
@@ -30,6 +33,7 @@ export type DestinoImportacao =
   | 'solicitacoes'
   | 'cargos_vagas'
   | 'estagiarios'
+  | 'tutores'
   | 'apenados'
   | 'apenados_documentos';
 
@@ -351,6 +355,14 @@ const LABELS_CAMPOS: Record<string, string> = {
   numero: 'Número',
   tratamento: 'Tratamento',
   comentario: 'Comentário',
+  cpf: 'CPF',
+  cargo: 'Cargo',
+  formacao: 'Formação',
+  registroConselho: 'Registro Conselho',
+  matricula: 'Matrícula',
+  atividades1: 'Atividade 1',
+  atividades2: 'Atividade 2',
+  atividades3: 'Atividade 3',
 };
 
 function formatarValorCurto(v: unknown): string {
@@ -358,6 +370,120 @@ function formatarValorCurto(v: unknown): string {
   if (typeof v === 'boolean') return v ? 'Sim' : 'Não';
   const s = String(v);
   return s.length > 36 ? `${s.slice(0, 33)}...` : s;
+}
+
+/**
+ * Parser CSV compatível com RFC-4180 e exportações legadas do Microsoft Access / Excel PT-BR:
+ * - Remove BOM UTF-8
+ * - Detecta delimitador (; vs , vs tab) fora de aspas
+ * - Suporta quebras de linha dentro de campos entre aspas (ex.: "Docente I \n(Direção -2026)")
+ */
+export function parseTextoPlanilhaCsv(textoBruto: string): Record<string, unknown>[] {
+  const texto = (textoBruto || '').replace(/^\uFEFF/, '');
+  if (!texto.trim()) return [];
+
+  // Detecta o delimitador contando ocorrências fora de aspas na primeira linha lógica
+  let emAspasHeader = false;
+  let countSemi = 0;
+  let countComma = 0;
+  let countTab = 0;
+  for (let i = 0; i < texto.length; i++) {
+    const ch = texto[i];
+    if (ch === '"') {
+      if (emAspasHeader && texto[i + 1] === '"') {
+        i++;
+      } else {
+        emAspasHeader = !emAspasHeader;
+      }
+      continue;
+    }
+    if (!emAspasHeader) {
+      if (ch === '\n' || ch === '\r') break;
+      if (ch === ';') countSemi++;
+      else if (ch === ',') countComma++;
+      else if (ch === '\t') countTab++;
+    }
+  }
+  const delim =
+    countSemi >= countComma && countSemi >= countTab && countSemi > 0
+      ? ';'
+      : countTab > countComma && countTab > 0
+        ? '\t'
+        : ',';
+
+  const linhasMatriz: string[][] = [];
+  let linhaAtual: string[] = [];
+  let celula = '';
+  let emAspas = false;
+
+  for (let i = 0; i < texto.length; i++) {
+    const ch = texto[i];
+    if (emAspas) {
+      if (ch === '"') {
+        if (texto[i + 1] === '"') {
+          celula += '"';
+          i++;
+        } else {
+          emAspas = false;
+        }
+      } else {
+        celula += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      emAspas = true;
+    } else if (ch === delim) {
+      linhaAtual.push(celula);
+      celula = '';
+    } else if (ch === '\r') {
+      if (texto[i + 1] === '\n') i++;
+      linhaAtual.push(celula);
+      if (linhaAtual.some((c) => c.trim() !== '')) {
+        linhasMatriz.push(linhaAtual);
+      }
+      linhaAtual = [];
+      celula = '';
+    } else if (ch === '\n') {
+      linhaAtual.push(celula);
+      if (linhaAtual.some((c) => c.trim() !== '')) {
+        linhasMatriz.push(linhaAtual);
+      }
+      linhaAtual = [];
+      celula = '';
+    } else {
+      celula += ch;
+    }
+  }
+
+  linhaAtual.push(celula);
+  if (linhaAtual.some((c) => c.trim() !== '')) {
+    linhasMatriz.push(linhaAtual);
+  }
+
+  if (linhasMatriz.length < 2) return [];
+
+  const headers = linhasMatriz[0].map((h, idx) => h.trim() || `Coluna_${idx + 1}`);
+  const registros: Record<string, unknown>[] = [];
+  for (let r = 1; r < linhasMatriz.length; r++) {
+    const cols = linhasMatriz[r];
+    if (!cols.some((c) => c.trim() !== '')) continue;
+    const obj: Record<string, unknown> = {};
+    headers.forEach((h, idx) => {
+      obj[h] = (cols[idx] ?? '').trim();
+    });
+    registros.push(obj);
+  }
+  return registros;
+}
+
+export function decodificarBufferCsv(buffer: ArrayBuffer): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  } catch {
+    return new TextDecoder('windows-1252').decode(buffer);
+  }
 }
 
 export async function lerArquivoPlanilha(file: File): Promise<Record<string, unknown>[]> {
@@ -374,6 +500,12 @@ export async function lerArquivoPlanilha(file: File): Promise<Record<string, unk
   }
 
   const buffer = await file.arrayBuffer();
+
+  if (nome.endsWith('.csv') || nome.endsWith('.txt')) {
+    const texto = decodificarBufferCsv(buffer);
+    return parseTextoPlanilhaCsv(texto);
+  }
+
   const workbook = XLSX.read(buffer, { type: 'array' });
   const firstSheet = workbook.SheetNames[0];
   if (!firstSheet) {
@@ -398,6 +530,15 @@ export function detectarDestinoPlanilhaAutomatico(
   let sugerido: DestinoImportacao | null = null;
 
   if (
+    nArq.includes('tutor') ||
+    cols.has('cpf_tutor') ||
+    cols.has('cpftutor') ||
+    cols.has('atividades1') ||
+    cols.has('atividade1') ||
+    (cols.has('formacao') && cols.has('registro') && (cols.has('celular') || cols.has('atividades2')))
+  ) {
+    sugerido = 'tutores';
+  } else if (
     (nArq.includes('apenad') && nArq.includes('doc')) ||
     nArq.includes('documentos1') ||
     cols.has('codigodocumento') ||
@@ -492,31 +633,44 @@ function normalizarStatusCandidato(raw: string): StatusCandidato | null {
   return null;
 }
 
-function normalizarStatusApenado(raw: string): StatusApenado {
+function normalizarStatusApenado(
+  raw: string,
+  observacoesRaw = '',
+  penaDescricaoRaw = ''
+): StatusApenado {
   const s = normalizarChave(raw);
-  if (!s) return 'ativo';
-  if (
-    s.includes('conclu') ||
-    s.includes('encerr') ||
-    s.includes('cumprid') ||
-    s.includes('extint') ||
-    s.includes('arquiv') ||
-    s.includes('finaliz')
-  ) {
-    return 'concluido';
+  if (s) {
+    if (
+      s.includes('conclu') ||
+      s.includes('encerr') ||
+      s.includes('cumprid') ||
+      s.includes('cumpriu') ||
+      s.includes('extint') ||
+      s.includes('arquiv') ||
+      s.includes('finaliz')
+    ) {
+      return 'concluido';
+    }
+    if (
+      s.includes('devolv') ||
+      s.includes('descumpr') ||
+      s.includes('revog') ||
+      s.includes('aband') ||
+      s.includes('tj')
+    ) {
+      return 'devolvido_tj';
+    }
+    if (s.includes('susp') || s.includes('sobrest') || s.includes('paralis')) {
+      return 'suspenso';
+    }
   }
-  if (
-    s.includes('devolv') ||
-    s.includes('descumpr') ||
-    s.includes('revog') ||
-    s.includes('aband') ||
-    s.includes('tj')
-  ) {
-    return 'devolvido_tj';
+
+  // Quando o Status está vazio ou genérico ("ativo" / "em cumprimento"), analisa Observações
+  const inferido = inferirSituacaoPorObservacoesApenado(observacoesRaw, penaDescricaoRaw);
+  if (inferido) {
+    return inferido.statusSugerido;
   }
-  if (s.includes('susp') || s.includes('sobrest') || s.includes('paralis')) {
-    return 'suspenso';
-  }
+
   return 'ativo';
 }
 
@@ -1204,6 +1358,13 @@ export async function analisarSincronizacaoPlanilha(params: {
     } else if (destino === 'estagiarios') {
       const cpf = limparDocumento(String(d.cpf || ''));
       if (cpf) addIndex(indexExato, cpf, item);
+    } else if (destino === 'tutores') {
+      const cpf = limparDocumento(String(d.cpf || ''));
+      const nomeNorm = normalizarChave(String(d.nome || ''));
+      const cod = normalizarChave(String(d.codigoLegado || ''));
+      if (cpf) addIndex(indexExato, cpf, item);
+      if (nomeNorm) addIndex(indexFlex, nomeNorm, item);
+      if (cod) addIndex(indexFlex, `cod_${cod}`, item);
     } else if (destino === 'apenados') {
       const cpf = limparDocumento(String(d.cpf || ''));
       const procPj = normalizarChave(String(d.processoJudicial || ''));
@@ -1457,6 +1618,38 @@ export async function analisarSincronizacaoPlanilha(params: {
       return;
     }
 
+    if (destino === 'tutores') {
+      const tutorRes = montarTutorDeLinha(norm);
+      if (!tutorRes.valido) {
+        linhasInvalidas.push({
+          linha,
+          valido: false,
+          erro: tutorRes.erro,
+          chaveNatural: '',
+          docIdDestino: '',
+          acao: 'invalido',
+          alteracoes: [],
+          dadosMapeados: tutorRes.resumo,
+        });
+        return;
+      }
+
+      const existente = mapaUnicos.get(tutorRes.chaveNatural);
+      if (existente) {
+        duplicadasNoArquivo++;
+        existente.dados = mesclarDadosTutor(existente.dados, tutorRes.dados);
+      } else {
+        mapaUnicos.set(tutorRes.chaveNatural, {
+          linha,
+          chaveNatural: tutorRes.chaveNatural,
+          chaveFlexivel: tutorRes.chaveFlexivel,
+          docIdPadrao: tutorRes.docIdPadrao,
+          dados: tutorRes.dados,
+        });
+      }
+      return;
+    }
+
     // apenados (Serviço Comunitário — compatível com 04_Apenados_Servico_Comunitario.xlsx)
     const nome = pegarCampo(norm, ['nome', 'apenado', 'prestador']);
     const cpfRaw = pegarCampo(norm, ['cpf']);
@@ -1506,8 +1699,13 @@ export async function analisarSincronizacaoPlanilha(params: {
       ? idDeterministico('apen', cpf, processoJudicial)
       : idDeterministico('apen', processoJudicial, nome);
 
-    const statusApenado = normalizarStatusApenado(pegarCampo(norm, ['status', 'situacao']));
+    const observacoesRaw = pegarCampo(norm, ['observacoes', 'observacao', 'obs']).slice(0, 2000);
     const penaDescricao = pegarCampo(norm, ['pena', 'pena_descricao', 'descricao_pena']).slice(0, 2000);
+    const statusApenado = normalizarStatusApenado(
+      pegarCampo(norm, ['status', 'situacao']),
+      observacoesRaw,
+      penaDescricao
+    );
 
     if (mapaUnicos.has(chaveNatural)) duplicadasNoArquivo++;
     mapaUnicos.set(chaveNatural, {
@@ -1558,7 +1756,7 @@ export async function analisarSincronizacaoPlanilha(params: {
         enviadaApresentacao: pegarBool(norm, ['enviadaapresentacao', 'enviada_apresentacao'], false),
         telefone: pegarCampo(norm, ['telefone', 'celular']).slice(0, 40) || undefined,
         endereco: montarEnderecoPlanilha(norm).slice(0, 300) || undefined,
-        observacoes: pegarCampo(norm, ['observacoes', 'obs']).slice(0, 2000) || undefined,
+        observacoes: observacoesRaw || undefined,
         status: statusApenado,
       }),
     });
@@ -2545,5 +2743,388 @@ export async function executarSincronizacaoPlanilha(params: {
     identicos: previa.identicos,
     duplicatasRemovidas,
     itensProcessoGravados,
+  };
+}
+
+// =============================================================================
+// IMPORTAÇÃO ESPECIALIZADA DE TUTORES (CSV LEGADO ACCESS / EXCEL)
+// =============================================================================
+
+export const CAMINHO_CSV_TUTORES_LEGADO = '/assets/aistudio/Tutor_6535694d.csv';
+
+function limparTextoSimples(valor: string): string {
+  return (valor || '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function limparEmailTutor(valor: string): string {
+  return (valor || '')
+    .replace(/^mailto:/i, '')
+    .replace(/\s+/g, '')
+    .trim();
+}
+
+function normalizarNomeTutor(valor?: string): string {
+  return (valor || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function montarTutorDeLinha(norm: Record<string, unknown>):
+  | {
+      valido: true;
+      chaveNatural: string;
+      chaveFlexivel: string;
+      docIdPadrao: string;
+      dados: Record<string, unknown>;
+    }
+  | {
+      valido: false;
+      erro: string;
+      resumo: Record<string, unknown>;
+    } {
+  const nome = limparTextoSimples(
+    pegarCampo(norm, ['nome', 'tutor', 'nome_tutor', 'supervisor', 'nome_completo'])
+  );
+  if (!nome || nome.length < 2 || /^[.\-_/\\,;]+$/.test(nome)) {
+    return {
+      valido: false,
+      erro: 'Linha sem nome válido de tutor (registro vazio ou descartável no Access)',
+      resumo: { nome },
+    };
+  }
+
+  const codigoLegado = limparTextoSimples(
+    pegarCampo(norm, ['codigo', 'cod', 'codigo_legado', 'codigolegado', 'cod_tutor', 'id_tutor'])
+  );
+  const cpfRaw = pegarCampo(norm, ['cpf_tutor', 'cpftutor', 'cpf', 'documento']);
+  const cpfDigits = limparDocumento(cpfRaw);
+  const cpf = cpfDigits.length >= 10 ? cpfDigits.padStart(11, '0').slice(0, 11) : '';
+  const matricula = limparTextoSimples(pegarCampo(norm, ['matricula', 'mat']));
+  const cargo = limparTextoSimples(pegarCampo(norm, ['cargo', 'funcao']));
+  const formacao = limparTextoSimples(
+    pegarCampo(norm, ['formacao', 'formacao_academica', 'curso', 'graduacao'])
+  );
+  const registroConselho = limparTextoSimples(
+    pegarCampo(norm, ['registro', 'registro_conselho', 'registroconselho', 'conselho', 'cr'])
+  );
+  const setor = limparTextoSimples(pegarCampo(norm, ['local', 'setor', 'unidade', 'lotacao']));
+  const secretariaRaw = limparTextoSimples(pegarCampo(norm, ['secretaria', 'orgao']));
+  const secretaria = secretariaRaw || setor || 'Administração';
+  const email = limparEmailTutor(pegarCampo(norm, ['email', 'e_mail']));
+  const telefone = limparTextoSimples(pegarCampo(norm, ['celular', 'telefone', 'fone', 'contato']));
+  const atividades1 = limparTextoSimples(pegarCampo(norm, ['atividades1', 'atividade1', 'atividade_1']));
+  const atividades2 = limparTextoSimples(pegarCampo(norm, ['atividades2', 'atividade2', 'atividade_2']));
+  const atividades3 = limparTextoSimples(pegarCampo(norm, ['atividades3', 'atividade3', 'atividade_3']));
+  const observacoes = limparTextoSimples(pegarCampo(norm, ['observacoes', 'observacao', 'obs']));
+  const statusRaw = pegarCampo(norm, ['status', 'situacao', 'ativo']).toLowerCase();
+  const ativo = statusRaw
+    ? !statusRaw.includes('inativ') && statusRaw !== 'nao' && statusRaw !== 'não' && statusRaw !== '0'
+    : true;
+
+  const nomeChave = normalizarChave(nome);
+  const chaveNatural = cpf || `nome_${nomeChave}`;
+  const chaveFlexivel = nomeChave;
+  const docIdPadrao = cpf ? `tut_${cpf}` : idDeterministico('tut', nome, secretaria);
+
+  return {
+    valido: true,
+    chaveNatural,
+    chaveFlexivel,
+    docIdPadrao,
+    dados: limparCamposVazios({
+      codigoLegado: codigoLegado.slice(0, 40) || undefined,
+      nome: nome.slice(0, 160),
+      cpf: cpf || undefined,
+      cpfMascarado: cpf ? mascararCPF(cpf) : undefined,
+      matricula: matricula.slice(0, 40) || undefined,
+      cargo: cargo.slice(0, 140) || undefined,
+      formacao: formacao.slice(0, 160) || undefined,
+      registroConselho: registroConselho.slice(0, 60) || undefined,
+      secretaria: secretaria.slice(0, 160),
+      setor: setor.slice(0, 180) || undefined,
+      email: email.slice(0, 180) || undefined,
+      telefone: telefone.slice(0, 40) || undefined,
+      atividades1: atividades1.slice(0, 500) || undefined,
+      atividades2: atividades2.slice(0, 500) || undefined,
+      atividades3: atividades3.slice(0, 500) || undefined,
+      observacoes: observacoes.slice(0, 1000) || undefined,
+      ativo,
+    }),
+  };
+}
+
+function mesclarDadosTutor(
+  base: Record<string, unknown>,
+  novo: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(novo)) {
+    if (v === undefined || v === null || v === '') continue;
+    const atual = out[k];
+    if (atual === undefined || atual === null || atual === '') {
+      out[k] = v;
+      continue;
+    }
+    if (k === 'codigoLegado') {
+      const partes = new Set(
+        `${String(atual)}, ${String(v)}`
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      );
+      out[k] = Array.from(partes).join(', ').slice(0, 40);
+      continue;
+    }
+    // Prefere a versão mais informativa quando a nova tem mais conteúdo (ex.: e-mail corporativo mais recente ou formação detalhada)
+    if (typeof v === 'string' && typeof atual === 'string' && v.length > atual.length) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export interface ItemPreviaImportacaoTutor {
+  chave: string;
+  docIdDestino: string;
+  acao: 'novo' | 'enriquecer' | 'identico';
+  tutorExistenteId?: string;
+  camposEnriquecidos: string[];
+  codigosLegados: string[];
+  dados: Omit<TutorEstagio, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>;
+  estagiariosParaVincular: Array<{ id: string; nome: string }>;
+}
+
+export interface ResultadoPreviaImportacaoTutoresLocal {
+  totalLinhasArquivo: number;
+  ignoradas: Array<{ linha: number; motivo: string }>;
+  duplicatasConsolidadas: number;
+  novos: number;
+  enriquecer: number;
+  identicos: number;
+  totalEstagiariosParaVincular: number;
+  itens: ItemPreviaImportacaoTutor[];
+}
+
+export function analisarImportacaoTutoresLocal(
+  rows: Record<string, unknown>[],
+  tutoresExistentes: TutorEstagio[],
+  estagiarios: Estagiario[]
+): ResultadoPreviaImportacaoTutoresLocal {
+  const ignoradas: Array<{ linha: number; motivo: string }> = [];
+  const consolidados = new Map<
+    string,
+    {
+      chaveNatural: string;
+      docIdPadrao: string;
+      codigos: Set<string>;
+      dados: Record<string, unknown>;
+    }
+  >();
+  let duplicatasConsolidadas = 0;
+
+  rows.forEach((rawRow, idx) => {
+    const linha = idx + 2;
+    const norm: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rawRow)) {
+      norm[normalizarChave(k)] = v;
+    }
+
+    const res = montarTutorDeLinha(norm);
+    if (!res.valido) {
+      ignoradas.push({ linha, motivo: res.erro });
+      return;
+    }
+
+    const cod = String(res.dados.codigoLegado || '').trim();
+    const existente = consolidados.get(res.chaveNatural);
+    if (existente) {
+      duplicatasConsolidadas++;
+      if (cod) existente.codigos.add(cod);
+      existente.dados = mesclarDadosTutor(existente.dados, res.dados);
+    } else {
+      const codigos = new Set<string>();
+      if (cod) codigos.add(cod);
+      consolidados.set(res.chaveNatural, {
+        chaveNatural: res.chaveNatural,
+        docIdPadrao: res.docIdPadrao,
+        codigos,
+        dados: res.dados,
+      });
+    }
+  });
+
+  // Índices de tutores já gravados no Google Sheets
+  const existPorCpf = new Map<string, TutorEstagio>();
+  const existPorNome = new Map<string, TutorEstagio>();
+  const existPorCodigo = new Map<string, TutorEstagio>();
+  for (const t of tutoresExistentes) {
+    const cpf = limparDocumento(t.cpf || '');
+    if (cpf) existPorCpf.set(cpf, t);
+    const nn = normalizarNomeTutor(t.nome);
+    if (nn && !existPorNome.has(nn)) existPorNome.set(nn, t);
+    if (t.codigoLegado) {
+      t.codigoLegado
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((c) => existPorCodigo.set(c, t));
+    }
+  }
+
+  const CAMPOS_ENRIQUECIVEIS: Array<{
+    key: keyof Omit<TutorEstagio, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>;
+    label: string;
+  }> = [
+    { key: 'codigoLegado', label: 'Cód. Access' },
+    { key: 'cpf', label: 'CPF' },
+    { key: 'matricula', label: 'Matrícula' },
+    { key: 'cargo', label: 'Cargo' },
+    { key: 'formacao', label: 'Formação' },
+    { key: 'registroConselho', label: 'Registro Conselho' },
+    { key: 'setor', label: 'Local/Setor' },
+    { key: 'email', label: 'E-mail' },
+    { key: 'telefone', label: 'Celular/Telefone' },
+    { key: 'atividades1', label: 'Atividade 1' },
+    { key: 'atividades2', label: 'Atividade 2' },
+    { key: 'atividades3', label: 'Atividade 3' },
+  ];
+
+  const itens: ItemPreviaImportacaoTutor[] = [];
+  let novos = 0;
+  let enriquecer = 0;
+  let identicos = 0;
+  let totalEstagiariosParaVincular = 0;
+
+  for (const reg of consolidados.values()) {
+    const d = reg.dados;
+    const cpf = String(d.cpf || '');
+    const nome = String(d.nome || '');
+    const nomeNorm = normalizarNomeTutor(nome);
+
+    let match: TutorEstagio | undefined =
+      (cpf ? existPorCpf.get(cpf) : undefined) || existPorNome.get(nomeNorm);
+    if (!match) {
+      for (const cod of reg.codigos) {
+        const byCod = existPorCodigo.get(cod);
+        if (byCod) {
+          match = byCod;
+          break;
+        }
+      }
+    }
+
+    const docIdDestino = match?.id || reg.docIdPadrao;
+
+    // Identifica estagiários que possuem o nome deste tutor em texto mas ainda sem tutorId apontando para docIdDestino
+    const estagiariosParaVincular: Array<{ id: string; nome: string }> = [];
+    for (const est of estagiarios) {
+      if (!est.id) continue;
+      if (est.tutorId === docIdDestino) continue;
+      const nomeTutorEst = normalizarNomeTutor(est.tutorNome);
+      if (nomeTutorEst && nomeTutorEst === nomeNorm) {
+        estagiariosParaVincular.push({ id: est.id, nome: est.nome });
+      }
+    }
+    totalEstagiariosParaVincular += estagiariosParaVincular.length;
+
+    const dadosFinal: Omit<TutorEstagio, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'> = {
+      codigoLegado: (String(d.codigoLegado || '') || match?.codigoLegado || undefined) as string | undefined,
+      nome: match?.nome || nome,
+      cpf: (cpf || match?.cpf || undefined) as string | undefined,
+      cpfMascarado: ((cpf ? mascararCPF(cpf) : '') || match?.cpfMascarado || undefined) as string | undefined,
+      matricula: (String(d.matricula || '') || match?.matricula || undefined) as string | undefined,
+      cargo: (String(d.cargo || '') || match?.cargo || undefined) as string | undefined,
+      formacao: (String(d.formacao || '') || match?.formacao || undefined) as string | undefined,
+      registroConselho: (String(d.registroConselho || '') || match?.registroConselho || undefined) as string | undefined,
+      secretaria: match?.secretaria && match.secretaria !== 'Administração'
+        ? match.secretaria
+        : String(d.secretaria || match?.secretaria || 'Administração'),
+      setor: (match?.setor || String(d.setor || '') || undefined) as string | undefined,
+      email: (match?.email || String(d.email || '') || undefined) as string | undefined,
+      telefone: (match?.telefone || String(d.telefone || '') || undefined) as string | undefined,
+      atividades1: (match?.atividades1 || String(d.atividades1 || '') || undefined) as string | undefined,
+      atividades2: (match?.atividades2 || String(d.atividades2 || '') || undefined) as string | undefined,
+      atividades3: (match?.atividades3 || String(d.atividades3 || '') || undefined) as string | undefined,
+      observacoes: (match?.observacoes || String(d.observacoes || '') || undefined) as string | undefined,
+      ativo: match ? match.ativo : d.ativo !== false,
+    };
+
+    if (!match) {
+      novos++;
+      itens.push({
+        chave: reg.chaveNatural,
+        docIdDestino,
+        acao: 'novo',
+        camposEnriquecidos: [],
+        codigosLegados: Array.from(reg.codigos),
+        dados: dadosFinal,
+        estagiariosParaVincular,
+      });
+      continue;
+    }
+
+    const camposEnriquecidos: string[] = [];
+    for (const c of CAMPOS_ENRIQUECIVEIS) {
+      const atualVal = String(match[c.key] ?? '').trim();
+      const novoVal = String(dadosFinal[c.key] ?? '').trim();
+      if (!atualVal && novoVal) {
+        camposEnriquecidos.push(c.label);
+      }
+    }
+    if (
+      (!match.secretaria || match.secretaria === 'Administração') &&
+      String(d.secretaria || '').trim() &&
+      String(d.secretaria || '').trim() !== 'Administração'
+    ) {
+      camposEnriquecidos.push('Secretaria');
+    }
+
+    if (camposEnriquecidos.length > 0) {
+      enriquecer++;
+      itens.push({
+        chave: reg.chaveNatural,
+        docIdDestino,
+        acao: 'enriquecer',
+        tutorExistenteId: match.id,
+        camposEnriquecidos,
+        codigosLegados: Array.from(reg.codigos),
+        dados: dadosFinal,
+        estagiariosParaVincular,
+      });
+    } else {
+      identicos++;
+      itens.push({
+        chave: reg.chaveNatural,
+        docIdDestino,
+        acao: 'identico',
+        tutorExistenteId: match.id,
+        camposEnriquecidos: [],
+        codigosLegados: Array.from(reg.codigos),
+        dados: dadosFinal,
+        estagiariosParaVincular,
+      });
+    }
+  }
+
+  // Ordena: novos primeiro, depois enriquecer, depois idênticos, alfabeticamente
+  const pesoAcao = { novo: 0, enriquecer: 1, identico: 2 };
+  itens.sort((a, b) => {
+    const diff = pesoAcao[a.acao] - pesoAcao[b.acao];
+    if (diff !== 0) return diff;
+    return a.dados.nome.localeCompare(b.dados.nome);
+  });
+
+  return {
+    totalLinhasArquivo: rows.length,
+    ignoradas,
+    duplicatasConsolidadas,
+    novos,
+    enriquecer,
+    identicos,
+    totalEstagiariosParaVincular,
+    itens,
   };
 }

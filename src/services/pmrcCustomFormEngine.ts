@@ -17,12 +17,15 @@ import {
   obterPaletaPmrc,
   PMRC_COLORS,
   sanitizarNomeArquivo,
+  type PmrcBorderStyle,
   type PmrcFontFamily,
   type PmrcFormContext,
   type PmrcFormId,
   type PmrcGeneratedDoc,
+  type PmrcHeaderStyle,
   type PmrcPaletteId,
   type PmrcTargetMode,
+  type PmrcTextColorPreset,
   type PmrcVisualOverrides,
 } from './pmrcPdfPrimitives.ts';
 
@@ -133,9 +136,15 @@ export interface PmrcCustomFormBlueprint {
   };
   estilo: {
     paletaCor: PmrcPaletteId;
+    corPersonalizadaHex?: string;
+    corTexto?: PmrcTextColorPreset;
     fonteFamilia: PmrcFontFamily;
+    escalaFonte?: number;
+    estiloCabecalho?: PmrcHeaderStyle;
     bordaPagina: boolean;
+    bordaEstilo?: PmrcBorderStyle;
     marcaDagua: string;
+    carimboControle?: string;
     rodapeNota: string;
   };
   blocos: PmrcCustomBlock[];
@@ -361,6 +370,52 @@ export function interpretarTemplateAvancado(
   return null;
 }
 
+export function exportarTemplatePmrcJson(payload: PmrcSavedTemplatePayload): void {
+  const nomeBase = sanitizarNomeArquivo(payload.nomeModelo || 'Formulario_PMRC') || 'Formulario_PMRC';
+  const json = JSON.stringify(
+    {
+      sistema: 'SGRH-PMRC',
+      exportadoEm: new Date().toISOString(),
+      payload,
+    },
+    null,
+    2
+  );
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${nomeBase}.pmrc-template.json`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function parsearTemplatePmrcJson(conteudoJson: string): PmrcSavedTemplatePayload | null {
+  try {
+    const bruto = conteudoJson.trim();
+    if (!bruto) return null;
+    const semPrefixo = bruto.startsWith(PREFIXO_TEMPLATE_V2)
+      ? bruto.slice(PREFIXO_TEMPLATE_V2.length)
+      : bruto;
+    const obj = JSON.parse(semPrefixo) as Record<string, unknown>;
+    const candidato = (obj && typeof obj === 'object' && 'payload' in obj ? obj.payload : obj) as
+      | PmrcSavedTemplatePayload
+      | undefined;
+    if (!candidato || candidato.versao !== 2) return null;
+    if (candidato.modo === 'formulario_blocos' && Array.isArray(candidato.blocos)) {
+      return candidato;
+    }
+    if (candidato.modo === 'variante_oficial' && typeof candidato.baseFormId === 'string') {
+      return candidato;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 // =============================================================================
 // 4. MODELOS PRONTOS (STARTERS) & CLONAGEM ESTRUTURADA DE DOCUMENTO OFICIAL
 // =============================================================================
@@ -414,11 +469,17 @@ export function criarBlueprintInicialPmrc(
     exibirBarraTopo: true,
     exibirFoto3x4: false,
   };
-  const baseEstilo = {
-    paletaCor: 'navy' as PmrcPaletteId,
-    fonteFamilia: 'helvetica' as PmrcFontFamily,
+  const baseEstilo: PmrcCustomFormBlueprint['estilo'] = {
+    paletaCor: 'navy',
+    corPersonalizadaHex: '#1E3A8A',
+    corTexto: 'padrao',
+    fonteFamilia: 'helvetica',
+    escalaFonte: 1,
+    estiloCabecalho: 'classico',
     bordaPagina: false,
+    bordaEstilo: 'nenhuma',
     marcaDagua: '',
+    carimboControle: '',
     rodapeNota: '',
   };
 
@@ -894,9 +955,16 @@ export function clonarDocumentoOficialParaBlocos(params: {
     },
     estilo: {
       paletaCor: overrides?.paletaCor || 'navy',
+      corPersonalizadaHex: overrides?.corPersonalizadaHex || '#1E3A8A',
+      corTexto: overrides?.corTexto || 'padrao',
       fonteFamilia: overrides?.fonteFamilia || 'helvetica',
+      escalaFonte: overrides?.escalaFonte || 1,
+      estiloCabecalho: overrides?.estiloCabecalho || 'classico',
       bordaPagina: Boolean(overrides?.bordaPagina),
+      bordaEstilo:
+        overrides?.bordaEstilo || (overrides?.bordaPagina ? 'simples' : 'nenhuma'),
       marcaDagua: overrides?.marcaDagua || '',
+      carimboControle: overrides?.carimboControle || '',
       rodapeNota: overrides?.rodapeNotaCustom || params.tituloModelo,
     },
     blocos,
@@ -925,18 +993,30 @@ export async function gerarPdfFormularioPersonalizado(
   const deptoResolvido = rv(blueprint.cabecalho.departamentoLinha).trim();
   const rodapeResolvido = rv(blueprint.estilo.rodapeNota).trim() || tituloResolvido;
 
+  const bordaEstiloResolvida: PmrcBorderStyle =
+    blueprint.estilo.bordaEstilo || (blueprint.estilo.bordaPagina ? 'simples' : 'nenhuma');
+
   const overridesInternos: PmrcVisualOverrides = {
     paletaCor: blueprint.estilo.paletaCor,
+    corPersonalizadaHex: blueprint.estilo.corPersonalizadaHex,
+    corTexto: blueprint.estilo.corTexto || 'padrao',
     fonteFamilia: blueprint.estilo.fonteFamilia,
+    escalaFonte: blueprint.estilo.escalaFonte || 1,
+    estiloCabecalho: blueprint.estilo.estiloCabecalho || 'classico',
     ocultarBrasao: !blueprint.cabecalho.exibirBrasao,
     ocultarBarraTopo: !blueprint.cabecalho.exibirBarraTopo,
     foto3x4Modo: blueprint.cabecalho.exibirFoto3x4 ? 'forcar' : 'ocultar',
-    bordaPagina: blueprint.estilo.bordaPagina,
+    bordaPagina: bordaEstiloResolvida !== 'nenhuma',
+    bordaEstilo: bordaEstiloResolvida,
     marcaDagua: blueprint.estilo.marcaDagua,
+    carimboControle: blueprint.estilo.carimboControle || '',
     rodapeNotaCustom: rodapeResolvido,
   };
 
-  const paleta = obterPaletaPmrc(blueprint.estilo.paletaCor);
+  const paleta = obterPaletaPmrc(
+    blueprint.estilo.paletaCor,
+    blueprint.estilo.corPersonalizadaHex
+  );
   const linhasTextoSei: string[] = [tituloResolvido.toUpperCase()];
   if (subtituloResolvido) linhasTextoSei.push(subtituloResolvido);
   linhasTextoSei.push('');

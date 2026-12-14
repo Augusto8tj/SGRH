@@ -5,6 +5,7 @@ import type {
   FormulaFolhaEstagio,
   ItemSolicitacao,
   LancamentoFolhaEstagio,
+  StatusApenado,
   TipoFeriado,
 } from '../types/database.ts';
 
@@ -554,20 +555,145 @@ export function calcularDataFinalPena(dataInicioISO: string, tempoPenaDias: numb
 }
 
 export function calcularProgressoPena(
-  apenado: Pick<Apenado, 'cargaHorariaTotalPena' | 'horasCumpridasTotal' | 'dataFinalPrevista'>
+  apenado: Pick<Apenado, 'cargaHorariaTotalPena' | 'horasCumpridasTotal' | 'dataFinalPrevista'> & {
+    status?: StatusApenado;
+  }
 ) {
   const total = Math.max(0, apenado.cargaHorariaTotalPena || 0);
   const cumpridas = Math.max(0, apenado.horasCumpridasTotal || 0);
-  const saldoHoras = arredondar2(Math.max(0, total - cumpridas));
-  const percentual = total > 0 ? Math.min(100, Math.round((cumpridas / total) * 100)) : 0;
-  const vencido = Boolean(apenado.dataFinalPrevista && apenado.dataFinalPrevista < hojeISO() && saldoHoras > 0);
+  const concluidoPorStatus = apenado.status === 'concluido';
+  const saldoHoras = concluidoPorStatus ? 0 : arredondar2(Math.max(0, total - cumpridas));
+  const percentual = concluidoPorStatus
+    ? 100
+    : total > 0
+      ? Math.min(100, Math.round((cumpridas / total) * 100))
+      : 0;
+  const emCumprimento = !apenado.status || apenado.status === 'ativo';
+  const vencido = Boolean(
+    emCumprimento && apenado.dataFinalPrevista && apenado.dataFinalPrevista < hojeISO() && saldoHoras > 0
+  );
 
   return {
     total,
-    cumpridas,
+    cumpridas: concluidoPorStatus && total > 0 ? Math.max(cumpridas, total) : cumpridas,
     saldoHoras,
     percentual,
-    concluidoPorHoras: total > 0 && cumpridas >= total,
+    concluidoPorHoras: concluidoPorStatus || (total > 0 && cumpridas >= total),
     vencido,
   };
+}
+
+export interface AnaliseObservacaoApenado {
+  statusSugerido: StatusApenado;
+  motivo: string;
+  trechoDetectado: string;
+}
+
+function normalizarTextoAnalise(texto: string): string {
+  return (texto || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Analisa o campo Observações (e opcionalmente descrição da pena) de um apenado
+ * para detectar se já cumpriu a pena, foi devolvido ao TJ-RJ ou está suspenso.
+ * Trata negações explícitas ("não cumpriu", "sem cumprimento", "descumpriu") antes de concluir.
+ */
+export function inferirSituacaoPorObservacoesApenado(
+  observacoes?: string,
+  penaDescricao?: string
+): AnaliseObservacaoApenado | null {
+  const textoBruto = [observacoes || '', penaDescricao || ''].filter((s) => s.trim()).join(' | ');
+  const texto = normalizarTextoAnalise(textoBruto);
+  if (!texto) return null;
+
+  // 1. Negações / Descumprimento / Devolução ao TJ-RJ (avaliados ANTES de "cumpriu" para evitar falsos positivos)
+  const padroesDevolvido: Array<{ rx: RegExp; motivo: string }> = [
+    {
+      rx: /\b(nao\s+cumpriu|nao\s+concluiu|nao\s+compareceu|nunca\s+compareceu|nao\s+se\s+apresentou|nao\s+iniciou|deixou\s+de\s+cumprir|sem\s+cumprimento)\b/,
+      motivo: 'Observações indicam não comparecimento ou descumprimento',
+    },
+    {
+      rx: /\b(descumpr\w*|devolvid\w*|devolucao|devolvendo|remetid\w*\s+ao\s+tj|retorn\w*\s+ao\s+tj|revogad\w*|revogacao|abandon\w*|desist\w*|evadiu|evasao|recusou|recusa|preso|recolhid\w*\s+ao\s+presidio|faleceu|obito|transferid\w*\s+para\s+outra\s+comarca)\b/,
+      motivo: 'Observações indicam devolução ao TJ-RJ, revogação ou interrupção definitiva',
+    },
+  ];
+
+  // 2. Cumprimento integral / Conclusão da pena
+  const padroesConcluido: Array<{ rx: RegExp; motivo: string }> = [
+    {
+      rx: /\b(ja\s+cumpriu|cumpriu\s+(a\s+)?pena|cumpriu\s+integral\w*|cumpriu\s+total\w*|cumpriu\s+tod\w*|cumpriu\s+as\s+horas|cumpriu\s+em\s+\d|cumpriu\s+no\s+dia|cumpriu\s+no\s+mes|cumpriu\s+com\s+exito|cumpriu\s+corretamente|cumpriu\s+regularmente|cumpriu\s+prestacao|cumpriu\s+servicos?)\b/,
+      motivo: 'Observações informam que o prestador já cumpriu a pena',
+    },
+    {
+      rx: /\b(pena\s+cumprida|pena\s+concluida|pena\s+finalizada|pena\s+encerrada|pena\s+extinta|cumprimento\s+integral|cumprimento\s+total|cumprida\s+integral\w*|cumprido\s+integral\w*|certidao\s+de\s+cumprimento|termo\s+de\s+cumprimento|fim\s+da\s+pena|termino\s+da\s+pena)\b/,
+      motivo: 'Observações registram pena cumprida / encerrada',
+    },
+    {
+      rx: /\b(concluiu|concluid[oa]|terminou|finalizou|finalizad[oa]|encerrad[oa]|encerramento|quitou|quitad[oa]|extinta\s+a\s+punibilidade|extincao\s+da\s+pena|arquivad[oa]|baixa\s+no\s+processo|processo\s+baixado)\b/,
+      motivo: 'Observações indicam conclusão, encerramento ou arquivamento da pena',
+    },
+    {
+      rx: /(^|[.,;:\-\/]\s*)(cumpriu|cumprida|cumprido)($|\s*[.,;:\-\/!]|\s+em\b|\s+a\b|\s+o\b|\s+\d)/,
+      motivo: 'Observações indicam cumprimento da pena',
+    },
+  ];
+
+  // 3. Suspensão temporária
+  const padroesSuspenso: Array<{ rx: RegExp; motivo: string }> = [
+    {
+      rx: /\b(suspens[oa]|suspensao|sobrestad[oa]|sobrestamento|paralisad[oa]|interrompid[oa]|aguardando\s+decisao|aguardando\s+juiz|licenca\s+medica|afastad[oa]\s+por\s+saude)\b/,
+      motivo: 'Observações indicam suspensão ou sobrestamento da pena',
+    },
+  ];
+
+  // Verifica negação explícita primeiro (ex: "não cumpriu a pena" -> devolvido_tj, nunca concluido)
+  const negacao = padroesDevolvido[0].rx.exec(texto);
+  if (negacao) {
+    return {
+      statusSugerido: 'devolvido_tj',
+      motivo: padroesDevolvido[0].motivo,
+      trechoDetectado: negacao[0],
+    };
+  }
+
+  // Verifica cumprimento/conclusão (prioridade se houve ofício informando cumprimento e devolução do expediente concluído)
+  for (const regra of padroesConcluido) {
+    const match = regra.rx.exec(texto);
+    if (match) {
+      return {
+        statusSugerido: 'concluido',
+        motivo: regra.motivo,
+        trechoDetectado: match[0].trim(),
+      };
+    }
+  }
+
+  // Verifica devolução ao TJ-RJ / revogação / abandono / óbito
+  const devolv = padroesDevolvido[1].rx.exec(texto);
+  if (devolv) {
+    return {
+      statusSugerido: 'devolvido_tj',
+      motivo: padroesDevolvido[1].motivo,
+      trechoDetectado: devolv[0],
+    };
+  }
+
+  // Verifica suspensão
+  for (const regra of padroesSuspenso) {
+    const match = regra.rx.exec(texto);
+    if (match) {
+      return {
+        statusSugerido: 'suspenso',
+        motivo: regra.motivo,
+        trechoDetectado: match[0],
+      };
+    }
+  }
+
+  return null;
 }

@@ -44,6 +44,7 @@ import type {
   OportunidadeEstagio,
   ServidorAdmissao,
   SolicitacaoPleito,
+  StatusApenado,
   TutorEstagio,
   UsuarioPerfil,
 } from '../types/database.ts';
@@ -1520,7 +1521,7 @@ export async function listarServidoresAdmissoes(
 // 5. ESTÁGIOS (CIEE): ESTAGIÁRIOS, CONTRATOS, TUTORES, OPORTUNIDADES E FOLHA
 // =============================================================================
 
-export async function listarEstagiarios(max = 300, forceRefresh = false): Promise<Estagiario[]> {
+export async function listarEstagiarios(max = 5000, forceRefresh = false): Promise<Estagiario[]> {
   if (!forceRefresh) {
     const superset = getSupersetCachedArray<Estagiario>('estagiarios', max);
     if (superset) return superset;
@@ -1666,7 +1667,11 @@ export async function salvarContratoEstagioERecalcular(
   return { contratoId: id, mesesAcumulados };
 }
 
-export async function listarTutores(max = 150, forceRefresh = false): Promise<TutorEstagio[]> {
+export async function listarTutores(max = 1000, forceRefresh = false): Promise<TutorEstagio[]> {
+  if (!forceRefresh) {
+    const superset = getSupersetCachedArray<TutorEstagio>('tutores', max);
+    if (superset) return superset;
+  }
   return getCachedOrFetch(
     `tutores:${max}`,
     TTL_MEDIO_MS,
@@ -1674,7 +1679,8 @@ export async function listarTutores(max = 150, forceRefresh = false): Promise<Tu
       const lista = await lerColecaoGasComFallbackOffline<TutorEstagio>('tutores');
       return lista.sort((a, b) => (a.nome || '').localeCompare(b.nome || '')).slice(0, max);
     },
-    forceRefresh
+    forceRefresh,
+    { fetchedLimit: max, isComplete: (data) => data.length < max }
   );
 }
 
@@ -1685,16 +1691,24 @@ export async function salvarTutor(
   const user = exigirUsuarioAutenticado();
   const id = tutorId || gerarIdSeguro('tut');
   const agora = agoraISO();
+  const cpfDigits = limparDocumento(dados.cpf || '');
+  const cpfNormalizado = cpfDigits.length >= 10 ? cpfDigits.padStart(11, '0').slice(0, 11) : '';
   const payload = limparUndefined({
+    codigoLegado: dados.codigoLegado?.trim().slice(0, 40),
     nome: dados.nome.trim().slice(0, 160),
+    cpf: cpfNormalizado || undefined,
+    cpfMascarado: cpfNormalizado ? mascararCPF(cpfNormalizado) : undefined,
     matricula: dados.matricula?.trim().slice(0, 40),
     cargo: dados.cargo?.trim().slice(0, 140),
-    formacao: dados.formacao?.trim().slice(0, 140),
+    formacao: dados.formacao?.trim().slice(0, 160),
     registroConselho: dados.registroConselho?.trim().slice(0, 60),
-    secretaria: dados.secretaria.trim().slice(0, 160),
-    setor: dados.setor?.trim().slice(0, 160),
+    secretaria: (dados.secretaria || 'Administração').trim().slice(0, 160),
+    setor: dados.setor?.trim().slice(0, 180),
     email: dados.email?.trim().slice(0, 180),
     telefone: dados.telefone?.trim().slice(0, 40),
+    atividades1: dados.atividades1?.trim().slice(0, 500),
+    atividades2: dados.atividades2?.trim().slice(0, 500),
+    atividades3: dados.atividades3?.trim().slice(0, 500),
     observacoes: dados.observacoes?.trim().slice(0, 1000),
     ativo: dados.ativo,
     updatedAt: agora,
@@ -1709,6 +1723,67 @@ export async function salvarTutor(
     resumo: `${tutorId ? 'Atualizado' : 'Cadastrado'} tutor ${dados.nome} (${dados.secretaria})`,
   });
   return id;
+}
+
+export async function salvarTutoresEmLote(
+  itens: Array<{
+    id?: string;
+    merge?: boolean;
+    dados: Omit<TutorEstagio, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>;
+  }>
+): Promise<Array<{ id: string; nome: string; cpf?: string }>> {
+  const user = exigirUsuarioAutenticado();
+  if (itens.length === 0) return [];
+  const agora = agoraISO();
+  const resultados: Array<{ id: string; nome: string; cpf?: string }> = [];
+  const ops: GasBatchOperation[] = [];
+
+  for (const item of itens) {
+    const id = item.id?.trim() || gerarIdSeguro('tut');
+    const cpfDigits = limparDocumento(item.dados.cpf || '');
+    const cpfNormalizado = cpfDigits.length >= 10 ? cpfDigits.padStart(11, '0').slice(0, 11) : '';
+    const record = limparUndefined({
+      codigoLegado: item.dados.codigoLegado?.trim().slice(0, 40),
+      nome: item.dados.nome.trim().slice(0, 160),
+      cpf: cpfNormalizado || undefined,
+      cpfMascarado: cpfNormalizado ? mascararCPF(cpfNormalizado) : undefined,
+      matricula: item.dados.matricula?.trim().slice(0, 40),
+      cargo: item.dados.cargo?.trim().slice(0, 140),
+      formacao: item.dados.formacao?.trim().slice(0, 160),
+      registroConselho: item.dados.registroConselho?.trim().slice(0, 60),
+      secretaria: (item.dados.secretaria || 'Administração').trim().slice(0, 160),
+      setor: item.dados.setor?.trim().slice(0, 180),
+      email: item.dados.email?.trim().slice(0, 180),
+      telefone: item.dados.telefone?.trim().slice(0, 40),
+      atividades1: item.dados.atividades1?.trim().slice(0, 500),
+      atividades2: item.dados.atividades2?.trim().slice(0, 500),
+      atividades3: item.dados.atividades3?.trim().slice(0, 500),
+      observacoes: item.dados.observacoes?.trim().slice(0, 1000),
+      ativo: item.dados.ativo,
+      updatedAt: agora,
+      ...(item.merge ? {} : { createdBy: user.uid, createdAt: agora }),
+    });
+    ops.push({
+      colecao: 'tutores',
+      id,
+      record,
+      merge: Boolean(item.merge),
+    });
+    resultados.push({ id, nome: item.dados.nome.trim(), cpf: cpfNormalizado || undefined });
+  }
+
+  const CHUNK_SIZE = 120;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    await gasBatchUpsert(ops.slice(i, i + CHUNK_SIZE));
+  }
+
+  invalidateRepoCache('tutores');
+  await registrarAuditoriaLGPD({
+    acao: 'importar_planilha',
+    entidade: 'tutores',
+    resumo: `Sincronização em lote de ${resultados.length} tutor(es) de estágio`,
+  });
+  return resultados;
 }
 
 export async function vincularTutorAEstagiario(
@@ -1735,6 +1810,39 @@ export async function vincularTutorAEstagiario(
       ? `Tutor vinculado: ${tutor.nome}`
       : 'Vínculo de tutor removido do estagiário',
   });
+}
+
+export async function vincularEstagiariosEmLote(
+  vinculos: Array<{ estagiarioId: string; tutorId: string; tutorNome: string }>
+): Promise<number> {
+  exigirUsuarioAutenticado();
+  const validos = vinculos.filter((v) => v.estagiarioId && v.tutorId && v.tutorNome);
+  if (validos.length === 0) return 0;
+
+  const agora = agoraISO();
+  const ops: GasBatchOperation[] = validos.map((v) => ({
+    colecao: 'estagiarios',
+    id: v.estagiarioId,
+    record: {
+      tutorId: v.tutorId.trim(),
+      tutorNome: v.tutorNome.trim(),
+      updatedAt: agora,
+    },
+    merge: true,
+  }));
+
+  const CHUNK_SIZE = 120;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    await gasBatchUpsert(ops.slice(i, i + CHUNK_SIZE));
+  }
+
+  invalidateRepoCache('estagiarios');
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'estagiarios',
+    resumo: `Vinculação automática em lote de ${validos.length} estagiário(s) aos respectivos tutores`,
+  });
+  return validos.length;
 }
 
 export async function listarOportunidadesEstagio(
@@ -2154,6 +2262,43 @@ export async function salvarApenado(
     resumo: `${apenadoId ? 'Atualizado' : 'Cadastrado'} apenado ${dados.nome} (Proc. ${dados.processoJudicial})`,
   });
   return id;
+}
+
+export async function atualizarStatusApenadosEmLote(
+  itens: Array<{
+    id: string;
+    nome: string;
+    status: StatusApenado;
+    horasCumpridasTotal?: number;
+  }>
+): Promise<number> {
+  exigirUsuarioAutenticado();
+  const validos = itens.filter((item) => Boolean(item.id));
+  if (validos.length === 0) return 0;
+
+  const agora = agoraISO();
+  const ops: GasBatchOperation[] = validos.map((item) => ({
+    colecao: 'apenados',
+    id: item.id,
+    merge: true,
+    record: limparUndefined({
+      status: item.status,
+      horasCumpridasTotal:
+        typeof item.horasCumpridasTotal === 'number'
+          ? arredondar2(Math.max(0, item.horasCumpridasTotal))
+          : undefined,
+      updatedAt: agora,
+    }),
+  }));
+
+  await gasBatchUpsert(ops);
+  invalidateRepoCache('apenados');
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'apenados',
+    resumo: `Reconciliação em lote de situação pelas Observações: ${validos.length} prestador(es) atualizado(s).`,
+  });
+  return validos.length;
 }
 
 export async function listarFrequenciasApenado(

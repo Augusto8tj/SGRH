@@ -140,6 +140,7 @@ export interface PmrcFormCustomFields {
   anoCompetencia: number;
   filtroSecretariaEstagio: string;
   filtroSupervisorEstagio: string;
+  filtroStatusEstagio: 'ativo' | 'todos' | 'desligado' | 'suspenso';
   valorTaxaCieeUnitario: number;
   mascararCpfLgpd: boolean;
   incluirFotoDrive: boolean;
@@ -177,7 +178,7 @@ export interface PmrcFormCustomFields {
   cieeObservacoes: string;
 }
 
-export type PmrcPaletteId = 'navy' | 'grafite' | 'esmeralda' | 'bordo' | 'indigo';
+export type PmrcPaletteId = 'navy' | 'grafite' | 'esmeralda' | 'bordo' | 'indigo' | 'ambar' | 'custom';
 
 export interface PmrcPaletteSpec {
   id: PmrcPaletteId;
@@ -235,9 +236,21 @@ export const PMRC_PALETAS_INSTITUCIONAIS: PmrcPaletteSpec[] = [
     light: [238, 242, 255],
     border: [165, 180, 252],
   },
+  {
+    id: 'ambar',
+    nome: 'Ouro / Bronze Oficial',
+    hex: '#92400E',
+    primary: [146, 64, 14],
+    dark: [120, 53, 15],
+    light: [255, 251, 235],
+    border: [252, 211, 77],
+  },
 ];
 
 export type PmrcFontFamily = 'helvetica' | 'times' | 'courier';
+export type PmrcHeaderStyle = 'classico' | 'faixa_colorida' | 'minimalista';
+export type PmrcTextColorPreset = 'padrao' | 'preto' | 'azul_noturno';
+export type PmrcBorderStyle = 'nenhuma' | 'simples' | 'dupla';
 
 export interface PmrcTextReplacement {
   id: string;
@@ -255,12 +268,18 @@ export interface PmrcVisualOverrides {
   rodapeNotaCustom?: string;
   // Estilo Visual (preserva tabelas, quadros e estrutura)
   paletaCor?: PmrcPaletteId;
+  corPersonalizadaHex?: string;
+  corTexto?: PmrcTextColorPreset;
   fonteFamilia?: PmrcFontFamily;
+  escalaFonte?: number; // 0.92 | 1 | 1.08
+  estiloCabecalho?: PmrcHeaderStyle;
   ocultarBrasao?: boolean;
   ocultarBarraTopo?: boolean;
   foto3x4Modo?: 'auto' | 'forcar' | 'ocultar';
   bordaPagina?: boolean;
+  bordaEstilo?: PmrcBorderStyle;
   marcaDagua?: string;
+  carimboControle?: string;
   // Correções e reformulações cirúrgicas de trechos no PDF oficial
   substituicoesTexto?: PmrcTextReplacement[];
   // Cláusula / Observação institucional adicional ao final do documento
@@ -276,19 +295,61 @@ export function criarVisualOverridesPadrao(): PmrcVisualOverrides {
     departamentoLinhaCustom: '',
     rodapeNotaCustom: '',
     paletaCor: 'navy',
+    corPersonalizadaHex: '#1E3A8A',
+    corTexto: 'padrao',
     fonteFamilia: 'helvetica',
+    escalaFonte: 1,
+    estiloCabecalho: 'classico',
     ocultarBrasao: false,
     ocultarBarraTopo: false,
     foto3x4Modo: 'auto',
     bordaPagina: false,
+    bordaEstilo: 'nenhuma',
     marcaDagua: '',
+    carimboControle: '',
     substituicoesTexto: [],
     notaAdicionalTitulo: '',
     notaAdicionalCorpo: '',
   };
 }
 
-export function obterPaletaPmrc(id?: PmrcPaletteId): PmrcPaletteSpec {
+function parseHexRgb(hex?: string): [number, number, number] | null {
+  if (!hex) return null;
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function misturarRgb(
+  rgb: [number, number, number],
+  alvo: [number, number, number],
+  pesoAlvo: number
+): [number, number, number] {
+  const p = Math.max(0, Math.min(1, pesoAlvo));
+  return [
+    Math.round(rgb[0] * (1 - p) + alvo[0] * p),
+    Math.round(rgb[1] * (1 - p) + alvo[1] * p),
+    Math.round(rgb[2] * (1 - p) + alvo[2] * p),
+  ];
+}
+
+export function obterPaletaPmrc(id?: PmrcPaletteId, customHex?: string): PmrcPaletteSpec {
+  if (id === 'custom') {
+    const rgb = parseHexRgb(customHex) ?? [30, 58, 138];
+    return {
+      id: 'custom',
+      nome: 'Cor Personalizada',
+      hex: customHex?.trim() || '#1E3A8A',
+      primary: rgb,
+      dark: misturarRgb(rgb, [10, 15, 28], 0.35),
+      light: misturarRgb(rgb, [255, 255, 255], 0.91),
+      border: misturarRgb(rgb, [255, 255, 255], 0.55),
+    };
+  }
   return (
     PMRC_PALETAS_INSTITUCIONAIS.find((p) => p.id === id) ?? PMRC_PALETAS_INSTITUCIONAIS[0]
   );
@@ -302,10 +363,15 @@ export function temVisualOverridesAtivos(ov?: PmrcVisualOverrides | null): boole
   if (ov.departamentoLinhaCustom?.trim()) return true;
   if (ov.rodapeNotaCustom?.trim()) return true;
   if (ov.paletaCor && ov.paletaCor !== 'navy') return true;
+  if (ov.corTexto && ov.corTexto !== 'padrao') return true;
   if (ov.fonteFamilia && ov.fonteFamilia !== 'helvetica') return true;
+  if (ov.escalaFonte && Math.abs(ov.escalaFonte - 1) > 0.005) return true;
+  if (ov.estiloCabecalho && ov.estiloCabecalho !== 'classico') return true;
   if (ov.ocultarBrasao || ov.ocultarBarraTopo || ov.bordaPagina) return true;
+  if (ov.bordaEstilo && ov.bordaEstilo !== 'nenhuma') return true;
   if (ov.foto3x4Modo && ov.foto3x4Modo !== 'auto') return true;
   if (ov.marcaDagua?.trim()) return true;
+  if (ov.carimboControle?.trim()) return true;
   if (ov.notaAdicionalCorpo?.trim()) return true;
   if (ov.substituicoesTexto?.some((s) => s.ativo && s.de.trim().length > 0)) return true;
   return false;
@@ -326,43 +392,208 @@ export function aplicarSubstituicoesEmTexto(
   return resultado;
 }
 
-// Estado escopado e fila serializada para aplicar overrides visuais e de texto
-// em qualquer um dos 40 formulários oficiais sem alterar seu código ou design original.
+// =============================================================================
+// INTERCEPTOR NATIVO DE INSTÂNCIA jsPDF (via jsPDF.API.events 'initialized')
+// Corrige o fato de jsPDF criar setFillColor/setFont/text como own properties!
+// =============================================================================
+
 let activeOverrides: PmrcVisualOverrides | null = null;
 let activePhotoFallbackDataUrl: string | null = null;
 let renderQueue: Promise<unknown> = Promise.resolve();
+let hookInstalado = false;
 const docsAcabados = new WeakSet<jsPDF>();
+const docsInterceptados = new WeakSet<jsPDF>();
 
-function corIgual(
-  a: number | undefined,
-  b: number | undefined,
-  c: number | undefined,
-  ref: readonly [number, number, number]
+function corProxima(
+  r: number,
+  g: number,
+  b: number,
+  ref: readonly [number, number, number],
+  tolerancia = 4
 ): boolean {
-  return a === ref[0] && b === ref[1] && c === ref[2];
+  return (
+    Math.abs(r - ref[0]) <= tolerancia &&
+    Math.abs(g - ref[1]) <= tolerancia &&
+    Math.abs(b - ref[2]) <= tolerancia
+  );
+}
+
+function extrairRgbDosArgs(args: unknown[]): {
+  rgb: [number, number, number];
+  formato: 'tuple' | 'array' | 'hex';
+  extra: unknown[];
+} | null {
+  if (args.length === 0) return null;
+  if (typeof args[0] === 'string' && args[0].startsWith('#')) {
+    const parsed = parseHexRgb(args[0]);
+    if (parsed) return { rgb: parsed, formato: 'hex', extra: args.slice(1) };
+  }
+  if (Array.isArray(args[0]) && args[0].length >= 3) {
+    const a = args[0] as unknown[];
+    if (typeof a[0] === 'number' && typeof a[1] === 'number' && typeof a[2] === 'number') {
+      return { rgb: [a[0], a[1], a[2]], formato: 'array', extra: args.slice(1) };
+    }
+  }
+  if (
+    args.length >= 3 &&
+    typeof args[0] === 'number' &&
+    typeof args[1] === 'number' &&
+    typeof args[2] === 'number'
+  ) {
+    return { rgb: [args[0], args[1], args[2]], formato: 'tuple', extra: args.slice(3) };
+  }
+  return null;
 }
 
 function mapearCorInstitucional(
   args: unknown[],
-  paleta: PmrcPaletteSpec
+  paleta: PmrcPaletteSpec,
+  trocarPaleta: boolean,
+  corTexto?: PmrcTextColorPreset,
+  ehTexto = false
 ): unknown[] {
-  if (args.length < 3) return args;
-  const r = typeof args[0] === 'number' ? args[0] : undefined;
-  const g = typeof args[1] === 'number' ? args[1] : undefined;
-  const b = typeof args[2] === 'number' ? args[2] : undefined;
-  if (corIgual(r, g, b, PMRC_COLORS.navy)) {
-    return [paleta.primary[0], paleta.primary[1], paleta.primary[2], ...args.slice(3)];
+  const info = extrairRgbDosArgs(args);
+  if (!info) return args;
+  const [r, g, b] = info.rgb;
+
+  let novoRgb: [number, number, number] | null = null;
+
+  if (trocarPaleta) {
+    if (
+      corProxima(r, g, b, PMRC_COLORS.navy) ||
+      corProxima(r, g, b, [25, 39, 114]) ||
+      corProxima(r, g, b, [0, 32, 96]) ||
+      corProxima(r, g, b, [30, 64, 175])
+    ) {
+      novoRgb = paleta.primary;
+    } else if (corProxima(r, g, b, PMRC_COLORS.navyDark)) {
+      novoRgb = paleta.dark;
+    } else if (corProxima(r, g, b, PMRC_COLORS.navyLight)) {
+      novoRgb = paleta.light;
+    } else if (corProxima(r, g, b, PMRC_COLORS.navyBorder)) {
+      novoRgb = paleta.border;
+    }
   }
-  if (corIgual(r, g, b, PMRC_COLORS.navyDark)) {
-    return [paleta.dark[0], paleta.dark[1], paleta.dark[2], ...args.slice(3)];
+
+  if (!novoRgb && ehTexto && corTexto && corTexto !== 'padrao') {
+    if (corProxima(r, g, b, PMRC_COLORS.ink) || corProxima(r, g, b, [0, 0, 0])) {
+      novoRgb = corTexto === 'preto' ? [0, 0, 0] : [23, 37, 84];
+    }
   }
-  if (corIgual(r, g, b, PMRC_COLORS.navyLight)) {
-    return [paleta.light[0], paleta.light[1], paleta.light[2], ...args.slice(3)];
+
+  if (!novoRgb) return args;
+
+  if (info.formato === 'array') {
+    return [[novoRgb[0], novoRgb[1], novoRgb[2]], ...info.extra];
   }
-  if (corIgual(r, g, b, PMRC_COLORS.navyBorder)) {
-    return [paleta.border[0], paleta.border[1], paleta.border[2], ...args.slice(3)];
+  return [novoRgb[0], novoRgb[1], novoRgb[2], ...info.extra];
+}
+
+function instalarInterceptorNaInstancia(doc: jsPDF, overrides: PmrcVisualOverrides): void {
+  if (docsInterceptados.has(doc)) return;
+  docsInterceptados.add(doc);
+
+  const paleta = obterPaletaPmrc(overrides.paletaCor, overrides.corPersonalizadaHex);
+  const trocarPaleta = Boolean(overrides.paletaCor && overrides.paletaCor !== 'navy');
+  const corTexto = overrides.corTexto;
+  const trocarCorTexto = Boolean(corTexto && corTexto !== 'padrao');
+  const trocarFonte = Boolean(overrides.fonteFamilia && overrides.fonteFamilia !== 'helvetica');
+  const escalaFonte =
+    overrides.escalaFonte && Math.abs(overrides.escalaFonte - 1) > 0.005
+      ? Math.max(0.85, Math.min(1.15, overrides.escalaFonte))
+      : 1;
+  const subs = (overrides.substituicoesTexto || []).filter(
+    (s) => s.ativo && s.de.trim().length > 0
+  );
+
+  const inst = doc as unknown as Record<string, (...args: unknown[]) => unknown>;
+
+  if (subs.length > 0) {
+    const origSplit = inst.splitTextToSize.bind(doc);
+    inst.splitTextToSize = (text: unknown, maxLen: unknown, options?: unknown) => {
+      const mapped =
+        typeof text === 'string'
+          ? aplicarSubstituicoesEmTexto(text, subs)
+          : Array.isArray(text)
+            ? text.map((t) => (typeof t === 'string' ? aplicarSubstituicoesEmTexto(t, subs) : t))
+            : text;
+      return origSplit(mapped, maxLen, options);
+    };
+
+    const origText = inst.text.bind(doc);
+    inst.text = (text: unknown, ...rest: unknown[]) => {
+      const mapped =
+        typeof text === 'string'
+          ? aplicarSubstituicoesEmTexto(text, subs)
+          : Array.isArray(text)
+            ? text.map((t) => (typeof t === 'string' ? aplicarSubstituicoesEmTexto(t, subs) : t))
+            : text;
+      return origText(mapped, ...rest);
+    };
   }
-  return args;
+
+  if (trocarFonte && overrides.fonteFamilia) {
+    const fonteAlvo = overrides.fonteFamilia;
+    const origSetFont = inst.setFont.bind(doc);
+    inst.setFont = (fontName: unknown, fontStyle?: unknown, fontWeight?: unknown) => {
+      const nomeAtual = typeof fontName === 'string' ? fontName.toLowerCase() : '';
+      const finalName =
+        !nomeAtual || nomeAtual === 'helvetica' || nomeAtual === 'sans-serif'
+          ? fonteAlvo
+          : fontName;
+      return origSetFont(finalName, fontStyle, fontWeight);
+    };
+    // Aplica imediatamente como fonte ativa inicial do documento
+    origSetFont(fonteAlvo, 'normal');
+  }
+
+  if (escalaFonte !== 1) {
+    const origSetFontSize = inst.setFontSize.bind(doc);
+    inst.setFontSize = (size: unknown) => {
+      if (typeof size === 'number' && Number.isFinite(size)) {
+        return origSetFontSize(Number((size * escalaFonte).toFixed(2)));
+      }
+      return origSetFontSize(size);
+    };
+  }
+
+  if (trocarPaleta || trocarCorTexto) {
+    const origSetFill = inst.setFillColor.bind(doc);
+    inst.setFillColor = (...args: unknown[]) =>
+      origSetFill(...mapearCorInstitucional(args, paleta, trocarPaleta, corTexto, false));
+
+    const origSetDraw = inst.setDrawColor.bind(doc);
+    inst.setDrawColor = (...args: unknown[]) =>
+      origSetDraw(...mapearCorInstitucional(args, paleta, trocarPaleta, corTexto, false));
+
+    const origSetText = inst.setTextColor.bind(doc);
+    inst.setTextColor = (...args: unknown[]) =>
+      origSetText(...mapearCorInstitucional(args, paleta, trocarPaleta, corTexto, true));
+  }
+
+  const origOutput = inst.output.bind(doc);
+  inst.output = (...args: unknown[]) => {
+    if (!docsAcabados.has(doc)) {
+      aplicarAcabamentoPaginaVisual(doc, overrides);
+    }
+    return origOutput(...args);
+  };
+}
+
+function garantirHookGlobalJsPdf(): void {
+  if (hookInstalado) return;
+  hookInstalado = true;
+  const api = (jsPDF as unknown as { API?: { events?: unknown[] } }).API;
+  if (api && Array.isArray(api.events)) {
+    api.events.push([
+      'initialized',
+      function (this: jsPDF) {
+        if (activeOverrides && temVisualOverridesAtivos(activeOverrides)) {
+          instalarInterceptorNaInstancia(this, activeOverrides);
+        }
+      },
+    ]);
+  }
 }
 
 export async function executarComOverridesVisuais<T>(
@@ -370,104 +601,19 @@ export async function executarComOverridesVisuais<T>(
   fotoFallbackDataUrl: string | null | undefined,
   fn: () => Promise<T>
 ): Promise<T> {
+  garantirHookGlobalJsPdf();
   const tarefa = renderQueue.then(async () => {
     const ativo = temVisualOverridesAtivos(overrides);
     if (!ativo || !overrides) {
       return fn();
     }
 
-    const paleta = obterPaletaPmrc(overrides.paletaCor);
-    const trocarCor = Boolean(overrides.paletaCor && overrides.paletaCor !== 'navy');
-    const trocarFonte = Boolean(overrides.fonteFamilia && overrides.fonteFamilia !== 'helvetica');
-    const subs = (overrides.substituicoesTexto || []).filter(
-      (s) => s.ativo && s.de.trim().length > 0
-    );
-
-    const proto = jsPDF.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
-    const origText = proto.text;
-    const origSplit = proto.splitTextToSize;
-    const origSetFont = proto.setFont;
-    const origSetFill = proto.setFillColor;
-    const origSetDraw = proto.setDrawColor;
-    const origSetText = proto.setTextColor;
-    const origOutput = proto.output;
-
     activeOverrides = overrides;
     activePhotoFallbackDataUrl = fotoFallbackDataUrl ?? null;
-
-    if (subs.length > 0) {
-      proto.splitTextToSize = function (
-        this: jsPDF,
-        text: unknown,
-        maxLen: unknown,
-        options: unknown
-      ) {
-        const mapped =
-          typeof text === 'string'
-            ? aplicarSubstituicoesEmTexto(text, subs)
-            : Array.isArray(text)
-              ? text.map((t) => (typeof t === 'string' ? aplicarSubstituicoesEmTexto(t, subs) : t))
-              : text;
-        return origSplit.call(this, mapped, maxLen, options);
-      };
-
-      proto.text = function (this: jsPDF, text: unknown, ...rest: unknown[]) {
-        const mapped =
-          typeof text === 'string'
-            ? aplicarSubstituicoesEmTexto(text, subs)
-            : Array.isArray(text)
-              ? text.map((t) => (typeof t === 'string' ? aplicarSubstituicoesEmTexto(t, subs) : t))
-              : text;
-        return origText.call(this, mapped, ...rest);
-      };
-    }
-
-    if (trocarFonte && overrides.fonteFamilia) {
-      const fonteAlvo = overrides.fonteFamilia;
-      proto.setFont = function (
-        this: jsPDF,
-        fontName: unknown,
-        fontStyle?: unknown,
-        fontWeight?: unknown
-      ) {
-        const nomeAtual = typeof fontName === 'string' ? fontName.toLowerCase() : '';
-        const finalName =
-          !nomeAtual || nomeAtual === 'helvetica' || nomeAtual === 'sans-serif'
-            ? fonteAlvo
-            : fontName;
-        return origSetFont.call(this, finalName, fontStyle, fontWeight);
-      };
-    }
-
-    if (trocarCor) {
-      proto.setFillColor = function (this: jsPDF, ...args: unknown[]) {
-        return origSetFill.apply(this, mapearCorInstitucional(args, paleta));
-      };
-      proto.setDrawColor = function (this: jsPDF, ...args: unknown[]) {
-        return origSetDraw.apply(this, mapearCorInstitucional(args, paleta));
-      };
-      proto.setTextColor = function (this: jsPDF, ...args: unknown[]) {
-        return origSetText.apply(this, mapearCorInstitucional(args, paleta));
-      };
-    }
-
-    proto.output = function (this: jsPDF, ...args: unknown[]) {
-      if (!docsAcabados.has(this) && activeOverrides) {
-        aplicarAcabamentoPaginaVisual(this, activeOverrides);
-      }
-      return origOutput.apply(this, args);
-    };
 
     try {
       return await fn();
     } finally {
-      proto.text = origText;
-      proto.splitTextToSize = origSplit;
-      proto.setFont = origSetFont;
-      proto.setFillColor = origSetFill;
-      proto.setDrawColor = origSetDraw;
-      proto.setTextColor = origSetText;
-      proto.output = origOutput;
       activeOverrides = null;
       activePhotoFallbackDataUrl = null;
     }
@@ -481,12 +627,13 @@ export function desenharBlocoNotaAdicional(
   doc: jsPDF,
   titulo: string,
   corpo: string,
-  paletaId?: PmrcPaletteId
+  paletaId?: PmrcPaletteId,
+  customHex?: string
 ): void {
   const textoLimpo = corpo.trim();
   if (!textoLimpo) return;
 
-  const paleta = obterPaletaPmrc(paletaId);
+  const paleta = obterPaletaPmrc(paletaId, customHex);
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const boxW = pageWidth - 30;
@@ -506,8 +653,6 @@ export function desenharBlocoNotaAdicional(
   }
   const boxH = 12 + linhas.length * 4.2 + 4;
 
-  // Para evitar sobrepor assinaturas já desenhadas na última página,
-  // insere o aditivo em bloco dedicado no rodapé livre ou em nova página limpa.
   doc.addPage();
   const y = 22;
 
@@ -551,27 +696,73 @@ export function aplicarAcabamentoPaginaVisual(
   docsAcabados.add(doc);
   if (!overrides) return;
 
-  const paleta = obterPaletaPmrc(overrides.paletaCor);
+  const paleta = obterPaletaPmrc(overrides.paletaCor, overrides.corPersonalizadaHex);
   const total = doc.getNumberOfPages();
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const marca = overrides.marcaDagua?.trim();
+  const carimbo = overrides.carimboControle?.trim();
+  const bordaEstilo: PmrcBorderStyle =
+    overrides.bordaEstilo && overrides.bordaEstilo !== 'nenhuma'
+      ? overrides.bordaEstilo
+      : overrides.bordaPagina
+        ? 'simples'
+        : 'nenhuma';
 
   for (let i = 1; i <= total; i++) {
     doc.setPage(i);
-    if (overrides.bordaPagina) {
+
+    // Moldura institucional simples ou dupla solene
+    if (bordaEstilo === 'simples') {
       doc.setDrawColor(...paleta.border);
       doc.setLineWidth(0.35);
       doc.rect(8, 8, pageWidth - 16, pageHeight - 16, 'S');
+    } else if (bordaEstilo === 'dupla') {
+      doc.setDrawColor(...paleta.primary);
+      doc.setLineWidth(0.55);
+      doc.rect(7.2, 7.2, pageWidth - 14.4, pageHeight - 14.4, 'S');
+      doc.setDrawColor(...paleta.border);
+      doc.setLineWidth(0.25);
+      doc.rect(9.0, 9.0, pageWidth - 18.0, pageHeight - 18.0, 'S');
     }
+
+    // Marca d'água diagonal com transparência real via GState (nunca tampa o texto!)
     if (marca) {
+      const hasGState =
+        typeof (doc as unknown as { GState?: new (opts: { opacity: number }) => unknown }).GState ===
+          'function' && typeof doc.saveGraphicsState === 'function';
+      if (hasGState) {
+        doc.saveGraphicsState();
+        const GStateCtor = (doc as unknown as { GState: new (opts: { opacity: number }) => unknown })
+          .GState;
+        doc.setGState(new GStateCtor({ opacity: 0.13 }));
+      }
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(42);
-      doc.setTextColor(226, 232, 240);
+      doc.setFontSize(44);
+      doc.setTextColor(...paleta.primary);
       doc.text(marca.toUpperCase(), pageWidth / 2, pageHeight / 2 + 12, {
         align: 'center',
         angle: 35,
       });
+      if (hasGState) {
+        doc.restoreGraphicsState();
+      }
+    }
+
+    // Carimbo / selo institucional de controle no canto inferior direito (acima do rodapé)
+    if (carimbo) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.8);
+      const label = carimbo.toUpperCase();
+      const stampW = Math.min(72, doc.getTextWidth(label) + 7);
+      const sx = pageWidth - 15 - stampW;
+      const sy = pageHeight - 21.5;
+      doc.setFillColor(...paleta.light);
+      doc.setDrawColor(...paleta.primary);
+      doc.setLineWidth(0.35);
+      doc.roundedRect(sx, sy, stampW, 5.8, 1, 1, 'FD');
+      doc.setTextColor(...paleta.dark);
+      doc.text(label, sx + stampW / 2, sy + 4, { align: 'center' });
     }
   }
 }
@@ -651,6 +842,7 @@ export function criarCamposPadraoPmrc(
     anoCompetencia: agora.getFullYear(),
     filtroSecretariaEstagio: '',
     filtroSupervisorEstagio: '',
+    filtroStatusEstagio: 'ativo',
     valorTaxaCieeUnitario: estParam?.valorTaxaCiee ?? 61.57,
     mascararCpfLgpd: true,
     incluirFotoDrive: true,
@@ -836,8 +1028,13 @@ export async function desenharCabecalhoInstitucional(
     opts.departamentoLinha ||
     'Secretaria Municipal de Administração • Divisão de Recursos Humanos';
 
-  // Barra superior institucional sutil
-  if (!ov?.ocultarBarraTopo) {
+  const estiloCab: PmrcHeaderStyle = ov?.estiloCabecalho || 'classico';
+
+  // Barra superior institucional ou fundo de faixa colorida
+  if (estiloCab === 'faixa_colorida') {
+    doc.setFillColor(...PMRC_COLORS.navy);
+    doc.rect(0, 0, pageWidth, compact ? 31 : 36, 'F');
+  } else if (estiloCab === 'classico' && !ov?.ocultarBarraTopo) {
     doc.setFillColor(...PMRC_COLORS.navy);
     doc.rect(0, 0, pageWidth, 3.2, 'F');
   }
@@ -857,38 +1054,39 @@ export async function desenharCabecalhoInstitucional(
   const textStartX = ov?.ocultarBrasao ? 15 : 15 + brasaoW + 4.5;
   const rightLimitX = exibirFotoEfetivo ? pageWidth - 44 : pageWidth - 15;
   const maxHeaderW = rightLimitX - textStartX;
+  const naFaixaEscura = estiloCab === 'faixa_colorida';
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(compact ? 7.5 : 8);
-  doc.setTextColor(...PMRC_COLORS.navy);
+  doc.setTextColor(...(naFaixaEscura ? PMRC_COLORS.navyBorder : PMRC_COLORS.navy));
   doc.text('ESTADO DO RIO DE JANEIRO', textStartX, topY + 3.5);
 
   doc.setFontSize(compact ? 10.5 : 11.5);
-  doc.setTextColor(...PMRC_COLORS.ink);
+  doc.setTextColor(...(naFaixaEscura ? PMRC_COLORS.white : PMRC_COLORS.ink));
   doc.text(orgaoNome, textStartX, topY + (compact ? 8 : 9));
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(compact ? 8 : 8.5);
-  doc.setTextColor(...PMRC_COLORS.slate);
+  doc.setTextColor(...(naFaixaEscura ? PMRC_COLORS.navyLight : PMRC_COLORS.slate));
   const deptoLines = doc.splitTextToSize(depto, maxHeaderW);
   doc.text(deptoLines[0] || depto, textStartX, topY + (compact ? 12.2 : 14));
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
-  doc.setTextColor(...PMRC_COLORS.muted);
+  doc.setTextColor(...(naFaixaEscura ? PMRC_COLORS.border : PMRC_COLORS.muted));
   const endLines = doc.splitTextToSize(`CNPJ: ${cnpj}  |  ${endereco}`, maxHeaderW);
   doc.text(endLines[0] || '', textStartX, topY + (compact ? 16.2 : 18.5));
 
   // Etiqueta de código no canto superior direito (se não houver foto 3x4)
   if (etiquetaEfetiva && !exibirFotoEfetivo) {
-    doc.setFillColor(...PMRC_COLORS.navyLight);
+    doc.setFillColor(...(naFaixaEscura ? PMRC_COLORS.navyDark : PMRC_COLORS.navyLight));
     doc.setDrawColor(...PMRC_COLORS.navyBorder);
     doc.setLineWidth(0.25);
     const badgeW = Math.min(54, doc.getTextWidth(etiquetaEfetiva) + 8);
     doc.roundedRect(pageWidth - 15 - badgeW, topY + 1, badgeW, 6.2, 1.5, 1.5, 'FD');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7);
-    doc.setTextColor(...PMRC_COLORS.navy);
+    doc.setTextColor(...(naFaixaEscura ? PMRC_COLORS.white : PMRC_COLORS.navy));
     doc.text(etiquetaEfetiva, pageWidth - 15 - badgeW / 2, topY + 5.1, { align: 'center' });
   }
 
@@ -923,18 +1121,24 @@ export async function desenharCabecalhoInstitucional(
     }
   }
 
-  // Linha divisória dupla institucional
+  // Linha divisória institucional (suprimida na faixa colorida, fina no minimalista)
   const lineY = topY + (compact ? 20.5 : 24.5);
   const lineEndX = exibirFotoEfetivo ? pageWidth - 43 : pageWidth - 15;
-  doc.setDrawColor(...PMRC_COLORS.navy);
-  doc.setLineWidth(0.65);
-  doc.line(15, lineY, lineEndX, lineY);
-  doc.setDrawColor(...PMRC_COLORS.border);
-  doc.setLineWidth(0.2);
-  doc.line(15, lineY + 1.1, lineEndX, lineY + 1.1);
+  if (estiloCab === 'classico') {
+    doc.setDrawColor(...PMRC_COLORS.navy);
+    doc.setLineWidth(0.65);
+    doc.line(15, lineY, lineEndX, lineY);
+    doc.setDrawColor(...PMRC_COLORS.border);
+    doc.setLineWidth(0.2);
+    doc.line(15, lineY + 1.1, lineEndX, lineY + 1.1);
+  } else if (estiloCab === 'minimalista') {
+    doc.setDrawColor(...PMRC_COLORS.border);
+    doc.setLineWidth(0.35);
+    doc.line(15, lineY, lineEndX, lineY);
+  }
 
   // Faixa de Título do Documento
-  let curY = lineY + (compact ? 6.5 : 8.5);
+  let curY = lineY + (estiloCab === 'faixa_colorida' ? (compact ? 9 : 11) : compact ? 6.5 : 8.5);
   const titleMaxW = exibirFotoEfetivo ? pageWidth - 62 : pageWidth - 32;
   const titleCenterX = exibirFotoEfetivo ? 15 + titleMaxW / 2 : pageWidth / 2;
 
@@ -1230,7 +1434,8 @@ export function aplicarRodapeInstitucional(doc: jsPDF, dataIso: string, notaExtr
       doc,
       ov.notaAdicionalTitulo || 'OBSERVAÇÕES E CLÁUSULAS COMPLEMENTARES',
       ov.notaAdicionalCorpo,
-      ov.paletaCor
+      ov.paletaCor,
+      ov.corPersonalizadaHex
     );
   }
 

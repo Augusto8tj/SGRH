@@ -78,6 +78,7 @@ import {
   interpretarTemplateAvancado,
   serializarTemplateAvancado,
   type PmrcCustomFormBlueprint,
+  type PmrcSavedTemplatePayload,
   type PmrcStarterId,
 } from '../services/pmrcCustomFormEngine.ts';
 import {
@@ -94,6 +95,7 @@ import { DocumentSmartSelector } from './DocumentSmartSelector.tsx';
 import {
   DocumentAdvancedEditor,
   type AdvancedEditorMode,
+  type QuickRecordOption,
 } from './DocumentAdvancedEditor.tsx';
 import { formatarMoedaBRL } from '../services/domainRules.ts';
 
@@ -346,7 +348,7 @@ export function DocumentStudioPanel({
 
     if (precisaEstagios && !estagiosCarregados) {
       setEstagiosCarregados(true);
-      void Promise.all([listarEstagiarios(400), listarTutores(150), listarFolhasEstagio(36)])
+      void Promise.all([listarEstagiarios(5000), listarTutores(1000), listarFolhasEstagio(120)])
         .then(([ests, tuts, fls]) => {
           setEstagiarios(ests);
           setTutores(tuts);
@@ -440,21 +442,43 @@ export function DocumentStudioPanel({
       .catch(() => setFrequenciasApenado([]));
   }, [apenadoId, specAtual.targetMode]);
 
-  // Carrega lançamentos da Folha de Estágio para a competência selecionada
-  const folhaSelecionada = useMemo(() => {
-    const comp = `${custom.anoCompetencia}-${String(custom.mesCompetencia).padStart(2, '0')}`;
-    return folhas.find((f) => f.competencia === comp) ?? null;
+  // Carrega lançamentos da(s) Folha(s) de Estágio para a competência selecionada (suporta Todos os meses = 0 e Todos os anos = 0)
+  const folhasFiltradasCompetencia = useMemo(() => {
+    return folhas.filter((f) => {
+      if (custom.anoCompetencia > 0 && f.ano !== custom.anoCompetencia) return false;
+      if (custom.mesCompetencia > 0 && f.mes !== custom.mesCompetencia) return false;
+      return true;
+    });
   }, [folhas, custom.anoCompetencia, custom.mesCompetencia]);
 
+  const folhaSelecionada = useMemo(
+    () => folhasFiltradasCompetencia[0] ?? null,
+    [folhasFiltradasCompetencia]
+  );
+
+  const idsFolhasKey = useMemo(
+    () => folhasFiltradasCompetencia.map((f) => f.id || '').filter(Boolean).join('|'),
+    [folhasFiltradasCompetencia]
+  );
+
   useEffect(() => {
-    if (!folhaSelecionada?.id) {
+    const ids = idsFolhasKey ? idsFolhasKey.split('|') : [];
+    if (ids.length === 0) {
       setLancamentosFolha([]);
       return;
     }
-    void listarLancamentosFolha(folhaSelecionada.id)
-      .then(setLancamentosFolha)
-      .catch(() => setLancamentosFolha([]));
-  }, [folhaSelecionada?.id]);
+    let cancelado = false;
+    Promise.all(ids.map((id) => listarLancamentosFolha(id).catch(() => [])))
+      .then((listas) => {
+        if (!cancelado) setLancamentosFolha(listas.flat());
+      })
+      .catch(() => {
+        if (!cancelado) setLancamentosFolha([]);
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, [idsFolhasKey]);
 
   // Candidato ativo e foto 3x4 do Google Drive (para checklists)
   const candidatoSelecionado = useMemo(
@@ -619,6 +643,7 @@ export function DocumentStudioPanel({
   function handleSelecionarFormularioOficial(novoFormId: PmrcFormId) {
     setUsandoFormularioBlocos(false);
     setModeloSalvoAtivoId(null);
+    setTextoOriginalOficial('');
     setVisualOverrides(criarVisualOverridesPadrao());
     setFormId(novoFormId);
   }
@@ -702,6 +727,7 @@ export function DocumentStudioPanel({
 
     if (parsed.modo === 'variante_oficial') {
       setUsandoFormularioBlocos(false);
+      setTextoOriginalOficial('');
       setFormId(parsed.baseFormId);
       setVisualOverrides({ ...criarVisualOverridesPadrao(), ...parsed.overrides });
       setEditorMode('oficial');
@@ -715,6 +741,86 @@ export function DocumentStudioPanel({
       onNotify('info', `Formulário personalizado "${modelo.titulo}" carregado.`);
     }
   }
+
+  function handleImportarTemplateJson(payload: PmrcSavedTemplatePayload) {
+    setModeloSalvoAtivoId(null);
+    if (payload.modo === 'variante_oficial') {
+      setUsandoFormularioBlocos(false);
+      setTextoOriginalOficial('');
+      setFormId(payload.baseFormId);
+      setVisualOverrides({ ...criarVisualOverridesPadrao(), ...payload.overrides });
+      setEditorMode('oficial');
+      onNotify('sucesso', `Variante "${payload.nomeModelo}" importada com sucesso.`);
+    } else {
+      setBlueprintAtivo(payload);
+      setUsandoFormularioBlocos(true);
+      setEditorMode('blocos');
+      onNotify('sucesso', `Formulário "${payload.nomeModelo}" importado com sucesso.`);
+    }
+  }
+
+  // Opções para o Seletor Rápido de Registro Ativo dentro do Editor Avançado
+  const quickRecordProps = useMemo((): {
+    rotulo?: string;
+    opcoes?: QuickRecordOption[];
+    ativoId?: string;
+    onTrocar?: (id: string) => void;
+  } => {
+    const modoAlvo = usandoFormularioBlocos ? blueprintAtivo.targetMode : specAtual.targetMode;
+    if (modoAlvo === 'candidato_unico') {
+      return {
+        rotulo: 'Candidato',
+        opcoes: candidatos
+          .filter((c) => Boolean(c.id))
+          .slice(0, 120)
+          .map((c) => ({
+            id: c.id!,
+            label: `${c.nome}${c.cargoNome ? ` — ${c.cargoNome}` : ''}`,
+          })),
+        ativoId: candidatoId,
+        onTrocar: setCandidatoId,
+      };
+    }
+    if (modoAlvo === 'estagiario_unico') {
+      return {
+        rotulo: 'Estagiário',
+        opcoes: estagiarios
+          .filter((e) => Boolean(e.id))
+          .slice(0, 120)
+          .map((e) => ({
+            id: e.id!,
+            label: `${e.nome}${e.secretaria ? ` — ${e.secretaria}` : ''}`,
+          })),
+        ativoId: estagiarioId,
+        onTrocar: setEstagiarioId,
+      };
+    }
+    if (modoAlvo === 'apenado_unico') {
+      return {
+        rotulo: 'Prestador',
+        opcoes: apenados
+          .filter((a) => Boolean(a.id))
+          .slice(0, 120)
+          .map((a) => ({
+            id: a.id!,
+            label: `${a.nome}${a.processoJudicial ? ` (${a.processoJudicial})` : ''}`,
+          })),
+        ativoId: apenadoId,
+        onTrocar: setApenadoId,
+      };
+    }
+    return {};
+  }, [
+    usandoFormularioBlocos,
+    blueprintAtivo.targetMode,
+    specAtual.targetMode,
+    candidatos,
+    candidatoId,
+    estagiarios,
+    estagiarioId,
+    apenados,
+    apenadoId,
+  ]);
 
   async function handleSalvarVarianteOficial(meta: {
     nome: string;
@@ -893,7 +999,9 @@ export function DocumentStudioPanel({
     } else if (target === 'candidatos_lote') {
       alvoId = `LOTE${candidatosDoLote.length}`;
     } else if (target === 'estagiarios_relatorio') {
-      alvoId = `${custom.anoCompetencia}${String(custom.mesCompetencia).padStart(2, '0')}`;
+      const anoSlug = custom.anoCompetencia > 0 ? String(custom.anoCompetencia) : 'TODOS';
+      const mesSlug = custom.mesCompetencia > 0 ? String(custom.mesCompetencia).padStart(2, '0') : 'ALL';
+      alvoId = `${anoSlug}${mesSlug}`;
     }
     const baseSlug = usandoFormularioBlocos
       ? `CUSTOM-${sanitizarNomeArquivo(blueprintAtivo.nomeModelo || 'FORM').slice(0, 22)}`
@@ -1018,17 +1126,33 @@ export function DocumentStudioPanel({
         !estagiosCarregados
       ) {
         const [ests, tuts, fls] = await Promise.all([
-          listarEstagiarios(400),
-          listarTutores(150),
-          listarFolhasEstagio(36),
+          listarEstagiarios(5000),
+          listarTutores(1000),
+          listarFolhasEstagio(120),
         ]);
         setEstagiarios(ests);
         setTutores(tuts);
         setFolhas(fls);
         setEstagiosCarregados(true);
-        const comp = `${custom.anoCompetencia}-${String(custom.mesCompetencia).padStart(2, '0')}`;
-        const fl = fls.find((f) => f.competencia === comp) ?? fls[0] ?? null;
-        const lancs = fl?.id ? await listarLancamentosFolha(fl.id) : [];
+        const flsMatch = fls.filter((f) => {
+          if (custom.anoCompetencia > 0 && f.ano !== custom.anoCompetencia) return false;
+          if (custom.mesCompetencia > 0 && f.mes !== custom.mesCompetencia) return false;
+          return true;
+        });
+        const fl = flsMatch[0] ?? fls[0] ?? null;
+        const lancs =
+          flsMatch.length > 1
+            ? (
+                await Promise.all(
+                  flsMatch
+                    .map((f) => f.id)
+                    .filter((id): id is string => Boolean(id))
+                    .map((id) => listarLancamentosFolha(id).catch(() => []))
+                )
+              ).flat()
+            : fl?.id
+              ? await listarLancamentosFolha(fl.id)
+              : [];
         setLancamentosFolha(lancs);
         const estAlvo =
           (estagiarioId ? ests.find((e) => e.id === estagiarioId) : null) ??
@@ -1227,6 +1351,7 @@ export function DocumentStudioPanel({
               mode={editorMode}
               onChangeMode={handleAlterarModoEditor}
               onClose={() => setEditorAberto(false)}
+              formIdOficial={formId}
               tituloFormularioOficial={specAtual.titulo}
               textoOriginalOficial={textoOriginalOficial || docAtual?.textoSei || ''}
               overrides={visualOverrides}
@@ -1241,11 +1366,16 @@ export function DocumentStudioPanel({
               onChangeBlueprint={setBlueprintAtivo}
               onAplicarStarter={handleAplicarStarter}
               onSalvarFormularioBlocos={handleSalvarFormularioBlocos}
+              onImportarTemplateJson={handleImportarTemplateJson}
               modeloSalvoAtivoId={modeloSalvoAtivoId}
               modelosSalvos={modelosSalvos}
               onAbrirModeloSalvo={(m) => handleAbrirModeloSalvo(m, true)}
               onExcluirModeloSalvo={handleExcluirModeloSalvo}
               salvandoModelo={salvandoModelo}
+              registroAtivoRotulo={quickRecordProps.rotulo}
+              opcoesRegistro={quickRecordProps.opcoes}
+              registroAtivoId={quickRecordProps.ativoId}
+              onTrocarRegistro={quickRecordProps.onTrocar}
             />
           ) : (
             <>
