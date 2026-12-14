@@ -101,9 +101,9 @@ const SECOES_MANUAL: SecaoManual[] = [
         texto: 'Visão consolidada dos indicadores de RH e alertas prioritários do mês.',
       },
       {
-        alvo: 'nav-cargos_pleitos',
-        titulo: 'Cargos e Pleitos',
-        texto: 'Consulte o quadro de vagas e o Saldo Futuro antes de convocar candidatos.',
+        alvo: 'nav-convocacoes',
+        titulo: 'Convocações e Processos / Pleitos',
+        texto: 'Acompanhe solicitações das secretarias, saldo de vagas e execute convocações no mesmo lugar.',
       },
       {
         alvo: 'nav-importador',
@@ -197,7 +197,7 @@ const SECOES_MANUAL: SecaoManual[] = [
       },
     ],
     dicaOuro:
-      'Use Cargos e Pleitos para conferir o Saldo Futuro de vagas antes de abrir novos lotes de convocação.',
+      'Use Configurações → Cargos & Vagas e Convocações → Processos / Pleitos para conferir o Saldo Futuro antes de abrir novos lotes.',
     passosTour: [
       {
         alvo: 'nav-concursos',
@@ -205,9 +205,9 @@ const SECOES_MANUAL: SecaoManual[] = [
         texto: 'Consulte candidatos, fotos 3x4 automáticas do Drive do RH e registre posses.',
       },
       {
-        alvo: 'nav-cargos_pleitos',
-        titulo: 'Conferir Saldo Futuro',
-        texto: 'Verifique vagas livres e pleitos antes de liberar novas nomeações.',
+        alvo: 'nav-configuracoes',
+        titulo: 'Tabela Cargos & Vagas',
+        texto: 'Consulte e edite o quadro de vagas e o saldo futuro em Configurações → Cargos & Vagas.',
       },
     ],
   },

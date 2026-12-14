@@ -1201,3 +1201,69 @@ export async function baixarFotoDriveDataUrlGas(
   return res.dataUrl || null;
 }
 
+export async function enviarFotoDriveGas(params: {
+  folderId?: string;
+  fileName: string;
+  mimeType: string;
+  imageBase64: string;
+  replaceFileId?: string;
+  referencia?: string;
+}): Promise<{
+  file: GasDriveFotoEntry;
+  dataUrl: string;
+  folderName?: string;
+  replacedFileId?: string;
+}> {
+  const res = await postGasWithRetry<
+    GasResponseBase & {
+      file?: GasDriveFotoEntry;
+      dataUrl?: string;
+      folderName?: string;
+      replacedFileId?: string;
+    }
+  >(
+    {
+      action: 'ENVIAR_FOTO_DRIVE',
+      folderId: params.folderId || '',
+      fileName: params.fileName,
+      mimeType: params.mimeType,
+      imageBase64: params.imageBase64,
+      replaceFileId: params.replaceFileId || '',
+      referencia: params.referencia || '',
+    },
+    { timeoutMs: 32000, retries: 0 }
+  );
+  if (!res.file) {
+    throw new Error('O Apps Script não retornou os dados da foto enviada.');
+  }
+  return {
+    file: res.file,
+    dataUrl: res.dataUrl || `data:${params.mimeType};base64,${params.imageBase64}`,
+    folderName: res.folderName,
+    replacedFileId: res.replacedFileId || undefined,
+  };
+}
+
+export async function excluirFotoDriveGas(params: {
+  fileId: string;
+  folderId?: string;
+  referencia?: string;
+}): Promise<{ deletedFileId: string; fileName: string }> {
+  const res = await postGasWithRetry<
+    GasResponseBase & { deletedFileId?: string; fileName?: string }
+  >(
+    {
+      action: 'EXCLUIR_FOTO_DRIVE',
+      fileId: params.fileId,
+      folderId: params.folderId || '',
+      referencia: params.referencia || '',
+    },
+    { timeoutMs: 25000, retries: 0 }
+  );
+  return {
+    deletedFileId: res.deletedFileId || params.fileId,
+    fileName: res.fileName || '',
+  };
+}
+
+

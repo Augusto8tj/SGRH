@@ -13,6 +13,8 @@ import {
 import {
   baixarFotoDriveDataUrlGas,
   buscarFotosCandidatosDriveGas,
+  enviarFotoDriveGas,
+  excluirFotoDriveGas,
   extrairMensagemErroAmigavel,
   getCurrentUser,
   getSessionToken,
@@ -145,6 +147,21 @@ interface DrivePhotosContextValue {
   obterUrlFotoEmCache: (entry?: DriveFotoEntry) => string | null;
   falhouDownloadFoto: (entry?: DriveFotoEntry) => boolean;
   precarregarVizinhos: (candidatos: CandidatoFotoRef[]) => () => void;
+  enviarFotoCandidatoDrive: (params: {
+    candidato: CandidatoFotoRef;
+    fileName: string;
+    mimeType: string;
+    imageBase64: string;
+    replaceFileId?: string;
+    referencia?: string;
+    slot?: 'retrato' | 'frente' | 'verso';
+  }) => Promise<{ entry: DriveFotoEntry; dataUrl: string; resolvidas: FotosCandidatoDriveResolvidas }>;
+  excluirFotoCandidatoDrive: (params: {
+    candidato: CandidatoFotoRef;
+    fileId: string;
+    referencia?: string;
+    slot?: 'retrato' | 'frente' | 'verso';
+  }) => Promise<FotosCandidatoDriveResolvidas>;
 }
 
 const DrivePhotosContext = createContext<DrivePhotosContextValue | null>(null);
@@ -615,6 +632,137 @@ export function DrivePhotosProvider({ children }: { children: React.ReactNode })
     [buscarFotosCandidato, obterUrlFoto]
   );
 
+  const enviarFotoCandidatoDrive = useCallback(
+    async (params: {
+      candidato: CandidatoFotoRef;
+      fileName: string;
+      mimeType: string;
+      imageBase64: string;
+      replaceFileId?: string;
+      referencia?: string;
+      slot?: 'retrato' | 'frente' | 'verso';
+    }): Promise<{
+      entry: DriveFotoEntry;
+      dataUrl: string;
+      resolvidas: FotosCandidatoDriveResolvidas;
+    }> => {
+      const infoAtual = folderInfoRef.current;
+      if (!getSessionToken() || !infoAtual) {
+        throw new Error('Conecte a pasta de fotos do Google Drive antes de enviar a imagem.');
+      }
+
+      const res = await enviarFotoDriveGas({
+        folderId: infoAtual.folderId,
+        fileName: params.fileName,
+        mimeType: params.mimeType,
+        imageBase64: params.imageBase64,
+        replaceFileId: params.replaceFileId,
+        referencia: params.referencia || params.candidato.nome,
+      });
+
+      const entry: DriveFotoEntry = {
+        id: res.file.id,
+        key: res.file.key || res.file.id,
+        fileName: res.file.fileName,
+        mimeType: res.file.mimeType || params.mimeType,
+        size: res.file.size,
+        webViewLink: res.file.webViewLink,
+      };
+
+      if (params.replaceFileId) {
+        imageDataUrlCacheRef.current.delete(params.replaceFileId);
+        failedImageKeysRef.current.delete(params.replaceFileId);
+      }
+
+      if (imageDataUrlCacheRef.current.size >= MAX_IMAGE_CACHE) {
+        const oldest = imageDataUrlCacheRef.current.keys().next().value;
+        if (oldest) imageDataUrlCacheRef.current.delete(oldest);
+      }
+      imageDataUrlCacheRef.current.set(entry.key, res.dataUrl);
+      failedImageKeysRef.current.delete(entry.key);
+
+      const slot = params.slot || 'retrato';
+      const chaveAntiga = gerarChaveCacheCandidato(params.candidato);
+      const candidatoComNovoArquivo: CandidatoFotoRef =
+        slot === 'retrato'
+          ? { ...params.candidato, fotoArquivo: entry.fileName }
+          : slot === 'frente'
+            ? { ...params.candidato, fotoDocFrente: entry.fileName }
+            : { ...params.candidato, fotoDocVerso: entry.fileName };
+      const chaveNova = gerarChaveCacheCandidato(candidatoComNovoArquivo);
+
+      const existente = candidateCacheRef.current.get(chaveAntiga);
+      const atualizado: FotosCandidatoDriveResolvidas = {
+        retrato: slot === 'retrato' ? entry : existente?.retrato,
+        docFrente: slot === 'frente' ? entry : existente?.docFrente,
+        docVerso: slot === 'verso' ? entry : existente?.docVerso,
+        chavesBuscadas: listarChavesBuscadasCandidato(candidatoComNovoArquivo),
+        buscadoEm: Date.now(),
+        completo: true,
+      };
+
+      candidateCacheRef.current.set(chaveAntiga, atualizado);
+      if (chaveNova !== chaveAntiga) {
+        candidateCacheRef.current.set(chaveNova, atualizado);
+      }
+      setCacheVersion((v) => v + 1);
+
+      return { entry, dataUrl: res.dataUrl, resolvidas: atualizado };
+    },
+    []
+  );
+
+  const excluirFotoCandidatoDrive = useCallback(
+    async (params: {
+      candidato: CandidatoFotoRef;
+      fileId: string;
+      referencia?: string;
+      slot?: 'retrato' | 'frente' | 'verso';
+    }): Promise<FotosCandidatoDriveResolvidas> => {
+      const infoAtual = folderInfoRef.current;
+      if (!getSessionToken() || !infoAtual) {
+        throw new Error('Conecte a pasta de fotos do Google Drive antes de apagar a imagem.');
+      }
+
+      await excluirFotoDriveGas({
+        fileId: params.fileId,
+        folderId: infoAtual.folderId,
+        referencia: params.referencia || params.candidato.nome,
+      });
+
+      imageDataUrlCacheRef.current.delete(params.fileId);
+      failedImageKeysRef.current.delete(params.fileId);
+
+      const slot = params.slot || 'retrato';
+      const chaveAntiga = gerarChaveCacheCandidato(params.candidato);
+      const candidatoLimpo: CandidatoFotoRef =
+        slot === 'retrato'
+          ? { ...params.candidato, fotoArquivo: undefined }
+          : slot === 'frente'
+            ? { ...params.candidato, fotoDocFrente: undefined }
+            : { ...params.candidato, fotoDocVerso: undefined };
+      const chaveNova = gerarChaveCacheCandidato(candidatoLimpo);
+
+      const existente = candidateCacheRef.current.get(chaveAntiga);
+      const atualizado: FotosCandidatoDriveResolvidas = {
+        retrato: slot === 'retrato' ? undefined : existente?.retrato,
+        docFrente: slot === 'frente' ? undefined : existente?.docFrente,
+        docVerso: slot === 'verso' ? undefined : existente?.docVerso,
+        chavesBuscadas: listarChavesBuscadasCandidato(candidatoLimpo),
+        buscadoEm: Date.now(),
+        completo: true,
+      };
+
+      candidateCacheRef.current.set(chaveAntiga, atualizado);
+      if (chaveNova !== chaveAntiga) {
+        candidateCacheRef.current.set(chaveNova, atualizado);
+      }
+      setCacheVersion((v) => v + 1);
+      return atualizado;
+    },
+    []
+  );
+
   const conectado = Boolean(sessaoAtiva && folderInfo && !pausadoManual);
 
   return (
@@ -640,6 +788,8 @@ export function DrivePhotosProvider({ children }: { children: React.ReactNode })
         obterUrlFotoEmCache,
         falhouDownloadFoto,
         precarregarVizinhos,
+        enviarFotoCandidatoDrive,
+        excluirFotoCandidatoDrive,
       }}
     >
       {children}

@@ -29,11 +29,17 @@ import {
 } from 'lucide-react';
 import type {
   ConfiguracaoRH,
+  ContratoEstagio,
   Estagiario,
   FolhaEstagio,
   LancamentoFolhaEstagio,
   TutorEstagio,
 } from '../types/database.ts';
+import {
+  canonicalizarNomeSecretaria,
+  normalizarRegimeEstagio,
+  normalizarStatusEstagiario,
+} from '../services/estagiosNormalizer.ts';
 import {
   atualizarMetadadosFolhaEstagio,
   excluirLancamentoFolhaEstagio,
@@ -64,6 +70,7 @@ interface EstagioFrequenciaFolhaWorkspaceProps {
   lancamentos: LancamentoFolhaEstagio[];
   estagiarios: Estagiario[];
   tutores: TutorEstagio[];
+  contratoAtivoPorEstagiario?: Map<string, ContratoEstagio>;
   configs: Record<string, ConfiguracaoRH>;
   isAdmin: boolean;
   onAbrirNovaFolha: () => void;
@@ -137,6 +144,7 @@ export function EstagioFrequenciaFolhaWorkspace({
   lancamentos,
   estagiarios,
   tutores,
+  contratoAtivoPorEstagiario,
   configs,
   isAdmin,
   onAbrirNovaFolha,
@@ -198,6 +206,7 @@ export function EstagioFrequenciaFolhaWorkspace({
     // 1) Todos os lançamentos já salvos nesta competência
     for (const l of lancamentos) {
       const est = estById.get(l.estagiarioId) || null;
+      const ctrAtivo = contratoAtivoPorEstagiario?.get(l.estagiarioId);
       const teto = est ? verificarTeto24Meses(est.mesesAcumuladosCnpj || 0, est.pcd) : null;
       const alertaTeto: 'normal' | 'atencao' | 'excedido' =
         teto?.nivel === 'excedido'
@@ -205,6 +214,11 @@ export function EstagioFrequenciaFolhaWorkspace({
           : teto?.nivel === 'atencao'
           ? 'atencao'
           : 'normal';
+      const secResolvida =
+        est?.secretaria ||
+        canonicalizarNomeSecretaria(l.secretaria) ||
+        l.secretaria ||
+        'Não Informada';
       mapaInicial[l.estagiarioId] = {
         estagiarioId: l.estagiarioId,
         lancamentoId: l.id,
@@ -212,9 +226,9 @@ export function EstagioFrequenciaFolhaWorkspace({
         estagiarioNome: l.estagiarioNome,
         estagiarioCpfMascarado: l.estagiarioCpfMascarado,
         curso: est?.curso || '',
-        secretaria: l.secretaria || est?.secretaria || 'Não Informada',
-        numeroContrato: l.numeroContrato || '',
-        contratoId: l.contratoId,
+        secretaria: secResolvida,
+        numeroContrato: l.numeroContrato || ctrAtivo?.numeroContrato || '',
+        contratoId: l.contratoId || ctrAtivo?.id,
         diasTrabalhados: l.diasTrabalhados,
         faltas: l.faltas,
         diasRecessoRemunerado: l.diasRecessoRemunerado,
@@ -234,8 +248,14 @@ export function EstagioFrequenciaFolhaWorkspace({
     // 2) Estagiários ativos remunerados ainda sem lançamento nesta competência
     for (const est of estagiarios) {
       if (!est.id) continue;
-      if (est.status !== 'ativo' || est.tipoRemuneracao !== 'remunerado') continue;
+      if (
+        normalizarStatusEstagiario(est.status) !== 'ativo' ||
+        normalizarRegimeEstagio(est.tipoRemuneracao) !== 'remunerado'
+      ) {
+        continue;
+      }
       if (mapaInicial[est.id]) continue;
+      const ctrAtivo = contratoAtivoPorEstagiario?.get(est.id);
       const teto = verificarTeto24Meses(est.mesesAcumuladosCnpj || 0, est.pcd);
       const alertaTeto: 'normal' | 'atencao' | 'excedido' =
         teto.nivel === 'excedido'
@@ -250,12 +270,17 @@ export function EstagioFrequenciaFolhaWorkspace({
         estagiarioCpfMascarado: est.cpfMascarado,
         curso: est.curso || '',
         secretaria: est.secretaria || 'Não Informada',
-        numeroContrato: '',
+        numeroContrato: ctrAtivo?.numeroContrato || '',
+        contratoId: ctrAtivo?.id,
         diasTrabalhados: 30,
         faltas: 0,
         diasRecessoRemunerado: 0,
-        valorBolsaBase: folhaAtual.valorBolsaPadrao,
-        valorTransporteBase: folhaAtual.valorTransportePadrao,
+        valorBolsaBase:
+          ctrAtivo && ctrAtivo.valorBolsa > 0 ? ctrAtivo.valorBolsa : folhaAtual.valorBolsaPadrao,
+        valorTransporteBase:
+          ctrAtivo && ctrAtivo.valorTransporte > 0
+            ? ctrAtivo.valorTransporte
+            : folhaAtual.valorTransportePadrao,
         foraDaFolha: false,
         conferido: false,
         pontoRecebido: false,
@@ -271,7 +296,7 @@ export function EstagioFrequenciaFolhaWorkspace({
     setDirtyIds(new Set());
     setConfirmandoFinalizar(false);
     setConfirmandoExcluirId(null);
-  }, [folhaAtual, lancamentos, estagiarios]);
+  }, [folhaAtual, lancamentos, estagiarios, contratoAtivoPorEstagiario]);
 
   const todasLinhas = useMemo(() => {
     return Object.values(rascunhos).sort((a, b) => {

@@ -27,6 +27,12 @@ import {
 } from './domainRules.ts';
 import { registrarAuditoriaLGPD } from './rhRepository.ts';
 import { diagnosticarAnoCandidato } from './databaseSanitizer.ts';
+import {
+  normalizarNivelEstagio,
+  normalizarRegimeEstagio,
+  normalizarStatusEstagiario,
+  resolverSecretariaCanonica,
+} from './estagiosNormalizer.ts';
 
 export type DestinoImportacao =
   | 'candidatos'
@@ -1540,7 +1546,12 @@ export async function analisarSincronizacaoPlanilha(params: {
       const nome = pegarCampo(norm, ['nome', 'estagiario', 'nome_completo']);
       const cpfRaw = pegarCampo(norm, ['cpf', 'cpf_estagiario']);
       const cpf = limparDocumento(cpfRaw).padStart(11, '0');
-      const secretaria = pegarCampo(norm, ['secretaria', 'lotacao', 'orgao']) || 'Administração';
+      const setorRaw = pegarCampo(norm, ['setor', 'localestagio', 'local_estagio', 'unidade', 'local']);
+      const secretariaRaw = pegarCampo(norm, ['secretaria', 'secretaria_lotacao', 'orgao', 'lotacao']);
+      const secretaria = resolverSecretariaCanonica({
+        secretariaRaw,
+        setorRaw,
+      }).secretariaEfetiva;
 
       if (!nome || !validarCPF(cpf)) {
         linhasInvalidas.push({
@@ -1556,13 +1567,13 @@ export async function analisarSincronizacaoPlanilha(params: {
         return;
       }
 
-      const stRaw = pegarCampo(norm, ['status', 'situacao']).toLowerCase();
-      const status =
-        stRaw.includes('deslig') || stRaw.includes('encerr') || stRaw.includes('inativ')
-          ? 'desligado'
-          : stRaw.includes('susp')
-            ? 'suspenso'
-            : 'ativo';
+      const stRaw = pegarCampo(norm, ['status', 'situacao']);
+      const status = normalizarStatusEstagiario(stRaw);
+      const cursoRaw = pegarCampo(norm, ['curso', 'formacao']).slice(0, 160);
+      const nivelRaw = pegarCampo(norm, ['nivel', 'escolaridade', 'nivel_estagio']);
+      const nivel = normalizarNivelEstagio(nivelRaw, cursoRaw);
+      const regimeRaw = pegarCampo(norm, ['tipo_remuneracao', 'tiporenumeracao', 'regime', 'remuneracao']);
+      const tipoRemuneracao = normalizarRegimeEstagio(regimeRaw);
 
       if (mapaUnicos.has(cpf)) duplicadasNoArquivo++;
       mapaUnicos.set(cpf, {
@@ -1583,21 +1594,17 @@ export async function analisarSincronizacaoPlanilha(params: {
           email: pegarCampo(norm, ['email', 'e_mail']).slice(0, 180) || undefined,
           telefone: pegarCampo(norm, ['telefone', 'celular', 'fone']).slice(0, 40) || undefined,
           endereco: montarEnderecoPlanilha(norm).slice(0, 300) || undefined,
-          curso: pegarCampo(norm, ['curso', 'formacao']).slice(0, 160) || undefined,
+          curso: cursoRaw || undefined,
           instituicaoEnsino:
             pegarCampo(norm, ['instituicao', 'instituicao_ensino', 'polo', 'escola', 'faculdade']).slice(0, 180) ||
             undefined,
-          nivel: 'superior',
+          nivel,
           periodo: pegarCampo(norm, ['periodo']).slice(0, 60) || undefined,
           turno: pegarCampo(norm, ['turno']).slice(0, 40) || undefined,
           secretaria: secretaria.slice(0, 160),
-          setor: pegarCampo(norm, ['setor', 'localestagio', 'local_estagio']).slice(0, 160) || undefined,
+          setor: setorRaw.slice(0, 160) || undefined,
           tutorNome: pegarCampo(norm, ['tutor_nome', 'tutornome', 'tutor', 'supervisor']).slice(0, 160) || undefined,
-          tipoRemuneracao: pegarCampo(norm, ['tipo_remuneracao', 'tiporenumeracao', 'tiporenumeracao', 'regime'])
-            .toLowerCase()
-            .includes('nao')
-            ? 'nao_remunerado'
-            : 'remunerado',
+          tipoRemuneracao,
           status,
           inscricaoCiee:
             pegarCampo(norm, ['inscricaociee', 'inscricao_ciee', 'ciee']).slice(0, 60) || undefined,
@@ -2812,7 +2819,10 @@ function montarTutorDeLinha(norm: Record<string, unknown>):
   );
   const setor = limparTextoSimples(pegarCampo(norm, ['local', 'setor', 'unidade', 'lotacao']));
   const secretariaRaw = limparTextoSimples(pegarCampo(norm, ['secretaria', 'orgao']));
-  const secretaria = secretariaRaw || setor || 'Administração';
+  const secretaria = resolverSecretariaCanonica({
+    secretariaRaw,
+    setorRaw: setor,
+  }).secretariaEfetiva;
   const email = limparEmailTutor(pegarCampo(norm, ['email', 'e_mail']));
   const telefone = limparTextoSimples(pegarCampo(norm, ['celular', 'telefone', 'fone', 'contato']));
   const atividades1 = limparTextoSimples(pegarCampo(norm, ['atividades1', 'atividade1', 'atividade_1']));

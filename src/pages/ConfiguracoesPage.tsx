@@ -53,10 +53,22 @@ import { formatarDataBR, PARAMETROS_ESTAGIO_PADRAO } from '../services/domainRul
 import { DADOS_INSTITUCIONAIS_PADRAO } from '../services/templatesCatalog.ts';
 import { SGRH_THEMES, useSgrhTheme } from '../contexts/ThemeContext.tsx';
 import { AppsScriptConfigPanel } from '../components/AppsScriptConfigPanel.tsx';
+import { ConfigCargosVagasTab } from '../components/ConfigCargosVagasTab.tsx';
 import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
+
+export type ConfiguracoesSubtab =
+  | 'parametros'
+  | 'cargos'
+  | 'apps_script'
+  | 'calendario'
+  | 'modelos'
+  | 'usuarios'
+  | 'auditoria';
 
 interface ConfiguracoesPageProps {
   perfil: UsuarioPerfil;
+  initialSubtab?: ConfiguracoesSubtab | null;
+  onSubtabConsumed?: () => void;
   onAbrirCentralDocumentos?: (intent: CentralDocumentosIntent) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
   onContextSummary: (summary: string) => void;
@@ -116,16 +128,23 @@ const FORM_USUARIO_VAZIO: FormUsuarioState = {
 
 export function ConfiguracoesPage({
   perfil,
+  initialSubtab = null,
+  onSubtabConsumed,
   onAbrirCentralDocumentos,
   onNotify,
   onContextSummary,
 }: ConfiguracoesPageProps) {
   const isAdmin = perfil.perfil === 'admin_rh' || perfil.nivel === 'ADMIN';
   const { theme, setTheme } = useSgrhTheme();
-  const [subtab, setSubtab] = useState<
-    'parametros' | 'apps_script' | 'calendario' | 'modelos' | 'usuarios' | 'auditoria'
-  >('parametros');
+  const [subtab, setSubtab] = useState<ConfiguracoesSubtab>(initialSubtab || 'parametros');
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (initialSubtab) {
+      setSubtab(initialSubtab);
+      onSubtabConsumed?.();
+    }
+  }, [initialSubtab, onSubtabConsumed]);
 
   // Parâmetros
   const [salvandoParam, setSalvandoParam] = useState(false);
@@ -551,7 +570,7 @@ export function ConfiguracoesPage({
             Configurações, Planilha Google e LGPD
           </h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            Parâmetros institucionais, código do Apps Script (<code className="font-mono">code.gs</code>),
+            Parâmetros institucionais, tabela oficial de Cargos & Vagas, código do Apps Script (<code className="font-mono">code.gs</code>),
             calendário de Rio Claro/RJ, modelos, gestão de usuários e auditoria.
           </p>
         </div>
@@ -560,6 +579,7 @@ export function ConfiguracoesPage({
           {(
             [
               { id: 'parametros', label: 'Parâmetros', adminOnly: false },
+              { id: 'cargos', label: 'Cargos & Vagas', adminOnly: false },
               { id: 'apps_script', label: 'Planilha & code.gs', adminOnly: false },
               { id: 'calendario', label: 'Calendário', adminOnly: false },
               { id: 'modelos', label: 'Modelos', adminOnly: false },
@@ -588,6 +608,9 @@ export function ConfiguracoesPage({
             ))}
         </div>
       </div>
+
+      {/* ABA CARGOS & VAGAS (ABSORVIDA DA ANTIGA TELA CARGOS E PLEITOS) */}
+      {subtab === 'cargos' && <ConfigCargosVagasTab perfil={perfil} onNotify={onNotify} />}
 
       {/* ABA 1: PARÂMETROS & ASSINANTES */}
       {subtab === 'parametros' && (

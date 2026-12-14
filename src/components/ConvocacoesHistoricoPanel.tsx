@@ -5,9 +5,12 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpDown,
+  Briefcase,
   Building2,
+  Check,
   CheckCircle2,
   ClipboardCheck,
+  Edit3,
   History,
   Loader2,
   MailCheck,
@@ -15,6 +18,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Trash2,
   UserCheck,
   UserX,
   X,
@@ -28,7 +32,11 @@ import type {
   TipoProvimento,
 } from '../types/database.ts';
 import { formatarDataBR, hojeISO } from '../services/domainRules.ts';
-import { salvarSolicitacaoComItens } from '../services/rhRepository.ts';
+import {
+  atualizarSolicitacaoCabecalho,
+  excluirSolicitacaoComItens,
+  salvarSolicitacaoComItens,
+} from '../services/rhRepository.ts';
 import {
   calcularPrazo10DiasCandidato,
   extrairDadosAR,
@@ -808,6 +816,7 @@ interface ProcessosSecretariaPanelProps {
     itemSolicitacaoId: string;
     cargoNome: string;
   }) => void;
+  onAbrirCargosVagas?: () => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
 }
 
@@ -924,6 +933,7 @@ export function ProcessosSecretariaPanel({
   editalSelecionado,
   onReload,
   onAbrirProcessoParaConvocacao,
+  onAbrirCargosVagas,
   onNotify,
 }: ProcessosSecretariaPanelProps) {
   // Localizador e filtros combináveis
@@ -943,18 +953,44 @@ export function ProcessosSecretariaPanel({
   const [mostrarFormNovo, setMostrarFormNovo] = useState(false);
   const [salvandoNovo, setSalvandoNovo] = useState(false);
 
-  // Campos de criação rápida de Processo de Secretaria
+  // Campos de criação de Processo / Pleito (suporta múltiplos cargos)
   const [novoProtocolo, setNovoProtocolo] = useState('');
   const [novoSei, setNovoSei] = useState('');
   const [novoMemorando, setNovoMemorando] = useState('');
   const [novoEdital, setNovoEdital] = useState('');
   const [novaSecretaria, setNovaSecretaria] = useState('');
   const [novoSolicitante, setNovoSolicitante] = useState('');
+  const [novoStatusInicial, setNovoStatusInicial] = useState<StatusSolicitacao>('aprovada');
   const [novoCargoId, setNovoCargoId] = useState('');
   const [novoCargoNomeLivre, setNovoCargoNomeLivre] = useState('');
   const [novaQtd, setNovaQtd] = useState(1);
   const [novoTipoProv, setNovoTipoProv] = useState<TipoProvimento>('efetivo');
+  const [itensExtrasNovo, setItensExtrasNovo] = useState<
+    Array<{
+      cargoId: string;
+      cargoNome: string;
+      quantidadeSolicitada: number;
+      tipoProvimento: TipoProvimento;
+    }>
+  >([]);
   const [novaJustificativa, setNovaJustificativa] = useState('');
+
+  // Edição e exclusão de Processo / Pleito
+  const [editSolAlvo, setEditSolAlvo] = useState<SolicitacaoComItens | null>(null);
+  const [formEditSol, setFormEditSol] = useState({
+    protocolo: '',
+    seiNup: '',
+    memorando: '',
+    editalCodigo: '',
+    secretaria: '',
+    solicitante: '',
+    status: 'aprovada' as StatusSolicitacao,
+    justificativa: '',
+  });
+  const [salvandoEditSol, setSalvandoEditSol] = useState(false);
+  const [confirmExcluirSolId, setConfirmExcluirSolId] = useState<string | null>(null);
+  const [excluindoSolId, setExcluindoSolId] = useState<string | null>(null);
+  const [atualizandoStatusSolId, setAtualizandoStatusSolId] = useState<string | null>(null);
 
   const cargoPorNome = useMemo(() => {
     const m = new Map<string, CargoVaga>();
@@ -1317,16 +1353,49 @@ export function ProcessosSecretariaPanel({
     return { processosAbertos, vagasPendentesProcessos, cargosSemCandidatos };
   }, [solicitacoes, candidatos, cargos, editalSelecionado]);
 
-  async function handleCriarProcesso(e: React.FormEvent) {
-    e.preventDefault();
+  function handleAdicionarItemExtraNovo() {
     const cargoEscolhido = opcoesCargo.find((o) => o.id === novoCargoId);
     const cargoNomeFinal = cargoEscolhido?.nome || novoCargoNomeLivre.trim();
+    if (!cargoNomeFinal) {
+      onNotify('erro', 'Selecione ou digite o cargo antes de adicionar outro item ao pleito.');
+      return;
+    }
     const cargoIdFinal =
       cargoEscolhido?.id ||
       `cargo_${cargoNomeFinal.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 40) || 'avulso'}`;
+    setItensExtrasNovo((prev) => [
+      ...prev,
+      {
+        cargoId: cargoIdFinal,
+        cargoNome: cargoNomeFinal,
+        quantidadeSolicitada: Math.max(1, Math.round(novaQtd)),
+        tipoProvimento: novoTipoProv,
+      },
+    ]);
+    setNovoCargoId('');
+    setNovoCargoNomeLivre('');
+    setNovaQtd(1);
+  }
 
-    if (!novoProtocolo.trim() || !novaSecretaria.trim() || !cargoNomeFinal) {
-      onNotify('erro', 'Informe protocolo/processo, secretaria solicitante e cargo.');
+  async function handleCriarProcesso(e: React.FormEvent) {
+    e.preventDefault();
+    const cargoEscolhido = opcoesCargo.find((o) => o.id === novoCargoId);
+    const cargoNomeAtual = cargoEscolhido?.nome || novoCargoNomeLivre.trim();
+    const itensFinais = [...itensExtrasNovo];
+    if (cargoNomeAtual) {
+      const cargoIdAtual =
+        cargoEscolhido?.id ||
+        `cargo_${cargoNomeAtual.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 40) || 'avulso'}`;
+      itensFinais.push({
+        cargoId: cargoIdAtual,
+        cargoNome: cargoNomeAtual,
+        quantidadeSolicitada: Math.max(1, Math.round(novaQtd)),
+        tipoProvimento: novoTipoProv,
+      });
+    }
+
+    if (!novoProtocolo.trim() || !novaSecretaria.trim() || itensFinais.length === 0) {
+      onNotify('erro', 'Informe protocolo/processo, secretaria solicitante e ao menos um cargo.');
       return;
     }
 
@@ -1353,17 +1422,15 @@ export function ProcessosSecretariaPanel({
           solicitante: novoSolicitante.trim() || undefined,
           justificativa: justificativaComposta || undefined,
           dataSolicitacao: hojeISO(),
-          status: 'aprovada',
+          status: novoStatusInicial,
         },
-        itens: [
-          {
-            cargoId: cargoIdFinal,
-            cargoNome: cargoNomeFinal,
-            quantidadeSolicitada: Math.max(1, Math.round(novaQtd)),
-            quantidadeAtendida: 0,
-            tipoProvimento: novoTipoProv,
-          },
-        ],
+        itens: itensFinais.map((it) => ({
+          cargoId: it.cargoId,
+          cargoNome: it.cargoNome,
+          quantidadeSolicitada: it.quantidadeSolicitada,
+          quantidadeAtendida: 0,
+          tipoProvimento: it.tipoProvimento,
+        })),
       });
       setNovoProtocolo('');
       setNovoSei('');
@@ -1371,20 +1438,94 @@ export function ProcessosSecretariaPanel({
       setNovoEdital('');
       setNovaSecretaria('');
       setNovoSolicitante('');
+      setNovoStatusInicial('aprovada');
       setNovoCargoId('');
       setNovoCargoNomeLivre('');
       setNovaQtd(1);
+      setItensExtrasNovo([]);
       setNovaJustificativa('');
       setMostrarFormNovo(false);
-      onNotify('sucesso', 'Processo da secretaria registrado e pronto para vincular convocações.');
+      onNotify(
+        'sucesso',
+        `Processo/Pleito registrado com ${itensFinais.length} cargo(s) e pronto para convocações.`
+      );
       await onReload();
     } catch (err) {
       onNotify(
         'erro',
-        err instanceof Error ? err.message : 'Erro ao registrar processo da secretaria.'
+        err instanceof Error ? err.message : 'Erro ao registrar processo/pleito.'
       );
     } finally {
       setSalvandoNovo(false);
+    }
+  }
+
+  function abrirModalEditarProcesso(sol: SolicitacaoComItens) {
+    const meta = metadadosPorSolId.get(sol) ?? extrairMetadadosSolicitacao(sol);
+    setEditSolAlvo(sol);
+    setFormEditSol({
+      protocolo: sol.protocolo || '',
+      seiNup: sol.seiNup || '',
+      memorando: sol.memorando || meta.memorando || '',
+      editalCodigo: sol.editalCodigo || meta.edital || '',
+      secretaria: sol.secretaria || '',
+      solicitante: sol.solicitante || '',
+      status: sol.status || 'aprovada',
+      justificativa: sol.justificativa || '',
+    });
+  }
+
+  async function handleSalvarEdicaoProcesso(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editSolAlvo?.id) return;
+    setSalvandoEditSol(true);
+    try {
+      await atualizarSolicitacaoCabecalho(editSolAlvo.id, {
+        protocolo: formEditSol.protocolo.trim(),
+        seiNup: formEditSol.seiNup.trim() || undefined,
+        memorando: formEditSol.memorando.trim() || undefined,
+        editalCodigo: formEditSol.editalCodigo.trim() || undefined,
+        secretaria: formEditSol.secretaria.trim(),
+        solicitante: formEditSol.solicitante.trim() || undefined,
+        status: formEditSol.status,
+        justificativa: formEditSol.justificativa.trim() || undefined,
+      });
+      setEditSolAlvo(null);
+      onNotify('sucesso', 'Processo/Pleito atualizado na planilha.');
+      await onReload();
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao atualizar processo/pleito.');
+    } finally {
+      setSalvandoEditSol(false);
+    }
+  }
+
+  async function handleAlterarStatusRapido(sol: SolicitacaoComItens, novoStatus: StatusSolicitacao) {
+    if (!sol.id || sol.status === novoStatus) return;
+    setAtualizandoStatusSolId(sol.id);
+    try {
+      await atualizarSolicitacaoCabecalho(sol.id, { status: novoStatus });
+      onNotify('sucesso', `Situação do processo ${sol.protocolo} alterada para "${STATUS_SOL_LABELS[novoStatus]}".`);
+      await onReload();
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao alterar situação do processo.');
+    } finally {
+      setAtualizandoStatusSolId(null);
+    }
+  }
+
+  async function handleExcluirProcesso(sol: SolicitacaoComItens) {
+    if (!sol.id) return;
+    setExcluindoSolId(sol.id);
+    try {
+      await excluirSolicitacaoComItens(sol.id, sol.protocolo);
+      setConfirmExcluirSolId(null);
+      onNotify('sucesso', `Processo/Pleito ${sol.protocolo} removido da planilha.`);
+      await onReload();
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao excluir processo/pleito.');
+    } finally {
+      setExcluindoSolId(null);
     }
   }
 
@@ -1497,14 +1638,27 @@ export function ProcessosSecretariaPanel({
             </select>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setMostrarFormNovo((v) => !v)}
-            className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{mostrarFormNovo ? 'Fechar formulário' : 'Registrar Processo de Secretaria'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onAbrirCargosVagas && (
+              <button
+                type="button"
+                onClick={onAbrirCargosVagas}
+                title="Abrir tabela de Cargos & Vagas em Configurações para editar quadro e saldo"
+                className="min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg whitespace-nowrap"
+              >
+                <Briefcase className="w-4 h-4 text-blue-900" />
+                <span>Tabela Cargos &amp; Vagas</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setMostrarFormNovo((v) => !v)}
+              className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{mostrarFormNovo ? 'Fechar formulário' : 'Novo Processo / Pleito'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Linha 2: Filtros Específicos (Memorando, Processo, Edital, Cargo) */}
@@ -1816,9 +1970,35 @@ export function ProcessosSecretariaPanel({
                 </select>
               </div>
             </div>
-            <div className="md:col-span-2">
+            <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Solicitante / Justificativa breve
+                Situação Inicial
+              </label>
+              <select
+                value={novoStatusInicial}
+                onChange={(e) => setNovoStatusInicial(e.target.value as StatusSolicitacao)}
+                className="w-full min-h-[38px] px-3 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="aprovada">Aprovada (pronta p/ convocar)</option>
+                <option value="aberta">Aberta</option>
+                <option value="em_analise">Em análise</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Solicitante / Chefia
+              </label>
+              <input
+                type="text"
+                placeholder="Ex: Secretário(a) / Diretor(a)"
+                value={novoSolicitante}
+                onChange={(e) => setNovoSolicitante(e.target.value)}
+                className="w-full min-h-[38px] px-3 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Justificativa breve
               </label>
               <input
                 type="text"
@@ -1829,22 +2009,60 @@ export function ProcessosSecretariaPanel({
               />
             </div>
 
-            <div className="md:col-span-3 flex justify-end gap-2 pt-2">
+            {itensExtrasNovo.length > 0 && (
+              <div className="md:col-span-3 bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1.5">
+                <p className="text-xs font-semibold text-slate-700">
+                  Cargos adicionados a este Processo/Pleito ({itensExtrasNovo.length}):
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {itensExtrasNovo.map((it, idx) => (
+                    <span
+                      key={`${it.cargoId}-${idx}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs bg-white border border-slate-300 rounded-md text-slate-800"
+                    >
+                      <span className="font-medium">{it.cargoNome}</span>
+                      <span className="font-mono text-blue-900">×{it.quantidadeSolicitada}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setItensExtrasNovo((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-slate-400 hover:text-rose-700"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="md:col-span-3 flex flex-wrap items-center justify-between gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setMostrarFormNovo(false)}
-                className="min-h-[38px] px-4 py-1.5 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                onClick={handleAdicionarItemExtraNovo}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg"
               >
-                Cancelar
+                <Plus className="w-3.5 h-3.5" />
+                Incluir mais um cargo neste processo
               </button>
-              <button
-                type="submit"
-                disabled={salvandoNovo}
-                className="min-h-[38px] inline-flex items-center gap-2 px-4 py-1.5 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50"
-              >
-                {salvandoNovo && <Loader2 className="w-4 h-4 animate-spin" />}
-                Salvar Processo
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMostrarFormNovo(false)}
+                  className="min-h-[38px] px-4 py-1.5 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={salvandoNovo}
+                  className="min-h-[38px] inline-flex items-center gap-2 px-4 py-1.5 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50"
+                >
+                  {salvandoNovo && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Salvar Processo / Pleito
+                </button>
+              </div>
             </div>
           </form>
         )}
@@ -1982,10 +2200,24 @@ export function ProcessosSecretariaPanel({
                             <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                             <span>{sol.secretaria}</span>
                           </p>
-                          <p className="text-xs text-slate-500 mt-0.5">
+                          <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
                             <span className="font-mono text-slate-700">{processo || '—'}</span> ·{' '}
-                            {formatarDataBR(sol.dataSolicitacao)} ·{' '}
-                            {STATUS_SOL_LABELS[sol.status] || sol.status}
+                            <span>{formatarDataBR(sol.dataSolicitacao)}</span> ·
+                            <select
+                              value={sol.status}
+                              disabled={atualizandoStatusSolId === sol.id}
+                              onChange={(e) =>
+                                void handleAlterarStatusRapido(sol, e.target.value as StatusSolicitacao)
+                              }
+                              aria-label={`Situação do processo ${sol.protocolo}`}
+                              className="text-[11px] font-medium border border-slate-200 rounded px-1.5 py-0.5 bg-white text-slate-700"
+                            >
+                              {(Object.keys(STATUS_SOL_LABELS) as StatusSolicitacao[]).map((st) => (
+                                <option key={st} value={st}>
+                                  {STATUS_SOL_LABELS[st]}
+                                </option>
+                              ))}
+                            </select>
                           </p>
                         </td>
                         <td className="py-3 px-3 text-xs">
@@ -2042,26 +2274,68 @@ export function ProcessosSecretariaPanel({
                           </span>
                         </td>
                         <td className="py-3 px-3 text-right">
-                          {remProc > 0 && sol.id && item.id ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onAbrirProcessoParaConvocacao({
-                                  solicitacaoId: sol.id!,
-                                  itemSolicitacaoId: item.id!,
-                                  cargoNome: item.cargoNome,
-                                })
-                              }
-                              className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-md whitespace-nowrap"
-                            >
-                              <span>Convocar ({remProc})</span>
-                              <ArrowRight className="w-3.5 h-3.5" />
-                            </button>
-                          ) : (
-                            <span className="text-xs text-emerald-700 font-medium inline-flex items-center gap-1 whitespace-nowrap">
-                              <History className="w-3.5 h-3.5" /> Atendido
-                            </span>
-                          )}
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {remProc > 0 && sol.id && item.id ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onAbrirProcessoParaConvocacao({
+                                    solicitacaoId: sol.id!,
+                                    itemSolicitacaoId: item.id!,
+                                    cargoNome: item.cargoNome,
+                                  })
+                                }
+                                className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-md whitespace-nowrap"
+                              >
+                                <span>Convocar ({remProc})</span>
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </button>
+                            ) : (
+                              <span className="text-xs text-emerald-700 font-medium inline-flex items-center gap-1 whitespace-nowrap">
+                                <History className="w-3.5 h-3.5" /> Atendido
+                              </span>
+                            )}
+                            {sol.id && (
+                              <>
+                                <button
+                                  type="button"
+                                  title="Editar processo / pleito"
+                                  onClick={() => abrirModalEditarProcesso(sol)}
+                                  className="p-1.5 text-slate-500 hover:text-blue-900 hover:bg-blue-50 rounded"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                {confirmExcluirSolId === sol.id ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={excluindoSolId === sol.id}
+                                      onClick={() => void handleExcluirProcesso(sol)}
+                                      className="px-2 py-1 text-[11px] font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded"
+                                    >
+                                      {excluindoSolId === sol.id ? '...' : 'Excluir'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmExcluirSolId(null)}
+                                      className="px-1.5 py-1 text-[11px] text-slate-600 bg-slate-100 rounded"
+                                    >
+                                      Não
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    title="Excluir processo / pleito"
+                                    onClick={() => setConfirmExcluirSolId(sol.id!)}
+                                    className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -2072,6 +2346,128 @@ export function ProcessosSecretariaPanel({
           )}
         </div>
       </div>
+
+      {/* Modal Editar Processo / Pleito */}
+      {editSolAlvo && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-xl max-h-[90vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h4 className="text-sm font-bold text-slate-900">
+                Editar Processo / Pleito ({editSolAlvo.protocolo})
+              </h4>
+              <button
+                type="button"
+                onClick={() => setEditSolAlvo(null)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleSalvarEdicaoProcesso(e)} className="p-5 overflow-y-auto space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Protocolo *</label>
+                  <input
+                    type="text"
+                    required
+                    value={formEditSol.protocolo}
+                    onChange={(e) => setFormEditSol({ ...formEditSol, protocolo: e.target.value })}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Processo SEI / NUP</label>
+                  <input
+                    type="text"
+                    value={formEditSol.seiNup}
+                    onChange={(e) => setFormEditSol({ ...formEditSol, seiNup: e.target.value })}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Memorando</label>
+                  <input
+                    type="text"
+                    value={formEditSol.memorando}
+                    onChange={(e) => setFormEditSol({ ...formEditSol, memorando: e.target.value })}
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Edital de Referência</label>
+                  <input
+                    type="text"
+                    value={formEditSol.editalCodigo}
+                    onChange={(e) => setFormEditSol({ ...formEditSol, editalCodigo: e.target.value })}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Secretaria *</label>
+                  <input
+                    type="text"
+                    required
+                    value={formEditSol.secretaria}
+                    onChange={(e) => setFormEditSol({ ...formEditSol, secretaria: e.target.value })}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Situação</label>
+                  <select
+                    value={formEditSol.status}
+                    onChange={(e) =>
+                      setFormEditSol({ ...formEditSol, status: e.target.value as StatusSolicitacao })
+                    }
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  >
+                    {(Object.keys(STATUS_SOL_LABELS) as StatusSolicitacao[]).map((st) => (
+                      <option key={st} value={st}>
+                        {STATUS_SOL_LABELS[st]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Solicitante</label>
+                <input
+                  type="text"
+                  value={formEditSol.solicitante}
+                  onChange={(e) => setFormEditSol({ ...formEditSol, solicitante: e.target.value })}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Justificativa / Observações</label>
+                <textarea
+                  rows={3}
+                  value={formEditSol.justificativa}
+                  onChange={(e) => setFormEditSol({ ...formEditSol, justificativa: e.target.value })}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setEditSolAlvo(null)}
+                  className="min-h-[36px] px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={salvandoEditSol}
+                  className="min-h-[36px] px-4 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5"
+                >
+                  {salvandoEditSol ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  Salvar Alterações
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

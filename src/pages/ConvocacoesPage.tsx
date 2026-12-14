@@ -112,13 +112,17 @@ import {
 } from '../services/databaseSanitizer.ts';
 import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
 
+export type AbaPrincipalConvocacoes = 'nova' | 'pauta' | 'radar' | 'historico' | 'processos';
+
 interface ConvocacoesPageProps {
+  initialTab?: AbaPrincipalConvocacoes | null;
+  onTabConsumed?: () => void;
+  onAbrirCargosVagas?: () => void;
   onAbrirCentralDocumentos?: (intent: CentralDocumentosIntent) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
   onContextSummary: (summary: string) => void;
 }
 
-type AbaPrincipalConvocacoes = 'nova' | 'pauta' | 'radar' | 'historico' | 'processos';
 type FiltroSituacaoLista = 'aguardando' | 'todos';
 type FiltroTipoLista = 'todas' | ListaConvocacao;
 type AbaComunicacao = 'whatsapp' | 'email' | 'telegrama';
@@ -143,11 +147,21 @@ const STATUS_LABELS: Record<Candidato['status'], string> = {
 };
 
 export function ConvocacoesPage({
+  initialTab = null,
+  onTabConsumed,
+  onAbrirCargosVagas,
   onAbrirCentralDocumentos,
   onNotify,
   onContextSummary,
 }: ConvocacoesPageProps) {
-  const [abaAtiva, setAbaAtiva] = useState<AbaPrincipalConvocacoes>('nova');
+  const [abaAtiva, setAbaAtiva] = useState<AbaPrincipalConvocacoes>(initialTab || 'nova');
+
+  useEffect(() => {
+    if (initialTab) {
+      setAbaAtiva(initialTab);
+      onTabConsumed?.();
+    }
+  }, [initialTab, onTabConsumed]);
   const [candidatos, setCandidatos] = useState<Candidato[]>([]);
   const [indiceConcursos, setIndiceConcursos] = useState<IndiceConcursosResumo | null>(null);
   const [baseCompletaEmCache, setBaseCompletaEmCache] = useState(false);
@@ -1822,8 +1836,8 @@ export function ConvocacoesPage({
                 },
                 {
                   id: 'processos',
-                  label: `Processos (${opcoesProcessosPendentes.length})`,
-                  shortLabel: `Processos (${opcoesProcessosPendentes.length})`,
+                  label: `Processos / Pleitos (${opcoesProcessosPendentes.length})`,
+                  shortLabel: `Pleitos (${opcoesProcessosPendentes.length})`,
                   icon: Building2,
                   alerta: false,
                 },
@@ -1981,6 +1995,7 @@ export function ConvocacoesPage({
             handleVincularProcesso(`${solicitacaoId}::${itemSolicitacaoId}`);
             setAbaAtiva('nova');
           }}
+          onAbrirCargosVagas={onAbrirCargosVagas}
           onNotify={onNotify}
         />
       )}

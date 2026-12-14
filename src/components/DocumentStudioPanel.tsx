@@ -100,8 +100,9 @@ import {
   type AdvancedEditorMode,
   type QuickRecordOption,
 } from './DocumentAdvancedEditor.tsx';
-import { calcularMesesAcumuladosContratos, formatarMoedaBRL } from '../services/domainRules.ts';
+import { formatarMoedaBRL } from '../services/domainRules.ts';
 import { obterTextoEventosPadraoCalendario } from '../services/pmrcPdfCalendario.ts';
+import { normalizarStatusEstagiario, reconciliarBaseEstagios } from '../services/estagiosNormalizer.ts';
 
 interface DocumentStudioPanelProps {
   candidatosIniciais: Candidato[];
@@ -171,6 +172,7 @@ export function DocumentStudioPanel({
   const [lancamentosFolha, setLancamentosFolha] = useState<LancamentoFolhaEstagio[]>([]);
   const [estagiarioId, setEstagiarioId] = useState<string>('');
   const [contratosEstagiario, setContratosEstagiario] = useState<ContratoEstagio[]>([]);
+  const [todosContratosEstagio, setTodosContratosEstagio] = useState<ContratoEstagio[]>([]);
   const [estagiosCarregados, setEstagiosCarregados] = useState(false);
 
   const [apenados, setApenados] = useState<Apenado[]>([]);
@@ -368,24 +370,16 @@ export function DocumentStudioPanel({
         listarFolhasEstagio(120),
         listarTodosContratosEstagio(),
       ])
-        .then(([estsRaw, tuts, fls, todosCtrs]) => {
-          const ctrsPorEst = new Map<string, ContratoEstagio[]>();
-          for (const c of todosCtrs) {
-            if (!c.estagiarioId) continue;
-            const arr = ctrsPorEst.get(c.estagiarioId) ?? [];
-            arr.push(c);
-            ctrsPorEst.set(c.estagiarioId, arr);
-          }
-          const ests = estsRaw.map((e) => {
-            const lista = e.id ? ctrsPorEst.get(e.id) || [] : [];
-            if (lista.length === 0) return e;
-            return {
-              ...e,
-              mesesAcumuladosCnpj: calcularMesesAcumuladosContratos(lista, e.mesesAcumuladosCnpj),
-            };
+        .then(([estsRaw, tutsRaw, fls, todosCtrsRaw]) => {
+          const rec = reconciliarBaseEstagios({
+            estagiariosRaw: estsRaw,
+            tutoresRaw: tutsRaw,
+            contratosRaw: todosCtrsRaw,
           });
+          const ests = rec.estagiarios;
           setEstagiarios(ests);
-          setTutores(tuts);
+          setTutores(rec.tutores);
+          setTodosContratosEstagio(rec.contratos);
           setFolhas(fls);
           const alvoPending = pendingEstagiarioIdRef.current;
           pendingEstagiarioIdRef.current = null;
@@ -394,7 +388,8 @@ export function DocumentStudioPanel({
           } else {
             setEstagiarioId((atual) => {
               if (atual && ests.some((e) => e.id === atual)) return atual;
-              const primeiroAtivo = ests.find((e) => e.status === 'ativo') ?? ests[0];
+              const primeiroAtivo =
+                ests.find((e) => normalizarStatusEstagiario(e.status) === 'ativo') ?? ests[0];
               return primeiroAtivo?.id || '';
             });
           }
@@ -622,13 +617,19 @@ export function DocumentStudioPanel({
   const contextoAtual = useMemo<PmrcFormContext>(() => {
     const estSel = estagiarioId ? estagiarios.find((e) => e.id === estagiarioId) ?? null : null;
     const apSel = apenadoId ? apenados.find((a) => a.id === apenadoId) ?? null : apenados[0] ?? null;
+    const contratosEfetivos =
+      estSel && contratosEstagiario.length > 0
+        ? contratosEstagiario
+        : estSel && todosContratosEstagio.length > 0
+          ? todosContratosEstagio.filter((c) => c.estagiarioId === estSel.id)
+          : todosContratosEstagio;
     return {
       candidato: candidatoSelecionado,
       candidatosLote: candidatosDoLote,
       cargos,
       fotoCandidatoDataUrl: fotoCandDataUrl,
       estagiario: estSel,
-      contratosEstagiario,
+      contratosEstagiario: contratosEfetivos,
       estagiarios,
       tutores,
       folhaEstagio: folhaSelecionada,
@@ -648,6 +649,7 @@ export function DocumentStudioPanel({
     estagiarioId,
     estagiarios,
     contratosEstagiario,
+    todosContratosEstagio,
     tutores,
     folhaSelecionada,
     lancamentosFolha,

@@ -25,20 +25,14 @@ export const DICAS_SGRH: DicaSgrhItem[] = [
   {
     id: 'nav-convocacoes',
     modulo: 'global',
-    titulo: 'Rotina de Convocações',
-    texto: 'Gerencie filas de convocação, alternância Ampla/Cota/PcD, comparecimentos e lotes oficiais.',
+    titulo: 'Convocações e Processos / Pleitos',
+    texto: 'Gerencie processos/pleitos das secretarias, filas de convocação, alternância Ampla/Cota/PcD, comparecimentos e lotes oficiais.',
   },
   {
     id: 'nav-concursos',
     modulo: 'global',
     titulo: 'Concursos e Posse',
     texto: 'Consulte candidatos por edital, fotos 3x4 do Drive, dossiê admissional e registro de posse (ponte SGEP).',
-  },
-  {
-    id: 'nav-cargos_pleitos',
-    modulo: 'global',
-    titulo: 'Cargos e Pleitos',
-    texto: 'Acompanhe quadro de vagas, saldo futuro por cargo e solicitações de pessoal das Secretarias.',
   },
   {
     id: 'nav-documentos',

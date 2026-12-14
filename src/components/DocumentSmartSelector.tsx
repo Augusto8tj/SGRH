@@ -27,6 +27,13 @@ import type { PmrcFormSpec } from '../services/pmrcFormsCatalog.ts';
 import type { PmrcFormCustomFields } from '../services/pmrcPdfPrimitives.ts';
 import { formatarDataBR, gerarFeriadosDoAno, nomeMesPTBR } from '../services/domainRules.ts';
 import { HelpTooltip } from './HelpTooltip.tsx';
+import {
+  canonicalizarNomeSecretaria,
+  criarIndiceTutores,
+  normalizarRegimeEstagio,
+  normalizarStatusEstagiario,
+  resolverVinculoTutor,
+} from '../services/estagiosNormalizer.ts';
 
 type EscopoCandidato =
   | 'todos'
@@ -307,29 +314,34 @@ export function DocumentSmartSelector({
     };
   }, [candidatos, solicitacoes]);
 
-  // Opções únicas para filtros combináveis — Estágios (deduplicadas sem acento, priorizando cadastro oficial de Tutores)
+  const indiceTutores = useMemo(() => criarIndiceTutores(tutores), [tutores]);
+
+  // Opções únicas para filtros combináveis — Estágios (deduplicadas com grafia canônica)
   const opcoesEstagio = useMemo(() => {
     const secretariasMap = new Map<string, string>();
     const supervisoresMap = new Map<string, string>();
     const cursos = new Set<string>();
     const processosSei = new Set<string>();
 
-    // Primeiro registra nomes oficiais de tutores para que prevaleça a grafia canônica
-    for (const t of tutores) {
+    // Primeiro registra tutores consolidados para prevalecer a grafia canônica
+    for (const t of indiceTutores.tutoresNormalizados) {
       const nomeLimpo = (t.nome || '').replace(/\s+/g, ' ').trim();
       const kNome = norm(nomeLimpo);
       if (kNome && !supervisoresMap.has(kNome)) supervisoresMap.set(kNome, nomeLimpo);
-      const secLimpa = (t.secretaria || '').replace(/\s+/g, ' ').trim();
+      const secLimpa = canonicalizarNomeSecretaria(t.secretaria) || (t.secretaria || '').replace(/\s+/g, ' ').trim();
       const kSec = norm(secLimpa);
       if (kSec && !secretariasMap.has(kSec)) secretariasMap.set(kSec, secLimpa);
     }
     for (const e of estagiarios) {
-      const secLimpa = (e.secretaria || '').replace(/\s+/g, ' ').trim();
+      const secLimpa = canonicalizarNomeSecretaria(e.secretaria) || (e.secretaria || '').replace(/\s+/g, ' ').trim();
       const kSec = norm(secLimpa);
       if (kSec && !secretariasMap.has(kSec)) secretariasMap.set(kSec, secLimpa);
-      const supLimpo = (e.tutorNome || '').replace(/\s+/g, ' ').trim();
-      const kSup = norm(supLimpo);
-      if (kSup && !supervisoresMap.has(kSup)) supervisoresMap.set(kSup, supLimpo);
+      const vinculo = resolverVinculoTutor(e, indiceTutores);
+      if (vinculo.chaveGrupo !== '__sem_supervisor__') {
+        const supLimpo = vinculo.nomeExibicao.replace(/\s+/g, ' ').trim();
+        const kSup = norm(supLimpo);
+        if (kSup && !supervisoresMap.has(kSup)) supervisoresMap.set(kSup, supLimpo);
+      }
       if (e.curso) cursos.add(e.curso.trim());
       if (e.seiNup) processosSei.add(e.seiNup.trim());
     }
@@ -344,7 +356,7 @@ export function DocumentSmartSelector({
       cursos: Array.from(cursos).sort((a, b) => a.localeCompare(b, 'pt-BR')),
       processosSei: Array.from(processosSei).sort((a, b) => a.localeCompare(b, 'pt-BR')),
     };
-  }, [estagiarios, tutores, folhas]);
+  }, [estagiarios, indiceTutores, folhas]);
 
   // Opções únicas para filtros combináveis — Apenados
   const opcoesApenado = useMemo(() => {
@@ -509,35 +521,48 @@ export function DocumentSmartSelector({
       .map((f) => `${f.seiNup || ''} Memo ${f.numeroMemorando || ''}`)
       .join(' ');
 
-    const tutorPorId = new Map<string, TutorEstagio>();
-    for (const t of tutores) {
-      if (t.id) tutorPorId.set(t.id, t);
-    }
     const filtroSupNorm = norm(custom.filtroSupervisorEstagio);
     const tutorAlvoFiltro = filtroSupNorm
-      ? tutores.find((t) => norm(t.nome) === filtroSupNorm) ?? null
+      ? indiceTutores.porId.get(custom.filtroSupervisorEstagio) ??
+        indiceTutores.porNomeExato.get(filtroSupNorm) ??
+        indiceTutores.tutoresNormalizados.find((t) => norm(t.nome) === filtroSupNorm) ??
+        null
       : null;
     const statusRelatorio = custom.filtroStatusEstagio || 'ativo';
+    const filtroSecCanon = custom.filtroSecretariaEstagio
+      ? norm(canonicalizarNomeSecretaria(custom.filtroSecretariaEstagio) || custom.filtroSecretariaEstagio)
+      : '';
 
     return estagiarios.filter((e) => {
-      const tutorResolvido = e.tutorId ? tutorPorId.get(e.tutorId) : undefined;
-      const nomeTutorEfetivo = tutorResolvido?.nome || e.tutorNome || '';
+      const vinculo = resolverVinculoTutor(e, indiceTutores);
+      const tutorResolvido = vinculo.tutor;
+      const nomeTutorEfetivo =
+        vinculo.chaveGrupo === '__sem_supervisor__' ? '' : vinculo.nomeExibicao;
+      const stNorm = normalizarStatusEstagiario(e.status);
+      const regNorm = normalizarRegimeEstagio(e.tipoRemuneracao);
+      const secEstCanon = norm(canonicalizarNomeSecretaria(e.secretaria) || e.secretaria || '');
+      const secTutCanon = tutorResolvido?.secretaria
+        ? norm(canonicalizarNomeSecretaria(tutorResolvido.secretaria) || tutorResolvido.secretaria)
+        : '';
 
-      if (custom.filtroSecretariaEstagio) {
-        const secNorm = norm(custom.filtroSecretariaEstagio);
-        const bateSec =
-          norm(e.secretaria) === secNorm ||
-          (tutorResolvido?.secretaria ? norm(tutorResolvido.secretaria) === secNorm : false);
+      if (filtroSecCanon) {
+        const bateSec = secEstCanon === filtroSecCanon || secTutCanon === filtroSecCanon;
         if (!bateSec) return false;
       }
       if (filtroSupNorm) {
-        const bateId = Boolean(tutorAlvoFiltro?.id && e.tutorId === tutorAlvoFiltro.id);
-        const bateNome = norm(nomeTutorEfetivo) === filtroSupNorm || norm(e.tutorNome) === filtroSupNorm;
+        const bateId = Boolean(
+          tutorAlvoFiltro?.id &&
+            (vinculo.tutorIdCanonico === tutorAlvoFiltro.id ||
+              tutorResolvido?.id === tutorAlvoFiltro.id ||
+              e.tutorId === tutorAlvoFiltro.id)
+        );
+        const bateNome =
+          norm(nomeTutorEfetivo) === filtroSupNorm || norm(e.tutorNome) === filtroSupNorm;
         if (!bateId && !bateNome) return false;
       }
       if (filtroCursoEst && norm(e.curso) !== norm(filtroCursoEst)) return false;
       const statusEfetivo = filtroStatusEst || (statusRelatorio === 'todos' ? '' : statusRelatorio);
-      if (statusEfetivo && (e.status || 'ativo').toLowerCase() !== statusEfetivo) return false;
+      if (statusEfetivo && stNorm !== statusEfetivo) return false;
       if (filtroSeiEst) {
         const alvo = norm(filtroSeiEst);
         const bateEst = norm(e.seiNup).includes(alvo);
@@ -546,8 +571,8 @@ export function DocumentSmartSelector({
       }
 
       for (const tag of tagsEst) {
-        if (tag === 'ativos' && e.status !== 'ativo') return false;
-        if (tag === 'remunerados' && e.tipoRemuneracao !== 'remunerado') return false;
+        if (tag === 'ativos' && stNorm !== 'ativo') return false;
+        if (tag === 'remunerados' && regNorm !== 'remunerado') return false;
         if (tag === 'superior' && e.nivel !== 'superior' && e.nivel !== 'pos_graduacao') return false;
         if (tag === 'medio_tecnico' && e.nivel !== 'medio' && e.nivel !== 'tecnico') return false;
         if (tag === 'teto_proximo' && (e.mesesAcumuladosCnpj || 0) < 20) return false;
@@ -597,7 +622,7 @@ export function DocumentSmartSelector({
     });
   }, [
     estagiarios,
-    tutores,
+    indiceTutores,
     termoBusca,
     escopoEst,
     custom.filtroSecretariaEstagio,

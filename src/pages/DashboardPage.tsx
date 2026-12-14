@@ -39,6 +39,8 @@ import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
 interface DashboardPageProps {
   perfil: UsuarioPerfil;
   onNavigate: (section: NavSectionId) => void;
+  onAbrirProcessosPleitos?: () => void;
+  onAbrirCargosVagas?: () => void;
   onAbrirCentralDocumentos?: (intent: CentralDocumentosIntent) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
   onContextSummary: (summary: string) => void;
@@ -47,6 +49,8 @@ interface DashboardPageProps {
 export function DashboardPage({
   perfil,
   onNavigate,
+  onAbrirProcessosPleitos,
+  onAbrirCargosVagas,
   onAbrirCentralDocumentos,
   onNotify,
   onContextSummary,
@@ -231,19 +235,32 @@ export function DashboardPage({
 
       {/* Faixa de KPIs — grade 2x2 no celular e 4 colunas no desktop */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
-        <button
-          type="button"
-          onClick={() => onNavigate('cargos_pleitos')}
-          className="text-left bg-white border border-slate-200 hover:border-blue-300 rounded-xl p-4 sm:p-5 transition-colors"
-        >
-          <p className="text-xs font-medium text-slate-500 truncate">Vagas e Pleitos</p>
-          <p className="text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums mt-1">
-            {loading ? '—' : vagasAbertas}
-          </p>
-          <p className="text-[11px] sm:text-xs text-slate-500 mt-1 tabular-nums truncate">
-            {cargos.length} cargos · {solicitacoes.filter((s) => s.status !== 'arquivada').length} ativos
-          </p>
-        </button>
+        <div className="bg-white border border-slate-200 hover:border-blue-300 rounded-xl p-4 sm:p-5 transition-colors flex flex-col justify-between gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              onAbrirProcessosPleitos ? onAbrirProcessosPleitos() : onNavigate('convocacoes')
+            }
+            className="text-left"
+          >
+            <p className="text-xs font-medium text-slate-500 truncate">Vagas e Processos / Pleitos</p>
+            <p className="text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums mt-1">
+              {loading ? '—' : vagasAbertas}
+            </p>
+            <p className="text-[11px] sm:text-xs text-slate-500 mt-1 tabular-nums truncate">
+              {cargos.length} cargos · {solicitacoes.filter((s) => s.status !== 'arquivada').length} pleitos
+            </p>
+          </button>
+          {onAbrirCargosVagas && (
+            <button
+              type="button"
+              onClick={onAbrirCargosVagas}
+              className="text-[11px] font-semibold text-blue-900 hover:underline self-start"
+            >
+              Editar planilha de Cargos →
+            </button>
+          )}
+        </div>
 
         <button
           type="button"

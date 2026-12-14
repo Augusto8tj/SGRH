@@ -6,12 +6,16 @@ import {
   Building2,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Download,
   ExternalLink,
   FileSpreadsheet,
   FileText,
   Loader2,
+  RefreshCw,
+  ShieldCheck,
   Users,
 } from 'lucide-react';
 import type {
@@ -31,6 +35,14 @@ import { baixarBlob, gerarPdfTextoOficial } from '../services/documentEngine.ts'
 import { LIMITE_LEGAL_ESTAGIARIOS_POR_TUTOR } from './EstagioTutoresWorkspace.tsx';
 import { NIVEL_ESTAGIO_LABELS, STATUS_ESTAGIARIO_LABELS } from './EstagiarioDetailCard.tsx';
 import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
+import {
+  criarIndiceTutores,
+  normalizarRegimeEstagio,
+  normalizarStatusEstagiario,
+  resolverVinculoTutor,
+  type DivergenciaEstagioItem,
+  type ResultadoReconciliacaoEstagios,
+} from '../services/estagiosNormalizer.ts';
 
 function diasAteData(dataIso?: string): number | null {
   if (!dataIso || !/^\d{4}-\d{2}-\d{2}$/.test(dataIso)) return null;
@@ -41,18 +53,24 @@ function diasAteData(dataIso?: string): number | null {
   return Math.round((alvo.getTime() - hoje.getTime()) / (1000 * 60 * 60 * 24));
 }
 
-function normalizarTexto(s?: string): string {
-  return (s || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
-}
+const TIPO_DIVERGENCIA_LABEL: Record<DivergenciaEstagioItem['tipo'], string> = {
+  secretaria_falsa_adm: 'Lotação indevida em Administração',
+  secretaria_padronizacao: 'Padronização de Secretaria',
+  vinculo_tutor_quebrado: 'Vínculo Estagiário ↔ Tutor',
+  teto_24m_divergente: 'Teto 24M divergente dos contratos',
+  status_ou_regime_formato: 'Status / Regime / Nível fora do padrão',
+  regime_diverge_contrato: 'Regime diverge do contrato ativo',
+  contrato_vencido_em_ativo: 'Contrato vencido em estagiário ativo',
+};
 
 export interface EstagioRelatoriosPanelProps {
   estagiarios: Estagiario[];
   tutores: TutorEstagio[];
   contratos: ContratoEstagio[];
+  reconciliacao?: ResultadoReconciliacaoEstagios;
+  tetoMesesCnpj?: number;
+  saneandoBase?: boolean;
+  onAplicarSaneamentoEstagios?: () => Promise<void>;
   folhaAtual: FolhaEstagio | null;
   lancamentos: LancamentoFolhaEstagio[];
   competencia: string;
@@ -67,6 +85,10 @@ export function EstagioRelatoriosPanel({
   estagiarios,
   tutores,
   contratos,
+  reconciliacao,
+  tetoMesesCnpj = 24,
+  saneandoBase = false,
+  onAplicarSaneamentoEstagios,
   folhaAtual,
   lancamentos,
   competencia,
@@ -77,8 +99,18 @@ export function EstagioRelatoriosPanel({
   onNotify,
 }: EstagioRelatoriosPanelProps) {
   const [gerandoId, setGerandoId] = useState<string | null>(null);
+  const [auditoriaExpandida, setAuditoriaExpandida] = useState(false);
+  const [filtroTipoDivergencia, setFiltroTipoDivergencia] = useState<string>('todos');
+
+  const limiteAtencaoTeto = Math.max(1, tetoMesesCnpj - 4);
+
+  const indiceTutores = useMemo(
+    () => reconciliacao?.indiceTutores ?? criarIndiceTutores(tutores),
+    [reconciliacao, tutores]
+  );
 
   const contratosPorEstagiario = useMemo(() => {
+    if (reconciliacao?.contratosPorEstagiario) return reconciliacao.contratosPorEstagiario;
     const mapa = new Map<string, ContratoEstagio[]>();
     for (const c of contratos) {
       const lista = mapa.get(c.estagiarioId) || [];
@@ -86,14 +118,14 @@ export function EstagioRelatoriosPanel({
       mapa.set(c.estagiarioId, lista);
     }
     return mapa;
-  }, [contratos]);
+  }, [contratos, reconciliacao]);
 
   const estagiariosAtivos = useMemo(
-    () => estagiarios.filter((e) => e.status === 'ativo'),
+    () => estagiarios.filter((e) => normalizarStatusEstagiario(e.status) === 'ativo'),
     [estagiarios]
   );
 
-  // Quadro consolidado por Secretaria
+  // Quadro consolidado por Secretaria (já utilizando secretarias canônicas e vínculos reconciliados)
   const resumoPorSecretaria = useMemo(() => {
     const mapa = new Map<
       string,
@@ -118,13 +150,18 @@ export function EstagioRelatoriosPanel({
         custoMensalContratos: 0,
       };
       atual.ativos++;
-      if (e.tipoRemuneracao === 'remunerado') atual.remunerados++;
+      if (normalizarRegimeEstagio(e.tipoRemuneracao) === 'remunerado') atual.remunerados++;
       else atual.obrigatorios++;
-      if (!e.tutorId && !e.tutorNome) atual.semTutor++;
 
-      const listaC = e.id ? contratosPorEstagiario.get(e.id) || [] : [];
-      const ativo = listaC.find((c) => c.ativo);
-      if (ativo && ativo.regime === 'remunerado') {
+      const vinculo =
+        (e.id ? reconciliacao?.vinculoPorEstagiarioId.get(e.id) : undefined) ??
+        resolverVinculoTutor(e, indiceTutores);
+      if (!vinculo.tutor && vinculo.metodo === 'sem_tutor') atual.semTutor++;
+
+      const ativo =
+        (e.id ? reconciliacao?.contratoAtivoPorEstagiario.get(e.id) : undefined) ??
+        (e.id ? (contratosPorEstagiario.get(e.id) || []).find((c) => c.ativo) : undefined);
+      if (ativo && normalizarRegimeEstagio(ativo.regime) === 'remunerado') {
         atual.custoMensalContratos +=
           (ativo.valorBolsa || 0) + (ativo.valorTransporte || 0) + (ativo.valorTaxaCiee || 0);
       }
@@ -132,14 +169,17 @@ export function EstagioRelatoriosPanel({
     }
 
     return Array.from(mapa.values()).sort((a, b) => b.ativos - a.ativos);
-  }, [estagiariosAtivos, contratosPorEstagiario]);
+  }, [estagiariosAtivos, contratosPorEstagiario, reconciliacao, indiceTutores]);
 
-  // Alertas de Teto Legal 24m (ativos não-PcD >= 20 meses)
+  // Alertas de Teto Legal (ativos não-PcD em atenção ou excedido conforme parâmetro configurado)
   const alertasTeto = useMemo(() => {
     return estagiariosAtivos
-      .filter((e) => !e.pcd && e.mesesAcumuladosCnpj >= 20)
+      .filter((e) => {
+        const t = verificarTeto24Meses(e.mesesAcumuladosCnpj, e.pcd, tetoMesesCnpj);
+        return t.nivel === 'atencao' || t.nivel === 'excedido';
+      })
       .sort((a, b) => b.mesesAcumuladosCnpj - a.mesesAcumuladosCnpj);
-  }, [estagiariosAtivos]);
+  }, [estagiariosAtivos, tetoMesesCnpj]);
 
   // Contratos ativos vencidos ou vencendo em até 60 dias
   const contratosVencendo = useMemo(() => {
@@ -151,7 +191,13 @@ export function EstagioRelatoriosPanel({
         const est = estById.get(c.estagiarioId);
         return { contrato: c, dias, estagiario: est };
       })
-      .filter((item) => item.dias !== null && item.dias <= 60 && item.estagiario?.status === 'ativo')
+      .filter(
+        (item) =>
+          item.dias !== null &&
+          item.dias <= 60 &&
+          item.estagiario &&
+          normalizarStatusEstagiario(item.estagiario.status) === 'ativo'
+      )
       .sort((a, b) => (a.dias ?? 999) - (b.dias ?? 999));
   }, [contratos, estagiarios]);
 
@@ -160,9 +206,13 @@ export function EstagioRelatoriosPanel({
     return estagiariosAtivos
       .map((e) => {
         const faltando: string[] = [];
-        if (!e.tutorId && !e.tutorNome) faltando.push('Tutor');
-        if (e.tipoRemuneracao === 'remunerado' && !e.contaBanco) faltando.push('Conta Bancária');
-        if (e.tipoRemuneracao === 'remunerado' && !e.inscricaoCiee) faltando.push('Inscrição CIEE');
+        const vinculo =
+          (e.id ? reconciliacao?.vinculoPorEstagiarioId.get(e.id) : undefined) ??
+          resolverVinculoTutor(e, indiceTutores);
+        const regime = normalizarRegimeEstagio(e.tipoRemuneracao);
+        if (!vinculo.tutor) faltando.push('Tutor');
+        if (regime === 'remunerado' && !e.contaBanco) faltando.push('Conta Bancária');
+        if (regime === 'remunerado' && !e.inscricaoCiee) faltando.push('Inscrição CIEE');
         if (!e.fotoEstagiario) faltando.push('Foto Drive');
         if (!e.curso || !e.instituicaoEnsino) faltando.push('Curso/Instituição');
         const ctrs = e.id ? contratosPorEstagiario.get(e.id) || [] : [];
@@ -170,7 +220,35 @@ export function EstagioRelatoriosPanel({
         return { estagiario: e, faltando };
       })
       .filter((p) => p.faltando.length > 0);
-  }, [estagiariosAtivos, contratosPorEstagiario]);
+  }, [estagiariosAtivos, contratosPorEstagiario, reconciliacao, indiceTutores]);
+
+  const divergenciasFiltradas = useMemo(() => {
+    const todas = reconciliacao?.divergencias || [];
+    if (filtroTipoDivergencia === 'todos') return todas;
+    return todas.filter((d) => d.tipo === filtroTipoDivergencia);
+  }, [reconciliacao, filtroTipoDivergencia]);
+
+  function exportarAuditoriaVariaveisExcel() {
+    const lista = reconciliacao?.divergencias || [];
+    if (lista.length === 0) {
+      onNotify('info', 'Nenhuma divergência de variáveis encontrada na auditoria.');
+      return;
+    }
+    const linhas = lista.map((d) => ({
+      Estagiario: d.nome,
+      Tipo_Divergencia: TIPO_DIVERGENCIA_LABEL[d.tipo],
+      Severidade: d.severidade.toUpperCase(),
+      Valor_Atual_Planilha: d.antes,
+      Valor_Canonico_Corrigido: d.depois,
+      Descricao: d.descricao,
+      Corrigivel_Em_Lote: d.corrigivelEmLote ? 'SIM' : 'REVISAO_MANUAL',
+    }));
+    const ws = XLSX.utils.json_to_sheet(linhas);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Auditoria_Variaveis');
+    XLSX.writeFile(wb, `PMRC_Auditoria_Variaveis_Estagio_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    onNotify('sucesso', 'Diagnóstico completo de variáveis (.xlsx) exportado.');
+  }
 
   // 1. Quadro Geral de Estagiários (PDF e Excel)
   async function exportarQuadroGeralPdf() {
@@ -257,14 +335,14 @@ export function EstagioRelatoriosPanel({
           ? alertasTeto
               .map(
                 (e, i) =>
-                  `${i + 1}. ${e.nome} (${e.secretaria}) — ${e.mesesAcumuladosCnpj.toFixed(1)}/24,0 meses · ${
-                    e.mesesAcumuladosCnpj >= 24
+                  `${i + 1}. ${e.nome} (${e.secretaria}) — ${e.mesesAcumuladosCnpj.toFixed(1)}/${tetoMesesCnpj.toFixed(1)} meses · ${
+                    e.mesesAcumuladosCnpj >= tetoMesesCnpj
                       ? 'BLOQUEADO (TETO ATINGIDO)'
-                      : `Restam ${(24 - e.mesesAcumuladosCnpj).toFixed(1)}m`
+                      : `Restam ${(tetoMesesCnpj - e.mesesAcumuladosCnpj).toFixed(1)}m`
                   }`
               )
               .join('\n')
-          : 'Nenhum estagiário ativo acima de 20 meses acumulados.';
+          : `Nenhum estagiário ativo acima de ${limiteAtencaoTeto} meses acumulados.`;
 
       const blocoVenc =
         contratosVencendo.length > 0
@@ -314,8 +392,11 @@ export function EstagioRelatoriosPanel({
         Setor: e.setor || '',
         Tutor: e.tutorNome || '',
         Meses_Acumulados: e.mesesAcumuladosCnpj,
-        Meses_Restantes: Math.max(0, Number((24 - e.mesesAcumuladosCnpj).toFixed(2))),
-        Situacao: e.mesesAcumuladosCnpj >= 24 ? 'TETO ATINGIDO' : 'ATENCAO (>= 20m)',
+        Meses_Restantes: Math.max(0, Number((tetoMesesCnpj - e.mesesAcumuladosCnpj).toFixed(2))),
+        Situacao:
+          e.mesesAcumuladosCnpj >= tetoMesesCnpj
+            ? 'TETO ATINGIDO'
+            : `ATENCAO (>= ${limiteAtencaoTeto}m)`,
       }))
     );
     const sheetVenc = XLSX.utils.json_to_sheet(
@@ -400,18 +481,21 @@ export function EstagioRelatoriosPanel({
     onNotify('sucesso', 'Planilha de auditoria cadastral (.xlsx) exportada.');
   }
 
-  // 5. Capacidade de Tutores (Excel rápido)
+  // 5. Capacidade de Tutores (Excel rápido — usando vínculo canônico consolidado)
   function exportarTutoresCapacidadeExcel() {
-    const nomesTutores = new Map(tutores.map((t) => [normalizarTexto(t.nome), t.id]));
     const contagem = new Map<string, number>();
     for (const e of estagiariosAtivos) {
-      const tid = e.tutorId || (e.tutorNome ? nomesTutores.get(normalizarTexto(e.tutorNome)) : undefined);
+      const vinculo =
+        (e.id ? reconciliacao?.vinculoPorEstagiarioId.get(e.id) : undefined) ??
+        resolverVinculoTutor(e, indiceTutores);
+      const tid = vinculo.tutorIdCanonico || vinculo.tutor?.id;
       if (tid) contagem.set(tid, (contagem.get(tid) || 0) + 1);
     }
     const linhas = tutores.map((t) => {
       const qtd = t.id ? contagem.get(t.id) || 0 : 0;
       return {
         Tutor: t.nome,
+        Codigo_Legado: t.codigoLegado || '',
         Matricula: t.matricula || '',
         Secretaria: t.secretaria,
         Setor: t.setor || '',
@@ -437,8 +521,219 @@ export function EstagioRelatoriosPanel({
     onNotify('sucesso', 'Planilha de capacidade dos tutores (.xlsx) exportada.');
   }
 
+  const resumoAud = reconciliacao?.resumoAuditoria;
+
   return (
     <div className="space-y-6">
+      {/* Auditoria de Variáveis & Integridade (Access -> Planilha Google) */}
+      {reconciliacao && resumoAud && (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck
+                className={`w-5 h-5 shrink-0 mt-0.5 ${
+                  resumoAud.totalCorrecoesEmLote > 0 ? 'text-amber-700' : 'text-emerald-700'
+                }`}
+              />
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Auditoria de Variáveis & Integridade (Estagiários · Tutores · Contratos)
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Validação única compartilhada por todos os formulários, relatórios e telas.
+                  {resumoAud.totalCorrecoesEmLote > 0
+                    ? ` ${resumoAud.totalCorrecoesEmLote} registro(s) já estão corrigidos em tela e prontos para gravação definitiva na planilha.`
+                    : ' Todos os registros da planilha estão padronizados e coerentes.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {reconciliacao.divergencias.length > 0 && (
+                <button
+                  type="button"
+                  onClick={exportarAuditoriaVariaveisExcel}
+                  className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Exportar Diagnóstico
+                </button>
+              )}
+              {onAplicarSaneamentoEstagios && resumoAud.totalCorrecoesEmLote > 0 && (
+                <button
+                  type="button"
+                  disabled={saneandoBase}
+                  onClick={() => void onAplicarSaneamentoEstagios()}
+                  className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  {saneandoBase ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  {saneandoBase
+                    ? 'Gravando na Planilha...'
+                    : `Gravar ${resumoAud.totalCorrecoesEmLote} Correção(ões) na Planilha`}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="p-5 space-y-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="border border-slate-200 rounded-lg p-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Falsa Lotação "Adm."
+                </p>
+                <p
+                  className={`text-xl font-bold tabular-nums mt-1 ${
+                    resumoAud.secretariasFalsaAdm > 0 ? 'text-rose-700' : 'text-emerald-700'
+                  }`}
+                >
+                  {resumoAud.secretariasFalsaAdm}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  +{resumoAud.secretariasPadronizaveis} grafias padronizáveis
+                </p>
+              </div>
+              <div className="border border-slate-200 rounded-lg p-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Vínculos Tutor ↔ Estag.
+                </p>
+                <p
+                  className={`text-xl font-bold tabular-nums mt-1 ${
+                    resumoAud.vinculosTutorCorrigiveis > 0 ? 'text-amber-700' : 'text-emerald-700'
+                  }`}
+                >
+                  {resumoAud.vinculosTutorCorrigiveis}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {resumoAud.tutoresDuplicados > 0
+                    ? `${resumoAud.tutoresDuplicados} tutor(es) duplicado(s) consolidados`
+                    : 'Recuperados por ID/nome/legado'}
+                </p>
+              </div>
+              <div className="border border-slate-200 rounded-lg p-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Teto {tetoMesesCnpj}M & Contratos
+                </p>
+                <p
+                  className={`text-xl font-bold tabular-nums mt-1 ${
+                    resumoAud.teto24mDivergentes + resumoAud.contratosPrazoDivergente > 0
+                      ? 'text-amber-700'
+                      : 'text-emerald-700'
+                  }`}
+                >
+                  {resumoAud.teto24mDivergentes}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  +{resumoAud.contratosPrazoDivergente} prazo(s) de contrato recalculados
+                </p>
+              </div>
+              <div className="border border-slate-200 rounded-lg p-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Contratos Vencidos (Ativos)
+                </p>
+                <p
+                  className={`text-xl font-bold tabular-nums mt-1 ${
+                    resumoAud.contratosVencidosEmAtivos > 0 ? 'text-rose-700' : 'text-emerald-700'
+                  }`}
+                >
+                  {resumoAud.contratosVencidosEmAtivos}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  +{resumoAud.statusOuRegimeInconsistente} status/regime padronizados
+                </p>
+              </div>
+            </div>
+
+            {reconciliacao.divergencias.length > 0 && (
+              <div className="border border-slate-200 rounded-lg overflow-hidden">
+                <div className="px-3.5 py-2.5 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAuditoriaExpandida((v) => !v)}
+                    className="text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5"
+                  >
+                    {auditoriaExpandida ? (
+                      <ChevronUp className="w-4 h-4 text-slate-500" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-500" />
+                    )}
+                    Inspecionar {reconciliacao.divergencias.length} item(ns) auditado(s)
+                  </button>
+                  {auditoriaExpandida && (
+                    <select
+                      value={filtroTipoDivergencia}
+                      onChange={(e) => setFiltroTipoDivergencia(e.target.value)}
+                      aria-label="Filtrar divergência por tipo"
+                      className="text-xs border border-slate-300 rounded-md px-2 py-1 bg-white text-slate-700"
+                    >
+                      <option value="todos">Todos os tipos ({reconciliacao.divergencias.length})</option>
+                      {(Object.keys(TIPO_DIVERGENCIA_LABEL) as DivergenciaEstagioItem['tipo'][]).map(
+                        (k) => {
+                          const qtd = reconciliacao.divergencias.filter((d) => d.tipo === k).length;
+                          if (qtd === 0) return null;
+                          return (
+                            <option key={k} value={k}>
+                              {TIPO_DIVERGENCIA_LABEL[k]} ({qtd})
+                            </option>
+                          );
+                        }
+                      )}
+                    </select>
+                  )}
+                </div>
+
+                {auditoriaExpandida && (
+                  <div className="overflow-x-auto max-h-[300px] overflow-y-auto border-t border-slate-200">
+                    <table className="w-full text-xs text-left">
+                      <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
+                        <tr>
+                          <th className="py-2 px-3 font-semibold">Estagiário</th>
+                          <th className="py-2 px-3 font-semibold">Ocorrência</th>
+                          <th className="py-2 px-3 font-semibold">Na Planilha</th>
+                          <th className="py-2 px-3 font-semibold">Corrigido / Canônico</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {divergenciasFiltradas.slice(0, 120).map((d, i) => (
+                          <tr key={`${d.estagiarioId}-${d.tipo}-${i}`} className="hover:bg-slate-50">
+                            <td className="py-2 px-3 font-medium text-slate-900">
+                              <button
+                                type="button"
+                                onClick={() => d.estagiarioId && onIrParaEstagiario(d.estagiarioId)}
+                                className="text-left hover:text-blue-900 underline-offset-2 hover:underline"
+                              >
+                                {d.nome}
+                              </button>
+                            </td>
+                            <td className="py-2 px-3 text-slate-700">
+                              <span
+                                className={`font-semibold ${
+                                  d.severidade === 'alta'
+                                    ? 'text-rose-700'
+                                    : d.severidade === 'media'
+                                      ? 'text-amber-700'
+                                      : 'text-slate-600'
+                                }`}
+                              >
+                                {TIPO_DIVERGENCIA_LABEL[d.tipo]}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-slate-500">{d.antes || '—'}</td>
+                            <td className="py-2 px-3 font-medium text-emerald-800">{d.depois}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Central de Relatórios e Exportações */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -749,13 +1044,13 @@ export function EstagioRelatoriosPanel({
             <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
               <h4 className="text-xs font-bold uppercase tracking-wide text-slate-700 inline-flex items-center gap-1.5">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-700" />
-                Teto Legal 24 Meses ({alertasTeto.length})
+                Teto Legal {tetoMesesCnpj} Meses ({alertasTeto.length})
               </h4>
             </div>
             {alertasTeto.length === 0 ? (
               <div className="p-4 text-xs text-slate-500 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                Nenhum estagiário ativo com 20 ou mais meses acumulados.
+                Nenhum estagiário ativo com {limiteAtencaoTeto} ou mais meses acumulados.
               </div>
             ) : (
               <ul className="divide-y divide-slate-200 max-h-[240px] overflow-y-auto">
@@ -773,7 +1068,7 @@ export function EstagioRelatoriosPanel({
                     </div>
                     <span
                       className={`text-xs font-mono font-bold tabular-nums shrink-0 ${
-                        e.mesesAcumuladosCnpj >= 24 ? 'text-rose-700' : 'text-amber-700'
+                        e.mesesAcumuladosCnpj >= tetoMesesCnpj ? 'text-rose-700' : 'text-amber-700'
                       }`}
                     >
                       {e.mesesAcumuladosCnpj.toFixed(1)}m

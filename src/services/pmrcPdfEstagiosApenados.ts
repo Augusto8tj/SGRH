@@ -23,6 +23,14 @@ import {
   type PmrcFormId,
   type PmrcGeneratedDoc,
 } from './pmrcPdfPrimitives.ts';
+import {
+  canonicalizarNomeSecretaria,
+  normalizarRegimeEstagio,
+  normalizarStatusEstagiario,
+  normalizarTextoEstagio,
+  reconciliarBaseEstagios,
+  resolverVinculoTutor,
+} from './estagiosNormalizer.ts';
 
 function formatarDataComDiaSemana(iso: string): string {
   if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return formatarDataExtensoPTBR(iso, 'Rio Claro');
@@ -108,54 +116,15 @@ function cpfEstagiario(est: Estagiario, mascarar: boolean): string {
 }
 
 function normTextoComparacao(valor?: string): string {
-  return (valor || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
+  return normalizarTextoEstagio(valor);
 }
 
 function statusEstagiarioNorm(est: Estagiario): 'ativo' | 'desligado' | 'suspenso' {
-  const s = normTextoComparacao(est.status);
-  if (s.includes('deslig') || s.includes('inativ') || s.includes('encerr')) return 'desligado';
-  if (s.includes('susp')) return 'suspenso';
-  return 'ativo';
+  return normalizarStatusEstagiario(est.status);
 }
 
-function resolverTutorEstagiario(
-  est: Estagiario,
-  tutores: TutorEstagio[]
-): { tutor: TutorEstagio | null; nomeExibicao: string; chaveGrupo: string } {
-  const porId = est.tutorId ? tutores.find((t) => t.id === est.tutorId) ?? null : null;
-  if (porId) {
-    return {
-      tutor: porId,
-      nomeExibicao: porId.nome.trim(),
-      chaveGrupo: porId.id || normTextoComparacao(porId.nome),
-    };
-  }
-  const nomeEstNorm = normTextoComparacao(est.tutorNome);
-  if (nomeEstNorm) {
-    const porNome = tutores.find((t) => normTextoComparacao(t.nome) === nomeEstNorm) ?? null;
-    if (porNome) {
-      return {
-        tutor: porNome,
-        nomeExibicao: porNome.nome.trim(),
-        chaveGrupo: porNome.id || normTextoComparacao(porNome.nome),
-      };
-    }
-    return {
-      tutor: null,
-      nomeExibicao: (est.tutorNome || '').replace(/\s+/g, ' ').trim(),
-      chaveGrupo: `nome:${nomeEstNorm}`,
-    };
-  }
-  return {
-    tutor: null,
-    nomeExibicao: 'Supervisor não vinculado',
-    chaveGrupo: '__sem_supervisor__',
-  };
+function chaveSecretariaCanon(valor?: string): string {
+  return normalizarTextoEstagio(canonicalizarNomeSecretaria(valor) || valor || '');
 }
 
 // =============================================================================
@@ -776,12 +745,21 @@ export async function gerarPdfEstagioOuApenadoPmrc(
     // 25. FOLHA DE FREQUÊNCIA MENSAL DO ESTÁGIO (INDIVIDUAL OU LOTE SECRETARIA)
     // -------------------------------------------------------------------------
     case 'folha_frequencia_estagiario': {
-      const listaEstagiarios: Estagiario[] = ctx.estagiario
-        ? [ctx.estagiario]
-        : (ctx.estagiarios || [])
-            .filter((e) => e.status === 'ativo')
+      const rec = reconciliarBaseEstagios({
+        estagiariosRaw: ctx.estagiarios || (ctx.estagiario ? [ctx.estagiario] : []),
+        tutoresRaw: ctx.tutores || [],
+        contratosRaw: ctx.contratosEstagiario || [],
+      });
+      const filtroSecCanon = chaveSecretariaCanon(custom.filtroSecretariaEstagio);
+      const estSelReconciliado = ctx.estagiario
+        ? rec.estagiarios.find((e) => e.id && e.id === ctx.estagiario?.id) ?? ctx.estagiario
+        : null;
+      const listaEstagiarios: Estagiario[] = estSelReconciliado
+        ? [estSelReconciliado]
+        : rec.estagiarios
+            .filter((e) => statusEstagiarioNorm(e) === 'ativo')
             .filter((e) =>
-              custom.filtroSecretariaEstagio ? e.secretaria === custom.filtroSecretariaEstagio : true
+              filtroSecCanon ? chaveSecretariaCanon(e.secretaria) === filtroSecCanon : true
             )
             .slice(0, 40);
 
@@ -794,10 +772,14 @@ export async function gerarPdfEstagioOuApenadoPmrc(
         const est = alvos[idx];
         if (idx > 0) doc.addPage();
 
+        const contratosEst = est.id ? rec.contratosPorEstagiario.get(est.id) ?? [] : [];
         const contratoAtivo =
-          ctx.estagiario?.id === est.id
+          (est.id ? rec.contratoAtivoPorEstagiario.get(est.id) : undefined) ??
+          contratosEst.find((ct) => ct.ativo) ??
+          contratosEst[0] ??
+          (ctx.estagiario?.id === est.id
             ? ctx.contratosEstagiario?.find((ct) => ct.ativo) ?? ctx.contratosEstagiario?.[0]
-            : undefined;
+            : undefined);
 
         let y = await desenharCabecalhoInstitucional(doc, {
           titulo: 'Folha de Frequência de Estágio',
@@ -946,20 +928,26 @@ export async function gerarPdfEstagioOuApenadoPmrc(
     case 'memorando_fopag_estagiarios': {
       const numMemo = custom.numeroDocumento || '___';
       const folha = ctx.folhaEstagio;
-      const estMap = new Map((ctx.estagiarios || []).map((e) => [e.id, e]));
-      const contratosList = ctx.contratosEstagiario || [];
+      const recFopag = reconciliarBaseEstagios({
+        estagiariosRaw: ctx.estagiarios || [],
+        tutoresRaw: ctx.tutores || [],
+        contratosRaw: ctx.contratosEstagiario || [],
+      });
+      const estMap = new Map(recFopag.estagiarios.map((e) => [e.id, e]));
+      const contratosList = recFopag.contratos;
       const contratoById = new Map(contratosList.map((c) => [c.id, c]));
-      const contratoAtivoByEst = new Map<string, ContratoEstagio>();
-      for (const c of contratosList) {
-        if (!contratoAtivoByEst.has(c.estagiarioId) || c.ativo) {
-          contratoAtivoByEst.set(c.estagiarioId, c);
-        }
-      }
+      const contratoAtivoByEst = recFopag.contratoAtivoPorEstagiario;
+      const filtroSecFopag = chaveSecretariaCanon(custom.filtroSecretariaEstagio);
       const lancs = (ctx.lancamentosFolha || [])
         .filter((l) => !l.foraDaFolha)
-        .filter((l) =>
-          custom.filtroSecretariaEstagio ? l.secretaria === custom.filtroSecretariaEstagio : true
-        );
+        .filter((l) => {
+          if (!filtroSecFopag) return true;
+          const est = l.estagiarioId ? estMap.get(l.estagiarioId) : undefined;
+          return (
+            chaveSecretariaCanon(l.secretaria) === filtroSecFopag ||
+            (est ? chaveSecretariaCanon(est.secretaria) === filtroSecFopag : false)
+          );
+        });
       const taxaUnit = folha?.valorTaxaCieePadrao ?? custom.valorTaxaCieeUnitario ?? 61.57;
 
       const totalQt = lancs.length;
@@ -1416,9 +1404,13 @@ export async function gerarPdfEstagioOuApenadoPmrc(
     // 27. RELAÇÃO DE ESTAGIÁRIOS POR SECRETARIA — ATIVOS COMPLETO (LGPD)
     // -------------------------------------------------------------------------
     case 'relacao_estagiarios_secretaria': {
-      const tutoresLista = ctx.tutores || [];
+      const rec = reconciliarBaseEstagios({
+        estagiariosRaw: ctx.estagiarios || [],
+        tutoresRaw: ctx.tutores || [],
+        contratosRaw: ctx.contratosEstagiario || [],
+      });
       const filtroStatus = custom.filtroStatusEstagio || 'ativo';
-      const filtroSecNorm = normTextoComparacao(custom.filtroSecretariaEstagio);
+      const filtroSecNorm = chaveSecretariaCanon(custom.filtroSecretariaEstagio);
       const labelStatus =
         filtroStatus === 'todos'
           ? 'Todos os Status'
@@ -1428,10 +1420,10 @@ export async function gerarPdfEstagioOuApenadoPmrc(
               ? 'Suspensos'
               : 'Ativos';
 
-      const filtrados = (ctx.estagiarios || [])
+      const filtrados = rec.estagiarios
         .filter((e) => (filtroStatus === 'todos' ? true : statusEstagiarioNorm(e) === filtroStatus))
         .filter((e) =>
-          filtroSecNorm ? normTextoComparacao(e.secretaria) === filtroSecNorm : true
+          filtroSecNorm ? chaveSecretariaCanon(e.secretaria) === filtroSecNorm : true
         )
         .sort(
           (a, b) =>
@@ -1441,7 +1433,7 @@ export async function gerarPdfEstagioOuApenadoPmrc(
 
       const grupos = new Map<string, { rotulo: string; itens: Estagiario[] }>();
       for (const e of filtrados) {
-        const rotulo = (e.secretaria || '').replace(/\s+/g, ' ').trim() || 'Sem Secretaria';
+        const rotulo = canonicalizarNomeSecretaria(e.secretaria) || (e.secretaria || '').replace(/\s+/g, ' ').trim() || 'Sem Secretaria';
         const chave = normTextoComparacao(rotulo) || '__sem_secretaria__';
         const atual = grupos.get(chave) ?? { rotulo, itens: [] };
         atual.itens.push(e);
@@ -1479,8 +1471,9 @@ export async function gerarPdfEstagioOuApenadoPmrc(
             },
           ]);
           for (const e of grupo.itens) {
-            const tutorRes = resolverTutorEstagiario(e, tutoresLista);
+            const tutorRes = resolverVinculoTutor(e, rec.indiceTutores);
             const st = statusEstagiarioNorm(e);
+            const regime = normalizarRegimeEstagio(e.tipoRemuneracao);
             const row = [
               (e.nome || '').toUpperCase(),
               cpfEstagiario(e, custom.mascararCpfLgpd),
@@ -1488,7 +1481,7 @@ export async function gerarPdfEstagioOuApenadoPmrc(
               (e.nivel || '').toUpperCase(),
               e.setor || '—',
               tutorRes.chaveGrupo === '__sem_supervisor__' ? '—' : tutorRes.nomeExibicao,
-              e.tipoRemuneracao === 'remunerado' ? 'Remunerado' : 'Obrigatório',
+              regime === 'remunerado' ? 'Remunerado' : 'Obrigatório',
               `${e.mesesAcumuladosCnpj}m`,
             ];
             if (mostrarColunaStatus) {
@@ -1550,15 +1543,19 @@ export async function gerarPdfEstagioOuApenadoPmrc(
     // 28. RELAÇÃO POR SECRETARIA — ATIVOS FORA DA FOLHA DE PAGAMENTO
     // -------------------------------------------------------------------------
     case 'relacao_estagiarios_fora_fopag': {
-      const tutoresLista = ctx.tutores || [];
-      const filtroSecNorm = normTextoComparacao(custom.filtroSecretariaEstagio);
+      const rec = reconciliarBaseEstagios({
+        estagiariosRaw: ctx.estagiarios || [],
+        tutoresRaw: ctx.tutores || [],
+        contratosRaw: ctx.contratosEstagiario || [],
+      });
+      const filtroSecNorm = chaveSecretariaCanon(custom.filtroSecretariaEstagio);
       const idsNaFolha = new Set(
         (ctx.lancamentosFolha || []).filter((l) => !l.foraDaFolha).map((l) => l.estagiarioId)
       );
-      const fora = (ctx.estagiarios || [])
+      const fora = rec.estagiarios
         .filter((e) => statusEstagiarioNorm(e) === 'ativo' && (!e.id || !idsNaFolha.has(e.id)))
         .filter((e) =>
-          filtroSecNorm ? normTextoComparacao(e.secretaria) === filtroSecNorm : true
+          filtroSecNorm ? chaveSecretariaCanon(e.secretaria) === filtroSecNorm : true
         )
         .sort(
           (a, b) =>
@@ -1568,7 +1565,7 @@ export async function gerarPdfEstagioOuApenadoPmrc(
 
       const grupos = new Map<string, { rotulo: string; itens: Estagiario[] }>();
       for (const e of fora) {
-        const rotulo = (e.secretaria || '').replace(/\s+/g, ' ').trim() || 'Sem Secretaria';
+        const rotulo = canonicalizarNomeSecretaria(e.secretaria) || (e.secretaria || '').replace(/\s+/g, ' ').trim() || 'Sem Secretaria';
         const chave = normTextoComparacao(rotulo) || '__sem_secretaria__';
         const atual = grupos.get(chave) ?? { rotulo, itens: [] };
         atual.itens.push(e);
@@ -1597,14 +1594,15 @@ export async function gerarPdfEstagioOuApenadoPmrc(
             },
           ]);
           for (const e of grupo.itens) {
-            const tutorRes = resolverTutorEstagiario(e, tutoresLista);
+            const tutorRes = resolverVinculoTutor(e, rec.indiceTutores);
+            const regime = normalizarRegimeEstagio(e.tipoRemuneracao);
             bodyRows.push([
               (e.nome || '').toUpperCase(),
               cpfEstagiario(e, custom.mascararCpfLgpd),
               e.curso || '—',
               e.setor || '—',
               tutorRes.chaveGrupo === '__sem_supervisor__' ? '—' : tutorRes.nomeExibicao,
-              e.tipoRemuneracao === 'remunerado' ? 'Remunerado (Verificar)' : 'Obrigatório (Não Remun.)',
+              regime === 'remunerado' ? 'Remunerado (Verificar)' : 'Obrigatório (Não Remun.)',
               e.observacoes?.slice(0, 60) || 'Sem lançamento na competência',
             ]);
           }
@@ -1655,16 +1653,19 @@ export async function gerarPdfEstagioOuApenadoPmrc(
     // 29. RELAÇÃO DE ESTAGIÁRIOS POR SUPERVISOR / TUTOR
     // -------------------------------------------------------------------------
     case 'relacao_estagiarios_supervisor': {
-      const tutoresLista = ctx.tutores || [];
+      const rec = reconciliarBaseEstagios({
+        estagiariosRaw: ctx.estagiarios || [],
+        tutoresRaw: ctx.tutores || [],
+        contratosRaw: ctx.contratosEstagiario || [],
+      });
       const filtroStatus = custom.filtroStatusEstagio || 'ativo';
       const filtroSupNorm = normTextoComparacao(custom.filtroSupervisorEstagio);
-      const filtroSecNorm = normTextoComparacao(custom.filtroSecretariaEstagio);
+      const filtroSecNorm = chaveSecretariaCanon(custom.filtroSecretariaEstagio);
       const tutorAlvoFiltro = filtroSupNorm
-        ? tutoresLista.find(
-            (t) =>
-              t.id === custom.filtroSupervisorEstagio ||
-              normTextoComparacao(t.nome) === filtroSupNorm
-          ) ?? null
+        ? rec.indiceTutores.porId.get(custom.filtroSupervisorEstagio) ??
+          rec.indiceTutores.porNomeExato.get(filtroSupNorm) ??
+          rec.tutores.find((t) => normTextoComparacao(t.nome) === filtroSupNorm) ??
+          null
         : null;
 
       const labelStatus =
@@ -1676,14 +1677,16 @@ export async function gerarPdfEstagioOuApenadoPmrc(
               ? 'Suspensos'
               : 'Ativos';
 
-      const itensResolvidos = (ctx.estagiarios || [])
+      const itensResolvidos = rec.estagiarios
         .filter((e) => (filtroStatus === 'todos' ? true : statusEstagiarioNorm(e) === filtroStatus))
-        .map((est) => ({ est, res: resolverTutorEstagiario(est, tutoresLista) }))
+        .map((est) => ({ est, res: resolverVinculoTutor(est, rec.indiceTutores) }))
         .filter(({ est, res }) => {
           if (filtroSupNorm) {
             const bateId = Boolean(
               tutorAlvoFiltro?.id &&
-                (res.tutor?.id === tutorAlvoFiltro.id || est.tutorId === tutorAlvoFiltro.id)
+                (res.tutorIdCanonico === tutorAlvoFiltro.id ||
+                  res.tutor?.id === tutorAlvoFiltro.id ||
+                  est.tutorId === tutorAlvoFiltro.id)
             );
             const bateNome =
               normTextoComparacao(res.nomeExibicao) === filtroSupNorm ||
@@ -1692,8 +1695,8 @@ export async function gerarPdfEstagioOuApenadoPmrc(
           }
           if (filtroSecNorm) {
             const bateSec =
-              normTextoComparacao(est.secretaria) === filtroSecNorm ||
-              (res.tutor?.secretaria && normTextoComparacao(res.tutor.secretaria) === filtroSecNorm);
+              chaveSecretariaCanon(est.secretaria) === filtroSecNorm ||
+              (res.tutor?.secretaria ? chaveSecretariaCanon(res.tutor.secretaria) === filtroSecNorm : false);
             if (!bateSec) return false;
           }
           return true;

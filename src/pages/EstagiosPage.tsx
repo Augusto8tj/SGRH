@@ -34,6 +34,7 @@ import type {
   UsuarioPerfil,
 } from '../types/database.ts';
 import {
+  aplicarSaneamentoEstagiosEmLote,
   criarOuAbrirFolhaEstagio,
   excluirContratoEstagioERecalcular,
   finalizarFolhaEstagio,
@@ -46,14 +47,19 @@ import {
   listarTutores,
   registrarAuditoriaLGPD,
   salvarContratoEstagioERecalcular,
+  atualizarFotoEstagiario,
   salvarEstagiario,
   salvarLancamentoFolhaEstagio,
   salvarTutor,
   salvarTutoresEmLote,
-  sincronizarTetoEstagiariosComContratos,
   vincularEstagiariosEmLote,
   vincularTutorAEstagiario,
 } from '../services/rhRepository.ts';
+import {
+  normalizarStatusEstagiario,
+  reconciliarBaseEstagios,
+  resolverSecretariaCanonica,
+} from '../services/estagiosNormalizer.ts';
 import type { ResultadoPreviaImportacaoTutoresLocal } from '../services/spreadsheetImporter.ts';
 import {
   calcularLancamentoEstagio,
@@ -92,6 +98,7 @@ import {
 } from '../components/CandidatePhotoComponents.tsx';
 import {
   EstagiarioDetailCard,
+  EstagiarioFotoFormField,
   EstagiarioPhotoLightbox,
   estagiarioToFotoRef,
 } from '../components/EstagiarioDetailCard.tsx';
@@ -184,10 +191,8 @@ export function EstagiosPage({
   const [subtab, setSubtab] = useState<'folha' | 'estagiarios' | 'tutores' | 'relatorios'>('folha');
   const [loading, setLoading] = useState(true);
 
-  const [estagiarios, setEstagiarios] = useState<Estagiario[]>([]);
   const [estagiariosRaw, setEstagiariosRaw] = useState<Estagiario[]>([]);
-  const [tutores, setTutores] = useState<TutorEstagio[]>([]);
-  const [todosContratos, setTodosContratos] = useState<ContratoEstagio[]>([]);
+  const [tutoresRaw, setTutoresRaw] = useState<TutorEstagio[]>([]);
   const [contratosRaw, setContratosRaw] = useState<ContratoEstagio[]>([]);
   const [folhas, setFolhas] = useState<FolhaEstagio[]>([]);
   const [configs, setConfigs] = useState<Record<string, ConfiguracaoRH>>({});
@@ -278,6 +283,21 @@ export function EstagiosPage({
   const transportePadrao = paramEstagio?.valorTransporte ?? PARAMETROS_ESTAGIO_PADRAO.valorTransporte;
   const taxaCieePadrao = paramEstagio?.valorTaxaCiee ?? PARAMETROS_ESTAGIO_PADRAO.valorTaxaCiee;
 
+  const reconciliacao = useMemo(
+    () =>
+      reconciliarBaseEstagios({
+        estagiariosRaw,
+        tutoresRaw,
+        contratosRaw,
+        tetoMesesCnpj,
+      }),
+    [estagiariosRaw, tutoresRaw, contratosRaw, tetoMesesCnpj]
+  );
+
+  const estagiarios = reconciliacao.estagiarios;
+  const tutores = reconciliacao.tutores;
+  const todosContratos = reconciliacao.contratos;
+
   async function carregarTudo(forceRefresh = false) {
     setLoading(true);
     try {
@@ -288,30 +308,18 @@ export function EstagiosPage({
         listarFolhasEstagio(120, forceRefresh),
         listarConfiguracoesRH(forceRefresh),
       ]);
-      const contratosPorEst = new Map<string, ContratoEstagio[]>();
-      const ctrReconciliados = ctrList.map((c) => {
-        const prazoEfetivo = calcularPrazoEfetivoContrato(c);
-        const rec: ContratoEstagio = { ...c, prazoMeses: prazoEfetivo };
-        const arr = contratosPorEst.get(c.estagiarioId) || [];
-        arr.push(rec);
-        contratosPorEst.set(c.estagiarioId, arr);
-        return rec;
-      });
-
-      const estReconciliados = estList.map((est) => {
-        const ctrs = est.id ? contratosPorEst.get(est.id) || [] : [];
-        if (ctrs.length === 0) return est;
-        return {
-          ...est,
-          mesesAcumuladosCnpj: calcularMesesAcumuladosContratos(ctrs, est.mesesAcumuladosCnpj),
-        };
+      const tetoCfg =
+        cfgMap.parametros_estagio?.tetoMesesCnpj ?? PARAMETROS_ESTAGIO_PADRAO.tetoMesesCnpj;
+      const rec = reconciliarBaseEstagios({
+        estagiariosRaw: estList,
+        tutoresRaw: tutList,
+        contratosRaw: ctrList,
+        tetoMesesCnpj: tetoCfg,
       });
 
       setEstagiariosRaw(estList);
+      setTutoresRaw(tutList);
       setContratosRaw(ctrList);
-      setEstagiarios(estReconciliados);
-      setTutores(tutList);
-      setTodosContratos(ctrReconciliados);
       setFolhas(folList);
       setConfigs(cfgMap);
 
@@ -320,13 +328,13 @@ export function EstagiosPage({
         setFolhaSelecionadaId(firstFolhaId);
       }
 
-      const ativos = estReconciliados.filter((e) => e.status === 'ativo').length;
-      const alertas = estReconciliados.filter((e) => {
-        const check = verificarTeto24Meses(e.mesesAcumuladosCnpj, e.pcd);
+      const ativos = rec.estagiarios.filter((e) => e.status === 'ativo').length;
+      const alertas = rec.estagiarios.filter((e) => {
+        const check = verificarTeto24Meses(e.mesesAcumuladosCnpj, e.pcd, tetoCfg);
         return e.status === 'ativo' && (check.nivel === 'atencao' || check.nivel === 'excedido');
       }).length;
       onContextSummary(
-        `Módulo Estágios (CIEE): ${estReconciliados.length} estagiários (${ativos} ativos), ${alertas} em atenção/excedido no teto de 24 meses, ${tutList.length} tutores e ${folList.length} folhas mensais.`
+        `Módulo Estágios (CIEE): ${rec.estagiarios.length} estagiários (${ativos} ativos), ${alertas} em atenção/excedido no teto de ${tetoCfg} meses, ${rec.tutores.length} tutores e ${folList.length} folhas mensais.`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao carregar módulo de estágios.';
@@ -370,59 +378,25 @@ export function EstagiosPage({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [estagiarios]);
 
-  const contratosPorEstagiario = useMemo(() => {
-    const mapa = new Map<string, ContratoEstagio[]>();
-    for (const c of todosContratos) {
-      const arr = mapa.get(c.estagiarioId) || [];
-      arr.push(c);
-      mapa.set(c.estagiarioId, arr);
-    }
-    return mapa;
-  }, [todosContratos]);
+  const contratosPorEstagiario = reconciliacao.contratosPorEstagiario;
 
-  const divergenciasTeto = useMemo(() => {
-    const porEstRaw = new Map<string, ContratoEstagio[]>();
-    let contratosDivergentes = 0;
-    for (const c of contratosRaw) {
-      const arr = porEstRaw.get(c.estagiarioId) || [];
-      arr.push(c);
-      porEstRaw.set(c.estagiarioId, arr);
-      const prazoReal = calcularPrazoEfetivoContrato(c);
-      if (Math.abs((Number(c.prazoMeses) || 0) - prazoReal) >= 0.01) {
-        contratosDivergentes++;
-      }
-    }
-    let estagiariosDivergentes = 0;
-    for (const est of estagiariosRaw) {
-      if (!est.id) continue;
-      const ctrs = porEstRaw.get(est.id) || [];
-      if (ctrs.length === 0) continue;
-      const totalReal = calcularMesesAcumuladosContratos(ctrs, 0);
-      if (Math.abs((Number(est.mesesAcumuladosCnpj) || 0) - totalReal) >= 0.01) {
-        estagiariosDivergentes++;
-      }
-    }
-    return {
-      estagiarios: estagiariosDivergentes,
-      contratos: contratosDivergentes,
-    };
-  }, [estagiariosRaw, contratosRaw]);
-
-  async function handleSincronizarTetoNaPlanilha() {
+  async function handleAplicarSaneamentoEstagios() {
     setSincronizandoTeto(true);
     try {
-      const res = await sincronizarTetoEstagiariosComContratos(estagiariosRaw, contratosRaw);
+      const res = await aplicarSaneamentoEstagiosEmLote(reconciliacao);
+      const total =
+        res.estagiariosAtualizados + res.tutoresAtualizados + res.contratosAtualizados;
       onNotify(
         'sucesso',
-        res.estagiariosAtualizados > 0 || res.contratosAtualizados > 0
-          ? `Teto 24M sincronizado na planilha: ${res.estagiariosAtualizados} estagiário(s) e ${res.contratosAtualizados} contrato(s) atualizados.`
-          : 'Todos os contratos e tempos acumulados já estão sincronizados na planilha.'
+        total > 0
+          ? `Saneamento gravado na planilha Google Sheets: ${res.estagiariosAtualizados} estagiário(s), ${res.tutoresAtualizados} tutor(es) e ${res.contratosAtualizados} contrato(s) atualizados.`
+          : 'Todos os cadastros de estagiários, tutores e contratos já estão padronizados na planilha.'
       );
       await carregarTudo(true);
     } catch (err) {
       onNotify(
         'erro',
-        err instanceof Error ? err.message : 'Erro ao sincronizar Teto 24M na planilha.'
+        err instanceof Error ? err.message : 'Erro ao gravar saneamento na planilha.'
       );
     } finally {
       setSincronizandoTeto(false);
@@ -575,12 +549,17 @@ export function EstagiosPage({
           nivel: formEst.nivel,
           periodo: formEst.periodo || undefined,
           turno: formEst.turno || undefined,
-          secretaria: formEst.secretaria,
+          secretaria:
+            resolverSecretariaCanonica({
+              secretariaRaw: formEst.secretaria,
+              setorRaw: formEst.setor,
+              tutorSecretaria: tutorObj?.secretaria,
+            }).secretariaEfetiva || formEst.secretaria,
           setor: formEst.setor || undefined,
           tutorId: tutorObj?.id,
           tutorNome: tutorObj?.nome || formEst.tutorNomeLivre.trim() || undefined,
           tipoRemuneracao: formEst.tipoRemuneracao,
-          status: formEst.status,
+          status: normalizarStatusEstagiario(formEst.status),
           mesesAcumuladosCnpj: Number(formEst.mesesAcumuladosCnpj) || 0,
           ultimaFolhaPonto: formEst.ultimaFolhaPonto || undefined,
           seiNup: formEst.seiNup || undefined,
@@ -1153,6 +1132,7 @@ export function EstagiosPage({
       const gerado = await gerarDocumentoPmrc('folha_frequencia_estagiario', {
         estagiario: est,
         estagiarios: [est],
+        contratosEstagiario: est.id ? contratosPorEstagiario.get(est.id) || [] : [],
         tutores,
         configs,
         custom,
@@ -1318,6 +1298,20 @@ export function EstagiosPage({
     }
   }
 
+  async function handleFotoEstagiarioAtualizada(est: Estagiario, novoNomeArquivo: string) {
+    if (!est.id) return;
+    const valorLimpo = novoNomeArquivo.trim();
+    await atualizarFotoEstagiario(est.id, valorLimpo, est.nome);
+    setEstagiariosRaw((prev) =>
+      prev.map((item) =>
+        item.id === est.id ? { ...item, fotoEstagiario: valorLimpo || undefined } : item
+      )
+    );
+    setEstagiarioFotoLightbox((prev) =>
+      prev && prev.id === est.id ? { ...prev, fotoEstagiario: valorLimpo || undefined } : prev
+    );
+  }
+
   const folhaTravada = folhaAtual?.status === 'finalizada' && perfil.perfil !== 'admin_rh';
   const prazoPrevistoNovoContrato = calcularPrazoMesesContrato(
     formContrato.dataInicio,
@@ -1397,34 +1391,51 @@ export function EstagiosPage({
         <div className="space-y-4">
           <PastaFotosBar compact />
 
-          {(divergenciasTeto.estagiarios > 0 || divergenciasTeto.contratos > 0) && (
-            <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {reconciliacao.resumoAuditoria.totalCorrecoesEmLote > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="flex items-start gap-2.5 text-xs text-amber-950">
                 <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                 <div>
                   <p className="font-semibold">
-                    Teto 24M recalculado em tempo real pela soma de todos os contratos anotados
+                    Auditoria automática: {reconciliacao.resumoAuditoria.totalCorrecoesEmLote}{' '}
+                    registro(s) padronizados em tela (aguardando gravação na planilha)
                   </p>
                   <p className="text-amber-900/90 mt-0.5">
-                    Detectamos divergência nos valores salvos anteriormente na planilha Google Sheets
-                    ({divergenciasTeto.estagiarios} estagiário(s) e {divergenciasTeto.contratos}{' '}
-                    contrato(s)). Clique ao lado para gravar o somatório exato na planilha.
+                    {reconciliacao.resumoAuditoria.secretariasFalsaAdm > 0
+                      ? `${reconciliacao.resumoAuditoria.secretariasFalsaAdm} lotação(ões) indevida(s) em "Administração" corrigida(s) pelo setor/tutor · `
+                      : ''}
+                    {reconciliacao.resumoAuditoria.vinculosTutorCorrigiveis > 0
+                      ? `${reconciliacao.resumoAuditoria.vinculosTutorCorrigiveis} vínculo(s) Estagiário ↔ Tutor recuperado(s) · `
+                      : ''}
+                    {reconciliacao.resumoAuditoria.teto24mDivergentes > 0 ||
+                    reconciliacao.resumoAuditoria.contratosPrazoDivergente > 0
+                      ? `${reconciliacao.resumoAuditoria.teto24mDivergentes} teto(s) 24M e ${reconciliacao.resumoAuditoria.contratosPrazoDivergente} contrato(s) recalculados`
+                      : 'Padronização de secretarias, status e vínculos concluída em tempo real.'}
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={sincronizandoTeto}
-                onClick={() => void handleSincronizarTetoNaPlanilha()}
-                className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                {sincronizandoTeto ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="w-3.5 h-3.5" />
-                )}
-                {sincronizandoTeto ? 'Sincronizando...' : 'Sincronizar Teto 24M na Planilha'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSubtab('relatorios')}
+                  className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-amber-950 bg-white hover:bg-amber-100 border border-amber-300 rounded-lg whitespace-nowrap"
+                >
+                  Ver Diagnóstico Completo
+                </button>
+                <button
+                  type="button"
+                  disabled={sincronizandoTeto}
+                  onClick={() => void handleAplicarSaneamentoEstagios()}
+                  className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  {sincronizandoTeto ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  {sincronizandoTeto ? 'Gravando...' : 'Gravar Correções na Planilha'}
+                </button>
+              </div>
             </div>
           )}
 
@@ -1691,13 +1702,9 @@ export function EstagiosPage({
                       : []
                   }
                   tutorVinculado={
-                    tutores.find(
-                      (t) =>
-                        (estagiarioSelecionado.tutorId && t.id === estagiarioSelecionado.tutorId) ||
-                        (estagiarioSelecionado.tutorNome &&
-                          t.nome.trim().toLowerCase() ===
-                            estagiarioSelecionado.tutorNome.trim().toLowerCase())
-                    ) || null
+                    (estagiarioSelecionado.id
+                      ? reconciliacao.vinculoPorEstagiarioId.get(estagiarioSelecionado.id)?.tutor
+                      : null) || null
                   }
                   cpfVisivel={Boolean(
                     estagiarioSelecionado.id && cpfsRevelados[estagiarioSelecionado.id]
@@ -1759,6 +1766,7 @@ export function EstagiosPage({
             lancamentos={lancamentos}
             estagiarios={estagiarios}
             tutores={tutores}
+            contratoAtivoPorEstagiario={reconciliacao.contratoAtivoPorEstagiario}
             configs={configs}
             isAdmin={perfil.perfil === 'admin_rh'}
             onAbrirNovaFolha={() => setModalNovaFolhaAberto(true)}
@@ -1778,6 +1786,7 @@ export function EstagiosPage({
         <EstagioTutoresWorkspace
           tutores={tutores}
           estagiarios={estagiarios}
+          reconciliacao={reconciliacao}
           tutorSelecionadoId={tutorSelecionadoId}
           onSelectTutor={setTutorSelecionadoId}
           onAbrirNovoTutor={() => {
@@ -1829,6 +1838,10 @@ export function EstagiosPage({
           estagiarios={estagiarios}
           tutores={tutores}
           contratos={todosContratos}
+          reconciliacao={reconciliacao}
+          tetoMesesCnpj={tetoMesesCnpj}
+          saneandoBase={sincronizandoTeto}
+          onAplicarSaneamentoEstagios={handleAplicarSaneamentoEstagios}
           folhaAtual={folhaAtual}
           lancamentos={lancamentos}
           competencia={folhaAtual?.competencia || `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`}
@@ -1934,18 +1947,23 @@ export function EstagiosPage({
                       className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
                     />
                   </div>
-                  <div className="sm:col-span-3">
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Foto no Google Drive (variável <span className="font-mono">fotoEstagiario</span>)
-                    </label>
-                    <input
-                      type="text"
-                      value={formEst.fotoEstagiario}
-                      onChange={(e) => setFormEst({ ...formEst, fotoEstagiario: e.target.value })}
-                      placeholder="Ex.: 12345.jpg ou caminho/nome do arquivo na pasta de fotos do Drive"
-                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
-                    />
-                  </div>
+                  <EstagiarioFotoFormField
+                    estagiarioId={editEstId}
+                    nome={formEst.nome}
+                    cpf={formEst.cpf}
+                    rg={formEst.rg}
+                    inscricaoCiee={formEst.inscricaoCiee}
+                    value={formEst.fotoEstagiario}
+                    onChange={(novoValor) => setFormEst({ ...formEst, fotoEstagiario: novoValor })}
+                    onDriveSync={async (novoNomeArquivo) => {
+                      if (!editEstId) return;
+                      const alvo = estagiarios.find((item) => item.id === editEstId);
+                      if (alvo) {
+                        await handleFotoEstagiarioAtualizada(alvo, novoNomeArquivo);
+                      }
+                    }}
+                    onNotify={onNotify}
+                  />
                 </div>
               </div>
 
@@ -3092,6 +3110,8 @@ export function EstagiosPage({
       <EstagiarioPhotoLightbox
         estagiario={estagiarioFotoLightbox}
         onClose={() => setEstagiarioFotoLightbox(null)}
+        onFotoAtualizada={handleFotoEstagiarioAtualizada}
+        onNotify={onNotify}
       />
 
       <EstagioMemorandoModal

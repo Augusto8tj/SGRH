@@ -893,6 +893,12 @@ function doPost(e) {
     if (action === 'ARQUIVAR_PDF_DOSSIE_DRIVE') {
       return respostaJson_(acaoArquivarPdfDrive_(ss, sess, req));
     }
+    if (action === 'ENVIAR_FOTO_DRIVE') {
+      return respostaJson_(acaoEnviarFotoDrive_(ss, sess, req));
+    }
+    if (action === 'EXCLUIR_FOTO_DRIVE') {
+      return respostaJson_(acaoExcluirFotoDrive_(ss, sess, req));
+    }
 
     // Ações Exclusivas de Administrador
     if (action === 'ADMIN_LISTAR_USUARIOS') {
@@ -2149,6 +2155,156 @@ function acaoBaixarFotoDriveBase64_(req) {
     success: true,
     mimeType: mime,
     dataUrl: 'data:' + mime + ';base64,' + b64
+  };
+}
+
+function sanitizarNomeArquivoFotoDrive_(nomeBruto, mimeType) {
+  var limpo = String(nomeBruto || '')
+    .replace(/[\\\\/:*?"<>|]/g, '_')
+    .replace(/\\s+/g, ' ')
+    .trim();
+  if (!limpo) {
+    limpo = 'foto_' + Date.now();
+  }
+  var extAtual = obterExtensaoArquivo_(limpo);
+  if (!extAtual || !IMAGE_EXTS_SGRH_[extAtual]) {
+    var extPadrao = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+    limpo = limpo.replace(/\\.+$/, '') + '.' + extPadrao;
+  }
+  return limpo.substring(0, 140);
+}
+
+function acaoEnviarFotoDrive_(ss, sess, req) {
+  var imageBase64 = String(req.imageBase64 || '').trim();
+  if (!imageBase64) {
+    throw new Error('Imagem em Base64 não informada para envio ao Google Drive.');
+  }
+  var mimeType = String(req.mimeType || 'image/jpeg').toLowerCase().trim();
+  if (
+    mimeType !== 'image/jpeg' &&
+    mimeType !== 'image/png' &&
+    mimeType !== 'image/webp' &&
+    mimeType !== 'image/gif'
+  ) {
+    throw new Error('Formato de imagem não suportado. Utilize JPG, PNG, WEBP ou GIF.');
+  }
+  var bytes = Utilities.base64Decode(imageBase64);
+  if (!bytes || bytes.length === 0) {
+    throw new Error('Conteúdo de imagem inválido.');
+  }
+  if (bytes.length > 5 * 1024 * 1024) {
+    throw new Error('A imagem excede o limite de 5 MB para envio ao Google Drive.');
+  }
+
+  var rootId = obterPhotosRootFolderId_(req.folderId);
+  var info = listarArvorePastaFotos_(rootId, false);
+  var allowedParents = {};
+  for (var i = 0; i < info.searchFolderIds.length; i++) {
+    allowedParents[info.searchFolderIds[i]] = true;
+  }
+
+  var destinoFolder = DriveApp.getFolderById(rootId);
+  var replaceFileId = String(req.replaceFileId || '').trim();
+  var oldFileObj = null;
+
+  if (replaceFileId && /^[a-zA-Z0-9_-]{10,}$/.test(replaceFileId)) {
+    try {
+      var candidatoOld = DriveApp.getFileById(replaceFileId);
+      if (!candidatoOld.isTrashed()) {
+        var pIt = candidatoOld.getParents();
+        while (pIt.hasNext()) {
+          var parent = pIt.next();
+          if (allowedParents[parent.getId()]) {
+            destinoFolder = parent;
+            oldFileObj = candidatoOld;
+            break;
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  var fileName = sanitizarNomeArquivoFotoDrive_(req.fileName, mimeType);
+  var blob = Utilities.newBlob(bytes, mimeType, fileName);
+  var novoArquivo = destinoFolder.createFile(blob);
+
+  var replacedFileId = '';
+  if (oldFileObj && oldFileObj.getId() !== novoArquivo.getId()) {
+    try {
+      oldFileObj.setTrashed(true);
+      replacedFileId = oldFileObj.getId();
+    } catch (e) {}
+  }
+
+  try {
+    CacheService.getScriptCache().remove('sgrh_photo_tree_v2_' + rootId);
+  } catch (e) {}
+
+  registrarLog_(
+    ss,
+    sess.nome + ' (' + sess.matricula + ')',
+    replacedFileId ? 'SUBSTITUIR_FOTO_DRIVE' : 'ENVIAR_FOTO_DRIVE',
+    String(req.referencia || fileName).substring(0, 120),
+    'Foto "' + fileName + '" gravada na pasta "' + destinoFolder.getName() + '"' +
+      (replacedFileId ? ' (anterior enviada à lixeira)' : '')
+  );
+
+  return {
+    success: true,
+    file: serializarFotoDrive_(novoArquivo),
+    dataUrl: 'data:' + mimeType + ';base64,' + imageBase64,
+    folderName: destinoFolder.getName(),
+    replacedFileId: replacedFileId
+  };
+}
+
+function acaoExcluirFotoDrive_(ss, sess, req) {
+  var fileId = String(req.fileId || '').trim();
+  if (!fileId || !/^[a-zA-Z0-9_-]{10,}$/.test(fileId)) {
+    throw new Error('ID de arquivo de foto inválido para exclusão.');
+  }
+  var rootId = obterPhotosRootFolderId_(req.folderId);
+  var info = listarArvorePastaFotos_(rootId, false);
+  var allowedParents = {};
+  for (var i = 0; i < info.searchFolderIds.length; i++) {
+    allowedParents[info.searchFolderIds[i]] = true;
+  }
+
+  var file = DriveApp.getFileById(fileId);
+  var autorizado = false;
+  var pIt = file.getParents();
+  while (pIt.hasNext()) {
+    var parent = pIt.next();
+    if (allowedParents[parent.getId()]) {
+      autorizado = true;
+      break;
+    }
+  }
+  if (!autorizado) {
+    throw new Error('Arquivo fora da pasta de fotos autorizada do SGRH.');
+  }
+
+  var nomeArquivo = file.getName();
+  if (!file.isTrashed()) {
+    file.setTrashed(true);
+  }
+
+  try {
+    CacheService.getScriptCache().remove('sgrh_photo_tree_v2_' + rootId);
+  } catch (e) {}
+
+  registrarLog_(
+    ss,
+    sess.nome + ' (' + sess.matricula + ')',
+    'EXCLUIR_FOTO_DRIVE',
+    String(req.referencia || nomeArquivo).substring(0, 120),
+    'Foto "' + nomeArquivo + '" movida para a Lixeira do Google Drive.'
+  );
+
+  return {
+    success: true,
+    deletedFileId: fileId,
+    fileName: nomeArquivo
   };
 }
 `;

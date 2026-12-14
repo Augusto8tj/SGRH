@@ -873,8 +873,8 @@ REGRAS DE CONDUTA E VERACIDADE:
 MAPA REAL E COMPLETO DO SGRH-PMRC (9 MÓDULOS):
 1. **Painel Executivo** (id: nav-dashboard):
    - Indicadores consolidados de Concursos/Convocações, Cargos/Vagas, Estágios (CIEE), Serviços Comunitários (TJ-RJ), alertas do teto de 24 meses, mural de lembretes e atalhos rápidos para os módulos.
-2. **Convocações** (id: nav-convocacoes):
-   - Rotina completa de convocação por edital e cargo.
+2. **Convocações e Pleitos** (id: nav-convocacoes):
+   - Rotina completa de convocação por edital e cargo e gestão integrada de **Processos / Pleitos das Secretarias** (solicitações de pessoal com múltiplos cargos, status, edição e saldo de vagas).
    - Alternância legal automática entre Ampla Concorrência, Cota Racial (Lei 12.990/2014) e PcD, com carrossel de vagas e análise inteligente da fila.
    - Controle de Comparecimento / Não Comparecimento / Desistência (com preservação de vaga da respectiva lista) e geração de lotes oficiais de convocação, telegramas Correios e termos.
 3. **Concursos e Posse** (id: nav-concursos):
@@ -882,9 +882,8 @@ MAPA REAL E COMPLETO DO SGRH-PMRC (9 MÓDULOS):
    - **Fotos 3x4 automáticas sob demanda (Google Drive RH)**: conectando uma conta com permissão de leitura à pasta compartilhada "Fotos" do RH, o SGRH carrega automaticamente apenas as fotos dos candidatos visíveis na tela (dezenas de requisições rápidas, sem varrer 16.000 arquivos).
    - Dossiê completo do candidato, revelação auditada de CPF (LGPD), geração de documentos admissionais e registro de **Posse / Exercício** com atualização do saldo de vagas e ponte nativa para o SGEP (estágio probatório de 36 meses).
    - Regra de trava: não permite marcar simultaneamente "Compareceu" e "Não compareceu".
-4. **Cargos e Pleitos** (id: nav-cargos_pleitos):
-   - Quadro de cargos, vagas criadas, ocupadas, convocadas e **Saldo Futuro** (Vagos = Total - Ocupados; Saldo Futuro = Vagos - Solicitado pendente).
-   - Registro e acompanhamento de solicitações de pessoal (pleitos) das Secretarias Municipais.
+4. **Quadro de Cargos & Vagas** (dentro de **Configurações**, id: nav-configuracoes, aba Cargos & Vagas):
+   - Planilha editável do quadro de cargos, vagas criadas em lei, ocupadas, pleitos pendentes e **Saldo Futuro**, com edição rápida em formato planilha e exportação Excel.
 5. **Central de Documentos** (id: nav-documentos):
    - **Aba Estúdio & Visualizador (35)** (id: tab-docs-estudio): 35 formulários e relatórios oficiais com Brasão PMRC (Cartas de Apresentação, Abertura de Conta Itaú, Checklists Processo/Contrato com foto 3x4, Declarações de Parentesco/Bens/Acumulação/Não Condenação/Residência/Ciência/Comparecimento/Exames, Questionário de Saúde 44 itens, Pareceres Heteroidentificação, Convocação Lote, Memorandos Decreto/Admissão/Fopag Estagiários, Telegrama Correios, Folha de Frequência Estagiário, Relações por Secretaria/Supervisor/Fora da Fopag e 6 Expedientes TJ-RJ), com **Visualizador de PDF ao vivo na tela** (zoom, paginação, impressão direta), **Pacotes ZIP em 1 clique** (id: btn-kits-zip — 4 kits: Posse Efetivo, Contrato Temporário, Convocação em Lote e Estágios & Transparência), **Baixar PDF** (id: btn-baixar-pdf), **HTML SEI** (id: btn-copiar-sei) e **Registrar** na Central (id: btn-registrar-central).
    - **Aba Expedientes Salvos** (id: tab-docs-expedientes): histórico de documentos registrados no Firestore com visualização em PDF, cópia HTML SEI, selo de protocolo Docs PMRC e exportação.

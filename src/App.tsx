@@ -25,14 +25,13 @@ import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { DrivePhotosProvider } from './contexts/DrivePhotosContext.tsx';
 import { ThemeProvider } from './contexts/ThemeContext.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
-import { ConvocacoesPage } from './pages/ConvocacoesPage.tsx';
+import { ConvocacoesPage, type AbaPrincipalConvocacoes } from './pages/ConvocacoesPage.tsx';
 import { ConcursosPage } from './pages/ConcursosPage.tsx';
-import { CargosPleitosPage } from './pages/CargosPleitosPage.tsx';
 import { CentralDocumentosPage } from './pages/CentralDocumentosPage.tsx';
 import { EstagiosPage } from './pages/EstagiosPage.tsx';
 import { ApenadosPage } from './pages/ApenadosPage.tsx';
 import { ImportadorPage } from './pages/ImportadorPage.tsx';
-import { ConfiguracoesPage } from './pages/ConfiguracoesPage.tsx';
+import { ConfiguracoesPage, type ConfiguracoesSubtab } from './pages/ConfiguracoesPage.tsx';
 import type { CentralDocumentosIntent } from './services/pmrcPdfPrimitives.ts';
 
 function SgrhApplication() {
@@ -59,6 +58,8 @@ function SgrhApplication() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [brasaoError, setBrasaoError] = useState(false);
   const [docIntent, setDocIntent] = useState<CentralDocumentosIntent | null>(null);
+  const [configSubtab, setConfigSubtab] = useState<ConfiguracoesSubtab | null>(null);
+  const [convocacoesTab, setConvocacoesTab] = useState<AbaPrincipalConvocacoes | null>(null);
 
   const handleNotify = useCallback((tipo: 'sucesso' | 'erro' | 'info', texto: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -69,6 +70,16 @@ function SgrhApplication() {
   const handleAbrirCentralDocumentos = useCallback((intent: CentralDocumentosIntent) => {
     setDocIntent({ ...intent, nonce: Date.now() });
     setActiveSection('documentos');
+  }, []);
+
+  const handleAbrirCargosVagas = useCallback(() => {
+    setConfigSubtab('cargos');
+    setActiveSection('configuracoes');
+  }, []);
+
+  const handleAbrirProcessosPleitos = useCallback(() => {
+    setConvocacoesTab('processos');
+    setActiveSection('convocacoes');
   }, []);
 
   const handleAcionarBuscaGlobal = useCallback(() => {
@@ -341,6 +352,8 @@ function SgrhApplication() {
             <DashboardPage
               perfil={perfil}
               onNavigate={setActiveSection}
+              onAbrirProcessosPleitos={handleAbrirProcessosPleitos}
+              onAbrirCargosVagas={handleAbrirCargosVagas}
               onAbrirCentralDocumentos={handleAbrirCentralDocumentos}
               onNotify={handleNotify}
               onContextSummary={setScreenSummary}
@@ -348,6 +361,9 @@ function SgrhApplication() {
           )}
           {safeSection === 'convocacoes' && (
             <ConvocacoesPage
+              initialTab={convocacoesTab}
+              onTabConsumed={() => setConvocacoesTab(null)}
+              onAbrirCargosVagas={handleAbrirCargosVagas}
               onAbrirCentralDocumentos={handleAbrirCentralDocumentos}
               onNotify={handleNotify}
               onContextSummary={setScreenSummary}
@@ -355,14 +371,6 @@ function SgrhApplication() {
           )}
           {safeSection === 'concursos' && (
             <ConcursosPage
-              onAbrirCentralDocumentos={handleAbrirCentralDocumentos}
-              onNotify={handleNotify}
-              onContextSummary={setScreenSummary}
-            />
-          )}
-          {safeSection === 'cargos_pleitos' && (
-            <CargosPleitosPage
-              perfil={perfil}
               onAbrirCentralDocumentos={handleAbrirCentralDocumentos}
               onNotify={handleNotify}
               onContextSummary={setScreenSummary}
@@ -401,6 +409,8 @@ function SgrhApplication() {
           {safeSection === 'configuracoes' && (
             <ConfiguracoesPage
               perfil={perfil}
+              initialSubtab={configSubtab}
+              onSubtabConsumed={() => setConfigSubtab(null)}
               onAbrirCentralDocumentos={handleAbrirCentralDocumentos}
               onNotify={handleNotify}
               onContextSummary={setScreenSummary}

@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   Users,
-  Briefcase,
   FileText,
   GraduationCap,
   Scale,
@@ -35,7 +34,6 @@ export type NavSectionId =
   | 'dashboard'
   | 'convocacoes'
   | 'concursos'
-  | 'cargos_pleitos'
   | 'documentos'
   | 'estagios'
   | 'apenados'
@@ -102,12 +100,12 @@ export const NAV_ITEMS: NavItemDef[] = [
   },
   {
     id: 'convocacoes',
-    label: 'Convocações',
+    label: 'Convocações e Pleitos',
     mobileLabel: 'Convocar',
-    screenTitle: 'Rotina de Convocações',
+    screenTitle: 'Rotina de Convocações e Pleitos',
     grupo: 'Módulos Operacionais',
     icon: Megaphone,
-    allowedRoles: ['admin_rh', 'operador_concursos'],
+    allowedRoles: ['admin_rh', 'operador_concursos', 'consulta_secretaria'],
   },
   {
     id: 'concursos',
@@ -117,15 +115,6 @@ export const NAV_ITEMS: NavItemDef[] = [
     grupo: 'Módulos Operacionais',
     icon: Users,
     allowedRoles: ['admin_rh', 'operador_concursos'],
-  },
-  {
-    id: 'cargos_pleitos',
-    label: 'Cargos e Pleitos',
-    mobileLabel: 'Pleitos',
-    screenTitle: 'Cargos, Vagas e Pleitos',
-    grupo: 'Módulos Operacionais',
-    icon: Briefcase,
-    allowedRoles: ['admin_rh', 'operador_concursos', 'consulta_secretaria'],
   },
   {
     id: 'documentos',
@@ -170,7 +159,13 @@ export const NAV_ITEMS: NavItemDef[] = [
     screenTitle: 'Configurações, Planilha e LGPD',
     grupo: 'Governança',
     icon: Settings,
-    allowedRoles: ['admin_rh', 'operador_concursos', 'operador_estagios', 'operador_comunitario'],
+    allowedRoles: [
+      'admin_rh',
+      'operador_concursos',
+      'operador_estagios',
+      'operador_comunitario',
+      'consulta_secretaria',
+    ],
   },
 ];
 
@@ -184,10 +179,10 @@ const ROLE_LABELS: Record<PerfilUsuario, string> = {
 
 const MOBILE_PRIORITY_BY_ROLE: Record<PerfilUsuario, NavSectionId[]> = {
   admin_rh: ['dashboard', 'concursos', 'convocacoes', 'documentos'],
-  operador_concursos: ['dashboard', 'concursos', 'convocacoes', 'cargos_pleitos'],
+  operador_concursos: ['dashboard', 'concursos', 'convocacoes', 'documentos'],
   operador_estagios: ['dashboard', 'estagios', 'documentos', 'configuracoes'],
   operador_comunitario: ['dashboard', 'apenados', 'documentos', 'configuracoes'],
-  consulta_secretaria: ['dashboard', 'cargos_pleitos'],
+  consulta_secretaria: ['dashboard', 'convocacoes', 'configuracoes'],
 };
 
 const OPCOES_BLOQUEIO_MIN: Array<10 | 15 | 20 | 30> = [10, 15, 20, 30];

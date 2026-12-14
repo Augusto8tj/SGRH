@@ -2,6 +2,7 @@ import {
   adminListarLogsGas,
   adminListarUsuariosGas,
   adminSalvarUsuarioGas,
+  gasBatchDelete,
   gasBatchUpsert,
   gasDeleteRecord,
   gasGetAll,
@@ -68,6 +69,10 @@ import {
   validarExclusividadePresenca,
 } from './domainRules.ts';
 import { CATALOGO_MODELOS_PADRAO, DADOS_INSTITUCIONAIS_PADRAO } from './templatesCatalog.ts';
+import {
+  resolverSecretariaCanonica,
+  type ResultadoReconciliacaoEstagios,
+} from './estagiosNormalizer.ts';
 
 export function gerarIdSeguro(prefixo = 'doc'): string {
   const rand =
@@ -317,13 +322,13 @@ export async function sincronizarBaseCompletaGas(): Promise<{
     const sorted = (cols.tutores as unknown as TutorEstagio[]).sort((a, b) =>
       (a.nome || '').localeCompare(b.nome || '')
     );
-    hidratar('tutores:150', TTL_MEDIO_MS, sorted);
+    hidratar('tutores:1000', TTL_MEDIO_MS, sorted);
   }
   if (Array.isArray(cols.estagiarios)) {
     const sorted = (cols.estagiarios as unknown as Estagiario[]).sort((a, b) =>
       (a.nome || '').localeCompare(b.nome || '')
     );
-    hidratar('estagiarios:300', TTL_PADRAO_MS, sorted);
+    hidratar('estagiarios:5000', TTL_PADRAO_MS, sorted);
   }
   if (Array.isArray(cols.oportunidades_estagio)) {
     hidratar(
@@ -566,6 +571,19 @@ export async function salvarCargoVaga(
   return id;
 }
 
+export async function excluirCargoVaga(cargoId: string, cargoNome?: string): Promise<void> {
+  exigirUsuarioAutenticado();
+  if (!cargoId) throw new Error('Cargo inválido para exclusão.');
+  await gasDeleteRecord('cargos_vagas', cargoId);
+  invalidateRepoCache('cargos_vagas');
+  await registrarAuditoriaLGPD({
+    acao: 'excluir',
+    entidade: 'cargos_vagas',
+    entidadeId: cargoId,
+    resumo: `Excluído cargo do quadro oficial: ${cargoNome || cargoId}`,
+  });
+}
+
 export async function listarSolicitacoes(
   secretariaFiltro?: string,
   max = 150,
@@ -671,6 +689,60 @@ export async function salvarSolicitacaoComItens(params: {
     resumo: `Pleito ${params.cabecalho.protocolo} (${params.cabecalho.secretaria}) — ${totalSolicitado} vaga(s)`,
   });
   return id;
+}
+
+export async function atualizarSolicitacaoCabecalho(
+  solicitacaoId: string,
+  dados: Partial<
+    Pick<
+      SolicitacaoPleito,
+      'protocolo' | 'seiNup' | 'memorando' | 'editalCodigo' | 'secretaria' | 'solicitante' | 'justificativa' | 'dataSolicitacao' | 'status'
+    >
+  >
+): Promise<void> {
+  exigirUsuarioAutenticado();
+  if (!solicitacaoId) throw new Error('Solicitação inválida.');
+  const payload = limparUndefined({
+    protocolo: dados.protocolo !== undefined ? dados.protocolo.trim().slice(0, 60) : undefined,
+    seiNup: dados.seiNup !== undefined ? dados.seiNup.trim().slice(0, 60) : undefined,
+    memorando: dados.memorando !== undefined ? dados.memorando.trim().slice(0, 80) : undefined,
+    editalCodigo: dados.editalCodigo !== undefined ? dados.editalCodigo.trim().slice(0, 120) : undefined,
+    secretaria: dados.secretaria !== undefined ? dados.secretaria.trim().slice(0, 160) : undefined,
+    solicitante: dados.solicitante !== undefined ? dados.solicitante.trim().slice(0, 160) : undefined,
+    justificativa: dados.justificativa !== undefined ? dados.justificativa.trim().slice(0, 2000) : undefined,
+    dataSolicitacao: dados.dataSolicitacao,
+    status: dados.status,
+    updatedAt: agoraISO(),
+  });
+  await gasUpsertRecord('solicitacoes', solicitacaoId, payload, true);
+  invalidateRepoCache('solicitacoes');
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'solicitacoes',
+    entidadeId: solicitacaoId,
+    resumo: `Atualizado processo/pleito ${dados.protocolo || solicitacaoId}${dados.status ? ` (status: ${dados.status})` : ''}`,
+  });
+}
+
+export async function excluirSolicitacaoComItens(
+  solicitacaoId: string,
+  protocolo?: string
+): Promise<void> {
+  exigirUsuarioAutenticado();
+  if (!solicitacaoId) throw new Error('Solicitação inválida para exclusão.');
+  const itens = await listarItensSolicitacao(solicitacaoId, false);
+  const itemIds = itens.map((it) => it.id).filter((id): id is string => Boolean(id));
+  if (itemIds.length > 0) {
+    await gasBatchDelete('solicitacoes_itens', itemIds);
+  }
+  await gasDeleteRecord('solicitacoes', solicitacaoId);
+  invalidateRepoCache('solicitacoes', 'solicitacoes_itens');
+  await registrarAuditoriaLGPD({
+    acao: 'excluir',
+    entidade: 'solicitacoes',
+    entidadeId: solicitacaoId,
+    resumo: `Excluído processo/pleito ${protocolo || solicitacaoId} e ${itemIds.length} item(ns).`,
+  });
 }
 
 // =============================================================================
@@ -1596,6 +1668,34 @@ export async function salvarEstagiario(
   return id;
 }
 
+export async function atualizarFotoEstagiario(
+  estagiarioId: string,
+  fotoEstagiario: string,
+  nomeEstagiario?: string
+): Promise<void> {
+  exigirUsuarioAutenticado();
+  if (!estagiarioId) throw new Error('Estagiário inválido para atualizar referência de foto.');
+  const nomeLimpo = fotoEstagiario.trim().slice(0, 260);
+  await gasUpsertRecord(
+    'estagiarios',
+    estagiarioId,
+    {
+      fotoEstagiario: nomeLimpo,
+      updatedAt: agoraISO(),
+    },
+    true
+  );
+  invalidateRepoCache('estagiarios');
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'estagiarios',
+    entidadeId: estagiarioId,
+    resumo: nomeLimpo
+      ? `Foto vinculada no Drive (${nomeLimpo}) para estagiário ${nomeEstagiario || estagiarioId}`
+      : `Referência de foto removida do cadastro do estagiário ${nomeEstagiario || estagiarioId}`,
+  });
+}
+
 export async function listarTodosContratosEstagio(
   forceRefresh = false
 ): Promise<ContratoEstagio[]> {
@@ -1763,6 +1863,70 @@ export async function sincronizarTetoEstagiariosComContratos(
   return { estagiariosAtualizados, contratosAtualizados };
 }
 
+/**
+ * Aplica em lote o saneamento canônico de Estagiários, Tutores e Contratos na Planilha Google:
+ * corrige Secretarias falsamente marcadas como "Administração", padroniza nomes de Secretarias,
+ * vincula `tutorId` + `tutorNome` oficiais, normaliza `status`/`tipoRemuneracao` e sincroniza Teto 24M.
+ */
+export async function aplicarSaneamentoEstagiosEmLote(
+  reconciliacao: ResultadoReconciliacaoEstagios
+): Promise<{
+  estagiariosAtualizados: number;
+  tutoresAtualizados: number;
+  contratosAtualizados: number;
+}> {
+  exigirUsuarioAutenticado();
+  const agora = agoraISO();
+  const ops: GasBatchOperation[] = [];
+
+  for (const p of reconciliacao.patchesTutores) {
+    ops.push({
+      colecao: 'tutores',
+      id: p.id,
+      merge: true,
+      record: limparUndefined({ ...p.campos, updatedAt: agora }),
+    });
+  }
+
+  for (const p of reconciliacao.patchesContratos) {
+    ops.push({
+      colecao: 'contratos_estagio',
+      id: p.id,
+      merge: true,
+      record: limparUndefined({ ...p.campos, updatedAt: agora }),
+    });
+  }
+
+  for (const p of reconciliacao.patchesEstagiarios) {
+    ops.push({
+      colecao: 'estagiarios',
+      id: p.id,
+      merge: true,
+      record: limparUndefined({ ...p.campos, updatedAt: agora }),
+    });
+  }
+
+  if (ops.length > 0) {
+    const CHUNK = 80;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      await gasBatchUpsert(ops.slice(i, i + CHUNK));
+    }
+    invalidateRepoCache('estagiarios', 'tutores', 'estagiarios_contratos');
+    await registrarAuditoriaLGPD({
+      acao: 'atualizar',
+      entidade: 'estagiarios',
+      entidadeId: 'saneamento_estagios',
+      resumo: `Saneamento canônico Estágios: ${reconciliacao.patchesEstagiarios.length} estagiário(s), ${reconciliacao.patchesTutores.length} tutor(es) e ${reconciliacao.patchesContratos.length} contrato(s) corrigidos.`,
+    });
+  }
+
+  return {
+    estagiariosAtualizados: reconciliacao.patchesEstagiarios.length,
+    tutoresAtualizados: reconciliacao.patchesTutores.length,
+    contratosAtualizados: reconciliacao.patchesContratos.length,
+  };
+}
+
 export async function listarTutores(max = 1000, forceRefresh = false): Promise<TutorEstagio[]> {
   if (!forceRefresh) {
     const superset = getSupersetCachedArray<TutorEstagio>('tutores', max);
@@ -1798,7 +1962,10 @@ export async function salvarTutor(
     cargo: dados.cargo?.trim().slice(0, 140),
     formacao: dados.formacao?.trim().slice(0, 160),
     registroConselho: dados.registroConselho?.trim().slice(0, 60),
-    secretaria: (dados.secretaria || 'Administração').trim().slice(0, 160),
+    secretaria: resolverSecretariaCanonica({
+      secretariaRaw: dados.secretaria,
+      setorRaw: dados.setor,
+    }).secretariaEfetiva.slice(0, 160),
     setor: dados.setor?.trim().slice(0, 180),
     email: dados.email?.trim().slice(0, 180),
     telefone: dados.telefone?.trim().slice(0, 40),
@@ -1847,7 +2014,10 @@ export async function salvarTutoresEmLote(
       cargo: item.dados.cargo?.trim().slice(0, 140),
       formacao: item.dados.formacao?.trim().slice(0, 160),
       registroConselho: item.dados.registroConselho?.trim().slice(0, 60),
-      secretaria: (item.dados.secretaria || 'Administração').trim().slice(0, 160),
+      secretaria: resolverSecretariaCanonica({
+        secretariaRaw: item.dados.secretaria,
+        setorRaw: item.dados.setor,
+      }).secretariaEfetiva.slice(0, 160),
       setor: item.dados.setor?.trim().slice(0, 180),
       email: item.dados.email?.trim().slice(0, 180),
       telefone: item.dados.telefone?.trim().slice(0, 40),

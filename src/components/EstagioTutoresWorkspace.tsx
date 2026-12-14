@@ -45,16 +45,19 @@ import {
 } from '../services/spreadsheetImporter.ts';
 import { CandidatePhotoAvatar } from './CandidatePhotoComponents.tsx';
 import { estagiarioToFotoRef } from './EstagiarioDetailCard.tsx';
+import {
+  criarIndiceTutores,
+  normalizarStatusEstagiario,
+  normalizarTextoEstagio,
+  resolverSecretariaCanonica,
+  resolverVinculoTutor,
+  type ResultadoReconciliacaoEstagios,
+} from '../services/estagiosNormalizer.ts';
 
 export const LIMITE_LEGAL_ESTAGIARIOS_POR_TUTOR = 10;
 
 function normalizarNomeComparacao(texto?: string): string {
-  return (texto || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
+  return normalizarTextoEstagio(texto);
 }
 
 function extrairListaAtividadesTutor(t: TutorEstagio): string[] {
@@ -66,6 +69,7 @@ function extrairListaAtividadesTutor(t: TutorEstagio): string[] {
 export interface EstagioTutoresWorkspaceProps {
   tutores: TutorEstagio[];
   estagiarios: Estagiario[];
+  reconciliacao?: ResultadoReconciliacaoEstagios;
   tutorSelecionadoId: string | null;
   onSelectTutor: (tutorId: string | null) => void;
   onAbrirNovoTutor: () => void;
@@ -86,6 +90,7 @@ export interface EstagioTutoresWorkspaceProps {
 export function EstagioTutoresWorkspace({
   tutores,
   estagiarios,
+  reconciliacao,
   tutorSelecionadoId,
   onSelectTutor,
   onAbrirNovoTutor,
@@ -145,59 +150,69 @@ export function EstagioTutoresWorkspace({
     return analisarImportacaoTutoresLocal(linhasLegadoCache, tutores, estagiarios);
   }, [linhasLegadoCache, tutores, estagiarios]);
 
-  // Mapeia estagiários supervisionados por cada tutor (por tutorId ou correspondência exata de nome normalizado)
+  const indiceTutores = useMemo(
+    () => reconciliacao?.indiceTutores ?? criarIndiceTutores(tutores),
+    [reconciliacao, tutores]
+  );
+
+  // Mapeia estagiários supervisionados por cada tutor via motor canônico (ID, código legado, duplicados consolidados e nome sem títulos)
   const estagiariosPorTutorId = useMemo(() => {
     const mapa = new Map<string, Estagiario[]>();
-    const nomeParaTutorId = new Map<string, string>();
     for (const t of tutores) {
-      if (!t.id) continue;
-      mapa.set(t.id, []);
-      const chaveNome = normalizarNomeComparacao(t.nome);
-      if (chaveNome && !nomeParaTutorId.has(chaveNome)) {
-        nomeParaTutorId.set(chaveNome, t.id);
-      }
+      if (t.id) mapa.set(t.id, []);
     }
 
     for (const e of estagiarios) {
-      let tid = e.tutorId && mapa.has(e.tutorId) ? e.tutorId : undefined;
-      if (!tid && e.tutorNome) {
-        tid = nomeParaTutorId.get(normalizarNomeComparacao(e.tutorNome));
-      }
+      const vinculo =
+        (e.id ? reconciliacao?.vinculoPorEstagiarioId.get(e.id) : undefined) ??
+        resolverVinculoTutor(e, indiceTutores);
+      const tid = vinculo.tutorIdCanonico || vinculo.tutor?.id;
       if (tid) {
-        mapa.get(tid)!.push(e);
+        const atual = mapa.get(tid) ?? [];
+        atual.push(e);
+        mapa.set(tid, atual);
       }
     }
 
     for (const [, lista] of mapa) {
       lista.sort((a, b) => {
-        if (a.status === 'ativo' && b.status !== 'ativo') return -1;
-        if (a.status !== 'ativo' && b.status === 'ativo') return 1;
-        return a.nome.localeCompare(b.nome);
+        const sa = normalizarStatusEstagiario(a.status);
+        const sb = normalizarStatusEstagiario(b.status);
+        if (sa === 'ativo' && sb !== 'ativo') return -1;
+        if (sa !== 'ativo' && sb === 'ativo') return 1;
+        return a.nome.localeCompare(b.nome, 'pt-BR');
       });
     }
     return mapa;
-  }, [tutores, estagiarios]);
+  }, [tutores, estagiarios, reconciliacao, indiceTutores]);
 
-  // Detecta tutores informados em texto no cadastro de estagiários (ex.: importados do Access) que ainda não existem em Tutores
+  // Detecta tutores informados apenas em texto avulso nos estagiários que ainda não correspondem a nenhum tutor cadastrado
   const tutoresPendentesImportacao = useMemo(() => {
-    const nomesExistentes = new Set(tutores.map((t) => normalizarNomeComparacao(t.nome)).filter(Boolean));
     const agrupado = new Map<
       string,
       { nome: string; secretaria: string; setor?: string; estagiarioIds: string[] }
     >();
 
     for (const e of estagiarios) {
-      const nomeLimpo = (e.tutorNome || '').trim();
+      const vinculo =
+        (e.id ? reconciliacao?.vinculoPorEstagiarioId.get(e.id) : undefined) ??
+        resolverVinculoTutor(e, indiceTutores);
+      if (vinculo.metodo !== 'texto_avulso') continue;
+      const nomeLimpo = vinculo.nomeExibicao.trim();
       if (!nomeLimpo) continue;
       const chave = normalizarNomeComparacao(nomeLimpo);
-      if (!chave || nomesExistentes.has(chave)) continue;
+      if (!chave) continue;
       const atual = agrupado.get(chave);
       if (atual) {
         if (e.id) atual.estagiarioIds.push(e.id);
       } else {
+        const secRes = resolverSecretariaCanonica({
+          secretariaRaw: e.secretaria,
+          setorRaw: e.setor,
+        });
         agrupado.set(chave, {
           nome: nomeLimpo,
-          secretaria: e.secretaria || 'Administração',
+          secretaria: secRes.secretariaEfetiva || e.secretaria || 'Não Informada',
           setor: e.setor,
           estagiarioIds: e.id ? [e.id] : [],
         });
@@ -205,22 +220,20 @@ export function EstagioTutoresWorkspace({
     }
 
     return Array.from(agrupado.values()).sort((a, b) => b.estagiarioIds.length - a.estagiarioIds.length);
-  }, [tutores, estagiarios]);
+  }, [estagiarios, reconciliacao, indiceTutores]);
 
-  // Estagiários ativos sem nenhum tutor vinculado
+  // Estagiários ativos sem nenhum tutor vinculado (usando resolução canônica)
   const estagiariosAtivosSemTutor = useMemo(() => {
-    const nomesExistentes = new Set(tutores.map((t) => normalizarNomeComparacao(t.nome)).filter(Boolean));
     return estagiarios
       .filter((e) => {
-        if (e.status !== 'ativo') return false;
-        const temIdValido = Boolean(e.tutorId && tutores.some((t) => t.id === e.tutorId));
-        const temNomeValido = Boolean(
-          e.tutorNome && nomesExistentes.has(normalizarNomeComparacao(e.tutorNome))
-        );
-        return !temIdValido && !temNomeValido;
+        if (normalizarStatusEstagiario(e.status) !== 'ativo') return false;
+        const vinculo =
+          (e.id ? reconciliacao?.vinculoPorEstagiarioId.get(e.id) : undefined) ??
+          resolverVinculoTutor(e, indiceTutores);
+        return !vinculo.tutor;
       })
-      .sort((a, b) => a.nome.localeCompare(b.nome));
-  }, [estagiarios, tutores]);
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  }, [estagiarios, reconciliacao, indiceTutores]);
 
   const secretariasDisponiveis = useMemo(() => {
     const set = new Set<string>();
