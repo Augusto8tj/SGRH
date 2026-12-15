@@ -54,11 +54,13 @@ import { DADOS_INSTITUCIONAIS_PADRAO } from '../services/templatesCatalog.ts';
 import { SGRH_THEMES, useSgrhTheme } from '../contexts/ThemeContext.tsx';
 import { AppsScriptConfigPanel } from '../components/AppsScriptConfigPanel.tsx';
 import { ConfigCargosVagasTab } from '../components/ConfigCargosVagasTab.tsx';
+import { ConfigHigienizacaoNomesTab } from '../components/ConfigHigienizacaoNomesTab.tsx';
 import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
 
 export type ConfiguracoesSubtab =
   | 'parametros'
   | 'cargos'
+  | 'higienizacao'
   | 'apps_script'
   | 'calendario'
   | 'modelos'
@@ -570,7 +572,7 @@ export function ConfiguracoesPage({
             Configurações, Planilha Google e LGPD
           </h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            Parâmetros institucionais, tabela oficial de Cargos & Vagas, código do Apps Script (<code className="font-mono">code.gs</code>),
+            Parâmetros institucionais, tabela oficial de Cargos & Vagas, higienização/unificação de nomes, código do Apps Script (<code className="font-mono">code.gs</code>),
             calendário de Rio Claro/RJ, modelos, gestão de usuários e auditoria.
           </p>
         </div>
@@ -580,6 +582,7 @@ export function ConfiguracoesPage({
             [
               { id: 'parametros', label: 'Parâmetros', adminOnly: false },
               { id: 'cargos', label: 'Cargos & Vagas', adminOnly: false },
+              { id: 'higienizacao', label: 'Higienização / Nomes', adminOnly: false },
               { id: 'apps_script', label: 'Planilha & code.gs', adminOnly: false },
               { id: 'calendario', label: 'Calendário', adminOnly: false },
               { id: 'modelos', label: 'Modelos', adminOnly: false },
@@ -611,6 +614,11 @@ export function ConfiguracoesPage({
 
       {/* ABA CARGOS & VAGAS (ABSORVIDA DA ANTIGA TELA CARGOS E PLEITOS) */}
       {subtab === 'cargos' && <ConfigCargosVagasTab perfil={perfil} onNotify={onNotify} />}
+
+      {/* ABA HIGIENIZAÇÃO / UNIFICAÇÃO DE NOMES EM LOTE */}
+      {subtab === 'higienizacao' && (
+        <ConfigHigienizacaoNomesTab perfil={perfil} onNotify={onNotify} />
+      )}
 
       {/* ABA 1: PARÂMETROS & ASSINANTES */}
       {subtab === 'parametros' && (

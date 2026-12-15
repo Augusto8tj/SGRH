@@ -2943,3 +2943,120 @@ export async function inicializarBaseInstitucional(anoAtual = new Date().getFull
 
   return { jaInicializado: false, itensCriados };
 }
+
+export async function listarTodosItensSolicitacao(
+  forceRefresh = false
+): Promise<ItemSolicitacao[]> {
+  return getCachedOrFetch<ItemSolicitacao[]>(
+    'solicitacoes_itens:all',
+    TTL_PADRAO_MS,
+    async () => lerColecaoGasComFallbackOffline<ItemSolicitacao>('solicitacoes_itens'),
+    forceRefresh
+  );
+}
+
+export interface OperacaoUnificacaoNome {
+  colecao: ColecaoGas;
+  id: string;
+  campo: string;
+  valorNovo: string;
+  camposExtras?: Record<string, unknown>;
+}
+
+/**
+ * Aplica em lote a correção ou unificação de grafias (Instituições, Cursos, Secretarias,
+ * Setores, Cargos, Editais, Locais, etc.) diretamente na Planilha Google em blocos de 80 registros,
+ * limpa caches afetados (inclusive o índice de Concursos quando necessário) e registra auditoria LGPD.
+ */
+export async function aplicarUnificacaoNomesEmLote(params: {
+  categoriaLabel: string;
+  valoresOrigem: string[];
+  novoValor: string;
+  operacoes: OperacaoUnificacaoNome[];
+  onProgress?: (concluidos: number, total: number) => void;
+}): Promise<{
+  totalRegistrosAtualizados: number;
+  colecoesAfetadas: ColecaoGas[];
+}> {
+  exigirUsuarioAutenticado();
+  const agora = agoraISO();
+
+  // Agrupa múltiplas alterações no mesmo registro (colecao + id) em uma única operação merge
+  const porRegistro = new Map<string, GasBatchOperation>();
+  const colecoesSet = new Set<ColecaoGas>();
+
+  for (const op of params.operacoes) {
+    if (!op.id) continue;
+    const chave = `${op.colecao}::${op.id}`;
+    colecoesSet.add(op.colecao);
+    const existente = porRegistro.get(chave);
+    const patch: Record<string, unknown> = limparUndefined({
+      [op.campo]: op.valorNovo,
+      ...(op.camposExtras || {}),
+      updatedAt: agora,
+    });
+    if (existente) {
+      existente.record = { ...existente.record, ...patch };
+    } else {
+      porRegistro.set(chave, {
+        colecao: op.colecao,
+        id: op.id,
+        merge: true,
+        record: patch,
+      });
+    }
+  }
+
+  const ops = Array.from(porRegistro.values());
+  if (ops.length === 0) {
+    return { totalRegistrosAtualizados: 0, colecoesAfetadas: [] };
+  }
+
+  const CHUNK = 80;
+  for (let i = 0; i < ops.length; i += CHUNK) {
+    const lote = ops.slice(i, i + CHUNK);
+    await gasBatchUpsert(lote);
+    params.onProgress?.(Math.min(i + lote.length, ops.length), ops.length);
+  }
+
+  const colecoesAfetadas = Array.from(colecoesSet);
+  const prefixosInvalidar = new Set<string>();
+  for (const col of colecoesAfetadas) {
+    prefixosInvalidar.add(col);
+    if (col === 'solicitacoes_itens') prefixosInvalidar.add('solicitacoes');
+    if (col === 'candidatos') {
+      prefixosInvalidar.add('candidatos');
+      prefixosInvalidar.add(INDICE_CONCURSOS_IDB_KEY);
+    }
+  }
+  invalidateRepoCache(...Array.from(prefixosInvalidar));
+
+  // Se candidatos foram alterados (ex.: cargo ou edital), atualiza o índice rápido de concursos
+  if (colecoesSet.has('candidatos')) {
+    try {
+      const todosCands = await listarCandidatos(8000, true);
+      const novoIndice = gerarIndiceConcursosDeLista(todosCands);
+      await salvarIndiceConcursos(novoIndice);
+    } catch (err) {
+      console.warn('[Higienizacao] falha não-bloqueante ao reconstruir índice de concursos:', err);
+    }
+  }
+
+  const resumoOrigens =
+    params.valoresOrigem.length <= 3
+      ? params.valoresOrigem.map((v) => `"${v}"`).join(', ')
+      : `${params.valoresOrigem.length} grafias`;
+
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: colecoesAfetadas[0] || 'configuracoes_rh',
+    entidadeId: 'higienizacao_nomes',
+    resumo: `Higienização/Unificação [${params.categoriaLabel}]: ${resumoOrigens} → "${params.novoValor}" em ${ops.length} registro(s) (${colecoesAfetadas.join(', ')}).`,
+  });
+
+  return {
+    totalRegistrosAtualizados: ops.length,
+    colecoesAfetadas,
+  };
+}
+
