@@ -275,6 +275,7 @@ export type StatusEstagiario = 'ativo' | 'desligado' | 'suspenso';
 
 export interface Estagiario {
   id?: string;
+  codigoLegado?: string;
   nome: string;
   cpf: string;
   cpfMascarado: string;

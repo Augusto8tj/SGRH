@@ -90,9 +90,9 @@ const DESTINOS_PLANILHA: DestinoMeta[] = [
     id: 'estagiarios',
     titulo: 'Estagiários (CIEE)',
     descricao:
-      'Compatível com 06_Estagiarios_Completo.xlsx (VBA Access v3.1). Sincroniza por CPF incluindo Inscrição CIEE, Conta Bancária, Período, Turno e fotoEstagiario.',
+      'Compatível com 06_Estagiarios_Completo.xlsx (VBA Access v3.1). Sincroniza por CPF aproveitando todas as 24 colunas do Access, incluindo DataNascimento, RG, Sexo, PcD, TutorNome, Regime, Inscrição CIEE, Conta Bancária, Última Folha de Ponto e fotoEstagiario.',
     colunasExemplo:
-      'Nome, CPF, Secretaria, Setor, Curso, Instituicao, Periodo, Turno, InscricaoCiee, ContaBanco, fotoEstagiario, PcD, Regime',
+      'Codigo, Nome, CPF, RG, DataNascimento, Sexo, PcD, Email, Telefone, Endereco, Curso, Instituicao, Nivel, Periodo, Turno, Secretaria, Setor, TutorNome, Regime, Status, InscricaoCiee, ContaBanco, UltimaFolhaPonto, fotoEstagiario, SEI, Observacoes',
     roles: ['admin_rh', 'operador_estagios'],
   },
   {
@@ -879,6 +879,16 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
                       Prévia do que será gravado ({previaPlanilha.validas} válidos de{' '}
                       {previaPlanilha.totalLinhas} linhas)
                     </h3>
+                    {previaPlanilha.colunasDetectadas.length > 0 && (
+                      <p className="text-[11px] text-slate-500">
+                        <span className="font-semibold text-slate-700">
+                          Colunas lidas ({previaPlanilha.colunasDetectadas.length}):
+                        </span>{' '}
+                        <span className="font-mono">
+                          {previaPlanilha.colunasDetectadas.join(', ')}
+                        </span>
+                      </p>
+                    )}
                     <div className="inline-flex flex-wrap rounded-lg bg-slate-100 p-0.5 mt-1">
                       {(
                         [

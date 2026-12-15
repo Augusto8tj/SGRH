@@ -1085,7 +1085,14 @@ export function mapearTabelaAccdb(
             ? 'suspenso'
             : 'ativo';
 
-      const remRaw = getStr(r, ['remuneracao', 'tipo_remuneracao', 'regime', 'modalidade']).toLowerCase();
+      const remRaw = getStr(r, [
+        'regime',
+        'remuneracao',
+        'tipo_remuneracao',
+        'tiporenumeracao',
+        'tiporemuneracao',
+        'modalidade',
+      ]).toLowerCase();
       const tipoRemuneracao =
         remRaw.includes('nao') || remRaw.includes('não') || remRaw.includes('obrig')
           ? 'nao_remunerado'
@@ -1098,26 +1105,74 @@ export function mapearTabelaAccdb(
         parentCpf: cpf,
         parentName: nome,
         payload: limparCamposVazios({
+          codigoLegado: legacyId || undefined,
           nome: nome.slice(0, 180),
           cpf,
           cpfMascarado: mascararCPF(cpf),
           rg: getStr(r, ['rg', 'identidade']).slice(0, 30) || undefined,
-          dataNascimento: getIsoDate(r, ['nascimento', 'data_nascimento', 'dt_nasc']).slice(0, 10) || undefined,
-          pcd: getBool(r, ['pcd', 'deficiencia', 'portador'], false),
+          dataNascimento:
+            getIsoDate(r, [
+              'datanascimento',
+              'data_nascimento',
+              'data_de_nascimento',
+              'dtnascimento',
+              'dt_nascimento',
+              'dtnasc',
+              'dt_nasc',
+              'nascimento',
+              'nasc',
+            ]).slice(0, 10) || undefined,
+          sexo: getStr(r, ['sexo', 'genero']).slice(0, 30) || undefined,
+          pcd: getBool(r, ['pcd', 'deficiente', 'deficiencia', 'portador'], false),
           email: getStr(r, ['email', 'e_mail']).slice(0, 180) || undefined,
           telefone: getStr(r, ['telefone', 'celular', 'fone']).slice(0, 40) || undefined,
           endereco: getStr(r, ['endereco', 'logradouro']).slice(0, 300) || undefined,
           curso: getStr(r, ['curso', 'formacao']).slice(0, 160) || undefined,
-          instituicaoEnsino: getStr(r, ['instituicao', 'faculdade', 'escola', 'universidade']).slice(0, 180) || undefined,
+          instituicaoEnsino:
+            getStr(r, [
+              'instituicaoensino',
+              'instituicao_ensino',
+              'instituicao',
+              'polo',
+              'faculdade',
+              'escola',
+              'universidade',
+            ]).slice(0, 180) || undefined,
           nivel,
+          periodo: getStr(r, ['periodo', 'semestre', 'modulo']).slice(0, 60) || undefined,
+          turno: getStr(r, ['turno', 'horario']).slice(0, 40) || undefined,
           secretaria: secretaria.slice(0, 160),
-          setor: getStr(r, ['setor', 'unidade', 'departamento']).slice(0, 160) || undefined,
-          tutorNome: getStr(r, ['tutor', 'supervisor', 'nome_tutor']).slice(0, 160) || undefined,
+          setor:
+            getStr(r, ['setor', 'localestagio', 'local_estagio', 'unidade', 'departamento']).slice(
+              0,
+              160
+            ) || undefined,
+          tutorNome:
+            getStr(r, ['tutornome', 'tutor_nome', 'tutor', 'supervisor', 'nome_tutor']).slice(
+              0,
+              160
+            ) || undefined,
           tipoRemuneracao,
           status,
-          mesesAcumuladosCnpj: Math.min(120, Math.max(0, arredondar2(getNum(r, ['meses', 'meses_acumulados', 'prazo_total'], 0)))),
-          seiNup: getStr(r, ['sei', 'sei_nup', 'processo']).slice(0, 60) || undefined,
-          observacoes: getStr(r, ['obs', 'observacoes']).slice(0, 2000) || undefined,
+          inscricaoCiee:
+            getStr(r, ['inscricaociee', 'inscricao_ciee', 'ciee']).slice(0, 60) || undefined,
+          contaBanco:
+            getStr(r, ['contabanco', 'conta_banco', 'contabancaria', 'conta_bancaria']).slice(
+              0,
+              80
+            ) || undefined,
+          ultimaFolhaPonto:
+            getIsoDate(r, ['ultimafolhaponto', 'ultima_folha_ponto', 'ultimafolha']).slice(0, 10) ||
+            getStr(r, ['ultimafolhaponto', 'ultima_folha_ponto']).slice(0, 40) ||
+            undefined,
+          fotoEstagiario:
+            getStr(r, ['fotoestagiario', 'foto_estagiario', 'foto']).slice(0, 260) || undefined,
+          mesesAcumuladosCnpj: Math.min(
+            120,
+            Math.max(0, arredondar2(getNum(r, ['meses', 'meses_acumulados', 'prazo_total'], 0)))
+          ),
+          seiNup: getStr(r, ['sei', 'sei_nup', 'seinup', 'processo']).slice(0, 60) || undefined,
+          observacoes: getStr(r, ['observacoes', 'observacao', 'obs']).slice(0, 2000) || undefined,
         }),
       });
       return;

@@ -253,19 +253,48 @@ function pegarBool(
 function normalizarDataISO(valor: string, fallback = ''): string {
   if (!valor) return fallback;
   const limpo = valor.trim();
+  if (!limpo) return fallback;
   if (/^\d{4}-\d{2}-\d{2}/.test(limpo)) return limpo.slice(0, 10);
-  const br = limpo.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-  if (br) {
-    return `${br[3]}-${br[2].padStart(2, '0')}-${br[1].padStart(2, '0')}`;
+  const isoSlash = limpo.match(/^(\d{4})[/.](\d{1,2})[/.](\d{1,2})/);
+  if (isoSlash) {
+    return `${isoSlash[1]}-${isoSlash[2].padStart(2, '0')}-${isoSlash[3].padStart(2, '0')}`;
   }
-  const serial = Number(limpo);
-  if (Number.isFinite(serial) && serial > 20000 && serial < 70000) {
+  const br = limpo.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/);
+  if (br) {
+    const dia = Number(br[1]);
+    const mes = Number(br[2]);
+    const ano = Number(br[3]);
+    if (mes >= 1 && mes <= 12 && dia >= 1 && dia <= 31 && ano >= 1900 && ano <= 2150) {
+      return `${br[3]}-${br[2].padStart(2, '0')}-${br[1].padStart(2, '0')}`;
+    }
+  }
+  const serial = Number(limpo.replace(',', '.'));
+  if (Number.isFinite(serial) && serial > 365 && serial < 80000) {
     const date = new Date(Math.round((serial - 25569) * 86400 * 1000));
     if (!Number.isNaN(date.getTime())) {
       return date.toISOString().slice(0, 10);
     }
   }
+  if (/[a-zA-Z]{3}/.test(limpo)) {
+    const parsed = new Date(limpo);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getUTCFullYear() >= 1900) {
+      return parsed.toISOString().slice(0, 10);
+    }
+  }
   return fallback;
+}
+
+function normalizarUltimaFolhaPonto(valor: string): string {
+  const limpo = (valor || '').trim();
+  if (!limpo) return '';
+  const iso = normalizarDataISO(limpo);
+  if (iso) return iso;
+  const mesAnoBr = limpo.match(/^(\d{1,2})[/-](\d{4})$/);
+  if (mesAnoBr) {
+    return `${mesAnoBr[2]}-${mesAnoBr[1].padStart(2, '0')}`;
+  }
+  if (/^\d{4}-\d{2}$/.test(limpo)) return limpo;
+  return limpo.slice(0, 40);
 }
 
 function limparCamposVazios(obj: Record<string, unknown>): Record<string, unknown> {
@@ -335,8 +364,13 @@ const LABELS_CAMPOS: Record<string, string> = {
   justificativa: 'Justificativa',
   curso: 'Curso',
   instituicaoEnsino: 'Instituição',
+  nivel: 'Nível',
   periodo: 'Período',
   turno: 'Turno',
+  pcd: 'PcD',
+  tutorNome: 'Tutor / Supervisor',
+  tipoRemuneracao: 'Regime',
+  ultimaFolhaPonto: 'Última folha de ponto',
   inscricaoCiee: 'Inscrição CIEE',
   fotoEstagiario: 'Foto estagiário',
   mesesAcumuladosCnpj: 'Meses acum.',
@@ -1258,7 +1292,8 @@ function mesclarRegistroGenerico(
       }
     } else if (
       atualVazio ||
-      (typeof valNovo === 'number' && valNovo > 0 && Number(valAtual ?? 0) !== valNovo)
+      (typeof valNovo === 'number' && valNovo > 0 && Number(valAtual ?? 0) !== valNovo) ||
+      (typeof valNovo === 'boolean' && valNovo === true && valAtual !== true)
     ) {
       patch[campo] = valNovo;
       alteracoes.push({
@@ -1570,9 +1605,16 @@ export async function analisarSincronizacaoPlanilha(params: {
       const stRaw = pegarCampo(norm, ['status', 'situacao']);
       const status = normalizarStatusEstagiario(stRaw);
       const cursoRaw = pegarCampo(norm, ['curso', 'formacao']).slice(0, 160);
-      const nivelRaw = pegarCampo(norm, ['nivel', 'escolaridade', 'nivel_estagio']);
+      const nivelRaw = pegarCampo(norm, ['nivel', 'escolaridade', 'nivel_estagio', 'nivelestagio']);
       const nivel = normalizarNivelEstagio(nivelRaw, cursoRaw);
-      const regimeRaw = pegarCampo(norm, ['tipo_remuneracao', 'tiporenumeracao', 'regime', 'remuneracao']);
+      const regimeRaw = pegarCampo(norm, [
+        'regime',
+        'tipo_remuneracao',
+        'tiporenumeracao',
+        'tiporemuneracao',
+        'remuneracao',
+        'modalidade',
+      ]);
       const tipoRemuneracao = normalizarRegimeEstagio(regimeRaw);
 
       if (mapaUnicos.has(cpf)) duplicadasNoArquivo++;
@@ -1582,44 +1624,123 @@ export async function analisarSincronizacaoPlanilha(params: {
         chaveFlexivel: cpf,
         docIdPadrao: `est_${cpf}`,
         dados: limparCamposVazios({
+          codigoLegado:
+            pegarCampo(norm, [
+              'codigo',
+              'cod',
+              'codigolegado',
+              'codigo_legado',
+              'id_estagiario',
+              'idestagiario',
+            ]).slice(0, 40) || undefined,
           nome: nome.slice(0, 180),
           cpf,
           cpfMascarado: mascararCPF(cpf),
-          rg: pegarCampo(norm, ['rg', 'identidade']).slice(0, 30) || undefined,
+          rg: pegarCampo(norm, ['rg', 'identidade', 'ident']).slice(0, 30) || undefined,
           dataNascimento:
-            normalizarDataISO(pegarCampo(norm, ['data_de_nascimento', 'data_nascimento', 'nascimento'])) ||
-            undefined,
+            normalizarDataISO(
+              pegarCampo(norm, [
+                'datanascimento',
+                'data_nascimento',
+                'data_de_nascimento',
+                'dtnascimento',
+                'dt_nascimento',
+                'datanasc',
+                'data_nasc',
+                'dtnasc',
+                'dt_nasc',
+                'nascimento',
+                'nasc',
+              ])
+            ) || undefined,
           sexo: pegarCampo(norm, ['sexo', 'genero']).slice(0, 30) || undefined,
-          pcd: pegarBool(norm, ['pcd', 'deficiente', 'deficiencia'], false),
-          email: pegarCampo(norm, ['email', 'e_mail']).slice(0, 180) || undefined,
-          telefone: pegarCampo(norm, ['telefone', 'celular', 'fone']).slice(0, 40) || undefined,
+          pcd: pegarBool(
+            norm,
+            ['pcd', 'deficiente', 'deficiencia', 'portador_deficiencia', 'pessoa_com_deficiencia'],
+            false
+          ),
+          email: pegarCampo(norm, ['email', 'e_mail', 'correio']).slice(0, 180) || undefined,
+          telefone:
+            pegarCampo(norm, ['telefone', 'celular', 'fone', 'whatsapp', 'tel']).slice(0, 40) ||
+            undefined,
           endereco: montarEnderecoPlanilha(norm).slice(0, 300) || undefined,
           curso: cursoRaw || undefined,
           instituicaoEnsino:
-            pegarCampo(norm, ['instituicao', 'instituicao_ensino', 'polo', 'escola', 'faculdade']).slice(0, 180) ||
-            undefined,
+            pegarCampo(norm, [
+              'instituicaoensino',
+              'instituicao_ensino',
+              'instituicao_de_ensino',
+              'instituicao',
+              'polo',
+              'escola',
+              'faculdade',
+              'universidade',
+              'ies',
+            ]).slice(0, 180) || undefined,
           nivel,
-          periodo: pegarCampo(norm, ['periodo']).slice(0, 60) || undefined,
-          turno: pegarCampo(norm, ['turno']).slice(0, 40) || undefined,
+          periodo: pegarCampo(norm, ['periodo', 'semestre', 'modulo']).slice(0, 60) || undefined,
+          turno: pegarCampo(norm, ['turno', 'horario']).slice(0, 40) || undefined,
           secretaria: secretaria.slice(0, 160),
           setor: setorRaw.slice(0, 160) || undefined,
-          tutorNome: pegarCampo(norm, ['tutor_nome', 'tutornome', 'tutor', 'supervisor']).slice(0, 160) || undefined,
+          tutorNome:
+            pegarCampo(norm, [
+              'tutornome',
+              'tutor_nome',
+              'nome_tutor',
+              'nometutor',
+              'tutor',
+              'supervisor',
+              'supervisor_nome',
+            ]).slice(0, 160) || undefined,
           tipoRemuneracao,
           status,
+          seiNup:
+            pegarCampo(norm, ['sei', 'sei_nup', 'seinup', 'processo_sei', 'processosei', 'nup']).slice(
+              0,
+              60
+            ) || undefined,
           inscricaoCiee:
-            pegarCampo(norm, ['inscricaociee', 'inscricao_ciee', 'ciee']).slice(0, 60) || undefined,
+            pegarCampo(norm, [
+              'inscricaociee',
+              'inscricao_ciee',
+              'ciee',
+              'num_ciee',
+              'numero_ciee',
+              'matricula_ciee',
+            ]).slice(0, 60) || undefined,
           contaBanco:
-            pegarCampo(norm, ['contabanco', 'conta_banco', 'conta_bancaria']).slice(0, 80) ||
-            undefined,
+            pegarCampo(norm, [
+              'contabanco',
+              'conta_banco',
+              'contabancaria',
+              'conta_bancaria',
+              'dados_bancarios',
+              'banco',
+            ]).slice(0, 80) || undefined,
           ultimaFolhaPonto:
-            normalizarDataISO(pegarCampo(norm, ['ultimafolhaponto', 'ultima_folha_ponto'])) || undefined,
+            normalizarUltimaFolhaPonto(
+              pegarCampo(norm, [
+                'ultimafolhaponto',
+                'ultima_folha_ponto',
+                'ultimafolha',
+                'ultima_folha',
+                'folha_ponto',
+              ])
+            ) || undefined,
           fotoEstagiario:
-            pegarCaminhoFoto(norm, ['fotoestagiario', 'foto_estagiario', 'foto']) || undefined,
+            pegarCaminhoFoto(norm, ['fotoestagiario', 'foto_estagiario', 'foto', 'imagem']) ||
+            undefined,
           mesesAcumuladosCnpj: Math.min(
             120,
-            Math.max(0, arredondar2(pegarNumero(norm, ['meses', 'meses_acumulados', 'meses_acumulados_cnpj'], 0)))
+            Math.max(
+              0,
+              arredondar2(
+                pegarNumero(norm, ['meses', 'meses_acumulados', 'meses_acumulados_cnpj'], 0)
+              )
+            )
           ),
-          observacoes: pegarCampo(norm, ['observacao', 'observacoes', 'obs']).slice(0, 2000) || undefined,
+          observacoes:
+            pegarCampo(norm, ['observacoes', 'observacao', 'obs']).slice(0, 2000) || undefined,
         }),
       });
       return;
@@ -1727,8 +1848,18 @@ export async function analisarSincronizacaoPlanilha(params: {
         cpfMascarado: cpf ? mascararCPF(cpf) : 'Não informado',
         rg: pegarCampo(norm, ['rg']).slice(0, 30) || undefined,
         dataNascimento:
-          normalizarDataISO(pegarCampo(norm, ['dtnascimento', 'dt_nascimento', 'data_nascimento', 'nascimento'])) ||
-          undefined,
+          normalizarDataISO(
+            pegarCampo(norm, [
+              'datanascimento',
+              'dtnascimento',
+              'dt_nascimento',
+              'data_nascimento',
+              'data_de_nascimento',
+              'dtnasc',
+              'dt_nasc',
+              'nascimento',
+            ])
+          ) || undefined,
         processoJudicial: processoJudicial.slice(0, 80),
         processoPMRC: processoPMRC.slice(0, 80) || undefined,
         oficioTJ: pegarCampo(norm, ['oficiotj', 'oficio_tj']).slice(0, 80) || undefined,
@@ -1867,19 +1998,24 @@ export async function analisarSincronizacaoPlanilha(params: {
       alteracoes = m.alteracoes;
     } else if (destino === 'estagiarios') {
       const m = mesclarRegistroGenerico(principal.data, item.dados, modo, [
+        'codigoLegado',
         'rg',
         'dataNascimento',
         'sexo',
+        'pcd',
         'email',
         'telefone',
         'endereco',
         'curso',
         'instituicaoEnsino',
+        'nivel',
         'periodo',
         'turno',
         'secretaria',
         'setor',
         'tutorNome',
+        'tipoRemuneracao',
+        'seiNup',
         'inscricaoCiee',
         'contaBanco',
         'ultimaFolhaPonto',
