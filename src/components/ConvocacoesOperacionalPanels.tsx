@@ -13,9 +13,11 @@ import {
   FolderArchive,
   Hourglass,
   Loader2,
+  RotateCcw,
   Search,
   Send,
   ShieldAlert,
+  ShieldCheck,
   UserCheck,
   UserMinus,
   UserX,
@@ -48,6 +50,7 @@ import {
   efetivarDesclassificacaoEmLote,
   extrairDataHoraDeEventoTexto,
   inferirListaOrigemCandidato,
+  registrarDesconvocacaoCandidato,
   registrarFinalDeFilaCandidato,
   registrarRetornoConvocacao,
   salvarParametrosEdital,
@@ -68,6 +71,7 @@ import {
   montarPayloadInicialPmrc,
   type PmrcBridgeDraftInput,
 } from '../services/docsPmrcBridge.ts';
+import { ConsultasOficiaisAdmissaoModal } from './ConsultasOficiaisAdmissaoModal.tsx';
 
 const STATUS_LABELS_CURTO: Record<StatusCandidato, string> = {
   habilitado: 'Aguardando',
@@ -172,6 +176,7 @@ export function PautaDoDiaPanel({
 
   // Modais do Balcão
   const [candDocsModal, setCandDocsModal] = useState<Candidato | null>(null);
+  const [candConsultasModal, setCandConsultasModal] = useState<Candidato | null>(null);
   const [gerandoDocAdm, setGerandoDocAdm] = useState<string | null>(null);
 
   const [candPosseModal, setCandPosseModal] = useState<Candidato | null>(null);
@@ -185,7 +190,7 @@ export function PautaDoDiaPanel({
   const [salvandoPosse, setSalvandoPosse] = useState(false);
 
   const [atoModal, setAtoModal] = useState<{
-    tipo: 'desistencia' | 'final_fila';
+    tipo: 'desistencia' | 'final_fila' | 'desconvocacao';
     candidato: Candidato;
   } | null>(null);
   const [atoMotivo, setAtoMotivo] = useState('');
@@ -405,7 +410,25 @@ export function PautaDoDiaPanel({
       const vinculo = atoDevolverVaga ? localizarVinculoProcesso(candidato, solicitacoes) : undefined;
       const dataIso = hojeISO();
 
-      if (tipo === 'desistencia') {
+      if (tipo === 'desconvocacao') {
+        const motivoLimpo = atoMotivo.trim();
+        if (!motivoLimpo) {
+          onNotify('erro', 'Informe as observações / motivo da desconvocação para registrar no histórico.');
+          setProcessandoAto(false);
+          return;
+        }
+        const { vagaDevolvida } = await registrarDesconvocacaoCandidato({
+          candidato,
+          motivoObservacao: motivoLimpo,
+          devolverVagaSolicitacao: vinculo,
+        });
+        onNotify(
+          'sucesso',
+          `${candidato.nome} desconvocado(a): convocação arquivada no histórico e candidato retornou para "Apto para Convocação"${
+            vagaDevolvida && vinculo ? ` (1 vaga devolvida ao proc. ${vinculo.solicitacao.protocolo})` : ''
+          }.`
+        );
+      } else if (tipo === 'desistencia') {
         await registrarRetornoConvocacao({
           candidato,
           novoStatus: 'desistente',
@@ -853,6 +876,15 @@ export function PautaDoDiaPanel({
                           )}
                           <button
                             type="button"
+                            onClick={() => setCandConsultasModal(candidato)}
+                            title="Consultar CPF na Receita Federal e Vínculos no TCE-RJ com cópia rápida"
+                            className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded whitespace-nowrap"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            Receita / TCE
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => setCandDocsModal(candidato)}
                             className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap"
                           >
@@ -880,6 +912,19 @@ export function PautaDoDiaPanel({
                               >
                                 <UserMinus className="w-3.5 h-3.5" />
                                 Final de Fila
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAtoMotivo('');
+                                  setAtoDevolverVaga(true);
+                                  setAtoModal({ tipo: 'desconvocacao', candidato });
+                                }}
+                                title="Arquivar convocação vigente no histórico e retornar candidato a Apto para Convocação"
+                                className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded whitespace-nowrap"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                Desconvocar
                               </button>
                               <button
                                 type="button"
@@ -1104,40 +1149,56 @@ export function PautaDoDiaPanel({
                 />
               </div>
             </div>
-            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={() => setCandPosseModal(null)}
-                className="min-h-[38px] px-4 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
+                onClick={() => setCandConsultasModal(candPosseModal)}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg"
               >
-                Cancelar
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Consultar Receita / TCE-RJ
               </button>
-              <button
-                type="submit"
-                disabled={salvandoPosse}
-                className="min-h-[38px] inline-flex items-center gap-2 px-4 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50"
-              >
-                {salvandoPosse && <Loader2 className="w-4 h-4 animate-spin" />}
-                Efetivar Posse e Gerar Termo
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCandPosseModal(null)}
+                  className="min-h-[38px] px-4 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={salvandoPosse}
+                  className="min-h-[38px] inline-flex items-center gap-2 px-4 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50"
+                >
+                  {salvandoPosse && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Efetivar Posse e Gerar Termo
+                </button>
+              </div>
             </div>
           </form>
         </div>
       )}
 
-      {/* Modal 3: Termo de Desistência ou Pedido de Final de Fila */}
+      {/* Modal 3: Termo de Desistência, Pedido de Final de Fila ou Desconvocação */}
       {atoModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <form
             onSubmit={(e) => void handleConfirmarAtoBalcao(e)}
             className="bg-white border border-slate-200 rounded-xl w-full max-w-lg overflow-hidden"
           >
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div
+              className={`px-5 py-4 border-b border-slate-200 flex items-center justify-between ${
+                atoModal.tipo === 'desconvocacao' ? 'bg-indigo-50/60' : ''
+              }`}
+            >
               <div>
                 <h3 className="text-base font-bold text-slate-900">
-                  {atoModal.tipo === 'desistencia'
-                    ? 'Emitir Termo de Desistência Definitiva'
-                    : 'Registrar Pedido de Final de Fila'}
+                  {atoModal.tipo === 'desconvocacao'
+                    ? 'Desconvocar Candidato'
+                    : atoModal.tipo === 'desistencia'
+                      ? 'Emitir Termo de Desistência Definitiva'
+                      : 'Registrar Pedido de Final de Fila'}
                 </h3>
                 <p className="text-xs text-slate-500">
                   {atoModal.candidato.nome} · {atoModal.candidato.cargoNome}
@@ -1153,25 +1214,88 @@ export function PautaDoDiaPanel({
               </button>
             </div>
             <div className="p-5 space-y-4">
-              <p className="text-xs text-slate-600 leading-relaxed">
-                {atoModal.tipo === 'desistencia'
-                  ? 'O candidato será marcado como Desistente, o PDF oficial do Termo de Desistência será gerado para assinatura e poderá ser enviado ao Docs PMRC.'
-                  : 'O candidato será reclassificado (status Reclassificado) para a última posição disponível de sua lista, liberando a vaga atual e gerando o Requerimento de Final de Fila em PDF.'}
+              {atoModal.tipo === 'desconvocacao' && (
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+                  <p className="font-semibold text-slate-800">
+                    Convocação vigente que será arquivada no histórico:
+                  </p>
+                  <p className="text-slate-600">
+                    <strong className="text-slate-800">Evento:</strong>{' '}
+                    {atoModal.candidato.eventoComparecimento || 'Não informado'}
+                    {atoModal.candidato.numeracaoConvocacao
+                      ? ` · Publ. ${atoModal.candidato.numeracaoConvocacao}`
+                      : ''}
+                  </p>
+                  <p className="text-slate-600">
+                    <strong className="text-slate-800">Destino / Processo:</strong>{' '}
+                    {atoModal.candidato.secretariaDestino || 'Não informado'}
+                    {atoModal.candidato.seiNup || atoModal.candidato.processoSolicitacao
+                      ? ` · ${atoModal.candidato.seiNup || atoModal.candidato.processoSolicitacao}`
+                      : ''}
+                  </p>
+                </div>
+              )}
+
+              <p
+                className={`text-xs leading-relaxed ${
+                  atoModal.tipo === 'desconvocacao'
+                    ? 'text-indigo-950 bg-indigo-50/70 border border-indigo-200/80 rounded-lg px-3 py-2'
+                    : 'text-slate-600'
+                }`}
+              >
+                {atoModal.tipo === 'desconvocacao'
+                  ? 'A convocação vigente será arquivada no Histórico de Convocações e o candidato voltará automaticamente ao status Apto para Convocação na sua classificação original.'
+                  : atoModal.tipo === 'desistencia'
+                    ? 'O candidato será marcado como Desistente, o PDF oficial do Termo de Desistência será gerado para assinatura e poderá ser enviado ao Docs PMRC.'
+                    : 'O candidato será reclassificado (status Reclassificado) para a última posição disponível de sua lista, liberando a vaga atual e gerando o Requerimento de Final de Fila em PDF.'}
               </p>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Motivo / Justificativa declarada (opcional)
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {atoModal.tipo === 'desconvocacao'
+                    ? 'Observações / Motivo da desconvocação *'
+                    : 'Motivo / Justificativa declarada (opcional)'}
                 </label>
+                {atoModal.tipo === 'desconvocacao' && (
+                  <div className="flex flex-wrap gap-1.5 pb-1">
+                    {[
+                      'Revogação da solicitação pela secretaria',
+                      'Erro de lotação / secretaria',
+                      'Reagendamento administrativo da convocação',
+                      'Determinação administrativa / judicial',
+                    ].map((sug) => (
+                      <button
+                        key={sug}
+                        type="button"
+                        onClick={() =>
+                          setAtoMotivo((prev) =>
+                            prev.trim() ? `${prev.trim()} — ${sug}` : sug
+                          )
+                        }
+                        className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-900 border border-slate-200 transition-colors"
+                      >
+                        + {sug}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <textarea
                   rows={3}
+                  required={atoModal.tipo === 'desconvocacao'}
                   value={atoMotivo}
                   onChange={(e) => setAtoMotivo(e.target.value)}
                   placeholder={
-                    atoModal.tipo === 'desistencia'
-                      ? 'Ex: Assumiu outro vínculo público ou incompatibilidade de horário...'
-                      : 'Ex: Solicita final de fila por motivo pessoal/acadêmico...'
+                    atoModal.tipo === 'desconvocacao'
+                      ? 'Descreva o fato ou justificativa da desconvocação para registro no histórico...'
+                      : atoModal.tipo === 'desistencia'
+                        ? 'Ex: Assumiu outro vínculo público ou incompatibilidade de horário...'
+                        : 'Ex: Solicita final de fila por motivo pessoal/acadêmico...'
                   }
-                  className="w-full p-3 text-sm border border-slate-300 rounded-lg"
+                  className={`w-full p-3 text-sm border rounded-lg ${
+                    atoModal.tipo === 'desconvocacao'
+                      ? 'border-indigo-300 focus:outline-none focus:ring-2 focus:ring-indigo-900/20 focus:border-indigo-700'
+                      : 'border-slate-300'
+                  }`}
                 />
               </div>
               <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
@@ -1194,22 +1318,34 @@ export function PautaDoDiaPanel({
               </button>
               <button
                 type="submit"
-                disabled={processandoAto}
+                disabled={
+                  processandoAto || (atoModal.tipo === 'desconvocacao' && !atoMotivo.trim())
+                }
                 className={`min-h-[38px] inline-flex items-center gap-2 px-4 text-sm font-semibold text-white rounded-lg disabled:opacity-50 ${
-                  atoModal.tipo === 'desistencia'
-                    ? 'bg-red-700 hover:bg-red-800'
-                    : 'bg-amber-700 hover:bg-amber-800'
+                  atoModal.tipo === 'desconvocacao'
+                    ? 'bg-indigo-700 hover:bg-indigo-800'
+                    : atoModal.tipo === 'desistencia'
+                      ? 'bg-red-700 hover:bg-red-800'
+                      : 'bg-amber-700 hover:bg-amber-800'
                 }`}
               >
                 {processandoAto && <Loader2 className="w-4 h-4 animate-spin" />}
-                {atoModal.tipo === 'desistencia'
-                  ? 'Confirmar Desistência e Baixar PDF'
-                  : 'Confirmar Final de Fila e Baixar PDF'}
+                {atoModal.tipo === 'desconvocacao'
+                  ? 'Confirmar Desconvocação'
+                  : atoModal.tipo === 'desistencia'
+                    ? 'Confirmar Desistência e Baixar PDF'
+                    : 'Confirmar Final de Fila e Baixar PDF'}
               </button>
             </div>
           </form>
         </div>
       )}
+      <ConsultasOficiaisAdmissaoModal
+        candidato={candConsultasModal}
+        onClose={() => setCandConsultasModal(null)}
+        onNotify={onNotify}
+        onSaved={onReload}
+      />
     </div>
   );
 }

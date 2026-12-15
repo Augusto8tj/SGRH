@@ -2440,3 +2440,246 @@ export function analisarEstoqueCargosEdital(params: {
       a.cargoNome.localeCompare(b.cargoNome)
   );
 }
+
+// =============================================================================
+// 11. DESCONVOCAÇÃO: ARQUIVA CONVOCAÇÃO NO HISTÓRICO E RETORNA A "APTO"
+// =============================================================================
+
+export interface RegistroHistoricoDesconvocacao {
+  dataDesconvocacaoIso: string;
+  statusAnterior: StatusCandidato;
+  numeracaoConvocacao?: string;
+  eventoComparecimento?: string;
+  secretariaDestino?: string;
+  processoSolicitacao?: string;
+  vagaDevolvidaProcesso?: string;
+  motivo: string;
+}
+
+const DESCONV_TAG_REGEX =
+  /\[DESCONV:([^\]|]*)\|([^\]|]*)\|([^\]|]*)\|([^\]|]*)\|([^\]|]*)\|([^\]|]*)\|([^\]|]*)\|([^\]]*)\]/g;
+
+export function extrairHistoricoDesconvocacoes(
+  observacoes?: string
+): RegistroHistoricoDesconvocacao[] {
+  if (!observacoes) return [];
+  const lista: RegistroHistoricoDesconvocacao[] = [];
+  const rx = new RegExp(DESCONV_TAG_REGEX.source, 'g');
+  let match: RegExpExecArray | null;
+  while ((match = rx.exec(observacoes)) !== null) {
+    lista.push({
+      dataDesconvocacaoIso: match[1].trim(),
+      statusAnterior: (match[2].trim() || 'convocado') as StatusCandidato,
+      numeracaoConvocacao: match[3].trim() || undefined,
+      eventoComparecimento: match[4].trim() || undefined,
+      secretariaDestino: match[5].trim() || undefined,
+      processoSolicitacao: match[6].trim() || undefined,
+      vagaDevolvidaProcesso: match[7].trim() || undefined,
+      motivo: match[8].trim(),
+    });
+  }
+  return lista;
+}
+
+export async function registrarDesconvocacaoCandidato(params: {
+  candidato: Candidato;
+  motivoObservacao: string;
+  devolverVagaSolicitacao?: {
+    solicitacao: SolicitacaoComItens;
+    item: ItemSolicitacao;
+  };
+}): Promise<{
+  registroArquivado: RegistroHistoricoDesconvocacao;
+  vagaDevolvida: boolean;
+}> {
+  const { candidato } = params;
+  if (!candidato.id) {
+    throw new Error('Candidato sem identificador válido.');
+  }
+  const motivoLimpo = (params.motivoObservacao || '').trim();
+  if (!motivoLimpo) {
+    throw new Error('Informe as observações / motivo da desconvocação antes de confirmar.');
+  }
+
+  const dataIso = hojeISO();
+  const dataBR = formatarDataBR(dataIso);
+  const nowIso = new Date().toISOString();
+
+  const solDev = params.devolverVagaSolicitacao?.solicitacao;
+  const itemDev = params.devolverVagaSolicitacao?.item;
+  const devolverVaga = Boolean(solDev?.id && itemDev?.id);
+
+  const registroArquivado: RegistroHistoricoDesconvocacao = {
+    dataDesconvocacaoIso: dataIso,
+    statusAnterior: candidato.status,
+    numeracaoConvocacao: (candidato.numeracaoConvocacao || '').trim() || undefined,
+    eventoComparecimento: (candidato.eventoComparecimento || '').trim() || undefined,
+    secretariaDestino: (candidato.secretariaDestino || '').trim() || undefined,
+    processoSolicitacao:
+      (candidato.seiNup || candidato.processoSolicitacao || '').trim() || undefined,
+    vagaDevolvidaProcesso: devolverVaga ? solDev!.protocolo : undefined,
+    motivo: motivoLimpo,
+  };
+
+  const tag = `[DESCONV:${sanitizarCampoTag(registroArquivado.dataDesconvocacaoIso, 10)}|${sanitizarCampoTag(
+    registroArquivado.statusAnterior,
+    24
+  )}|${sanitizarCampoTag(registroArquivado.numeracaoConvocacao, 32)}|${sanitizarCampoTag(
+    registroArquivado.eventoComparecimento,
+    64
+  )}|${sanitizarCampoTag(registroArquivado.secretariaDestino, 64)}|${sanitizarCampoTag(
+    registroArquivado.processoSolicitacao,
+    40
+  )}|${sanitizarCampoTag(registroArquivado.vagaDevolvidaProcesso, 32)}|${sanitizarCampoTag(
+    registroArquivado.motivo,
+    220
+  )}]`;
+
+  const resumoPartes = [
+    registroArquivado.numeracaoConvocacao ? `Publ. ${registroArquivado.numeracaoConvocacao}` : '',
+    registroArquivado.eventoComparecimento || '',
+    registroArquivado.secretariaDestino || '',
+    registroArquivado.processoSolicitacao ? `Proc. ${registroArquivado.processoSolicitacao}` : '',
+  ].filter(Boolean);
+
+  const linhaLegivel = `[${dataBR}] Desconvocado (retornou a Apto p/ Convocação): ${motivoLimpo}${
+    resumoPartes.length > 0 ? ` · Convocação arquivada: ${resumoPartes.join(' / ')}` : ''
+  }${devolverVaga ? ` · 1 vaga devolvida ao proc. ${solDev!.protocolo}` : ''}`;
+
+  const obsAtual = (candidato.observacoes || '').trim();
+  const combinado = [obsAtual, linhaLegivel, tag].filter(Boolean).join('\n');
+  const novaObs = combinado.length > 3800 ? combinado.slice(combinado.length - 3800) : combinado;
+
+  const ops: GasBatchOperation[] = [
+    {
+      colecao: 'candidatos',
+      id: candidato.id,
+      record: {
+        status: 'habilitado',
+        convocado: false,
+        compareceu: false,
+        naoCompareceu: false,
+        documentacaoOk: false,
+        tipoConvocacao: 'nao_convocado',
+        eventoComparecimento: '',
+        numeracaoConvocacao: '',
+        processoSolicitacao: '',
+        secretariaDestino: '',
+        seiNup: '',
+        observacoes: novaObs,
+        updatedAt: nowIso,
+      },
+      merge: true,
+    },
+  ];
+
+  if (devolverVaga && solDev?.id && itemDev?.id) {
+    const solId = solDev.id;
+    const itemId = itemDev.id;
+    const novaQtd = Math.max(0, itemDev.quantidadeAtendida - 1);
+    const itensAtualizados = solDev.itens.map((it) =>
+      it.id === itemId ? { ...it, quantidadeAtendida: novaQtd } : it
+    );
+    ops.push(
+      {
+        colecao: 'solicitacoes_itens',
+        id: itemId,
+        record: {
+          solicitacaoId: solId,
+          quantidadeAtendida: novaQtd,
+          updatedAt: nowIso,
+        },
+        merge: true,
+      },
+      {
+        colecao: 'solicitacoes',
+        id: solId,
+        record: {
+          status: calcularStatusSolicitacaoAposAtendimento(itensAtualizados),
+          updatedAt: nowIso,
+        },
+        merge: true,
+      }
+    );
+  }
+
+  await gasBatchUpsert(ops);
+
+  patchCandidatoInCache(candidato.id, {
+    status: 'habilitado',
+    convocado: false,
+    compareceu: false,
+    naoCompareceu: false,
+    documentacaoOk: false,
+    tipoConvocacao: 'nao_convocado',
+    eventoComparecimento: '',
+    numeracaoConvocacao: '',
+    processoSolicitacao: '',
+    secretariaDestino: '',
+    seiNup: '',
+    observacoes: novaObs,
+  });
+
+  if (devolverVaga) {
+    invalidateRepoCache('solicitacoes', 'solicitacoes_itens');
+  }
+
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'candidatos',
+    entidadeId: candidato.id,
+    resumo: `Desconvocação registrada para ${candidato.nome} (${candidato.cargoNome}) — convocação arquivada no histórico e candidato retornado a Apto para Convocação. Motivo: ${motivoLimpo.slice(
+      0,
+      140
+    )}${devolverVaga ? ` · 1 vaga devolvida ao proc. ${solDev!.protocolo}` : ''}`,
+  });
+
+  return { registroArquivado, vagaDevolvida: devolverVaga };
+}
+
+export async function registrarConferenciaConsultasAdmissao(params: {
+  candidato: Candidato;
+  receitaRegular: boolean;
+  tceSemVinculoIrregular: boolean;
+  observacao?: string;
+}): Promise<void> {
+  const { candidato, receitaRegular, tceSemVinculoIrregular, observacao } = params;
+  if (!candidato.id) {
+    throw new Error('Candidato sem identificador válido.');
+  }
+  const itens: string[] = [];
+  if (receitaRegular) itens.push('Receita Federal (CPF Regular)');
+  if (tceSemVinculoIrregular) itens.push('TCE-RJ (Vínculos conferidos)');
+  const obsExtra = (observacao || '').trim();
+  if (itens.length === 0 && !obsExtra) {
+    throw new Error('Marque ao menos uma consulta conferida ou informe uma observação.');
+  }
+
+  const dataBR = formatarDataBR(hojeISO());
+  const linha = `[${dataBR}] Consultas Admissionais: ${
+    itens.length > 0 ? itens.join(' · ') : 'Registro manual'
+  }${obsExtra ? ` — ${obsExtra}` : ''}`;
+
+  const obsAtual = (candidato.observacoes || '').trim();
+  const combinado = obsAtual ? `${obsAtual}\n${linha}` : linha;
+  const novaObs = combinado.length > 3800 ? combinado.slice(combinado.length - 3800) : combinado;
+
+  await gasUpsertRecord(
+    'candidatos',
+    candidato.id,
+    {
+      observacoes: novaObs,
+      updatedAt: new Date().toISOString(),
+    },
+    true
+  );
+  patchCandidatoInCache(candidato.id, { observacoes: novaObs });
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'candidatos',
+    entidadeId: candidato.id,
+    resumo: `Conferência de consultas admissionais (${candidato.nome}): ${itens.join(', ') || obsExtra}`,
+  });
+}
+
+

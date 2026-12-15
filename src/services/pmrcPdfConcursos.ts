@@ -787,23 +787,76 @@ export async function gerarPdfConcursoPmrc(
 
       for (const bloco of blocosLegais) {
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8.8);
+        doc.setFontSize(8.2);
         const lines = doc.splitTextToSize(bloco.texto, 172);
-        const h = lines.length * 4.2 + 9.5;
-        y2 = garantirEspacoPagina(doc, y2, h + 3);
+        const h = lines.length * 3.8 + 8.0;
+        y2 = garantirEspacoPagina(doc, y2, h + 2.5);
         doc.setFillColor(...PMRC_COLORS.surface);
         doc.setDrawColor(...PMRC_COLORS.border);
         doc.roundedRect(15, y2, 180, h, 1.5, 1.5, 'FD');
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.5);
+        doc.setFontSize(8.1);
         doc.setTextColor(...PMRC_COLORS.navy);
-        doc.text(bloco.titulo, 19, y2 + 5.2);
+        doc.text(bloco.titulo, 19, y2 + 4.7);
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8.6);
+        doc.setFontSize(8.1);
         doc.setTextColor(...PMRC_COLORS.ink);
-        doc.text(lines, 19, y2 + 9.8);
-        y2 += h + 3.2;
+        doc.text(lines, 19, y2 + 8.6);
+        y2 += h + 2.2;
       }
+
+      // Ciência do teor do Anexo + linha de assinatura do(a) candidato(a)
+      const textoCienciaAnexo =
+        'Declaro ter lido e tomado plena ciência do inteiro teor deste Anexo Constitucional, estando ciente das vedações, exceções e penalidades legais relativas à acumulação de cargos, empregos, funções públicas e proventos de aposentadoria.';
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8.2);
+      const linhasCiencia = doc.splitTextToSize(textoCienciaAnexo, 172);
+      const alturaBlocoCiencia = linhasCiencia.length * 3.8 + 29;
+      y2 = garantirEspacoPagina(doc, y2 + 1.5, alturaBlocoCiencia);
+
+      doc.setFillColor(...PMRC_COLORS.surface);
+      doc.setDrawColor(...PMRC_COLORS.navy);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(15, y2, 180, alturaBlocoCiencia, 1.5, 1.5, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      doc.setTextColor(...PMRC_COLORS.navy);
+      doc.text('CIÊNCIA DO(A) CANDIDATO(A) QUANTO AO TEOR DO ANEXO', 19, y2 + 5);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.1);
+      doc.setTextColor(...PMRC_COLORS.ink);
+      doc.text(linhasCiencia, 19, y2 + 9.4);
+
+      const pageWidthAnexo = doc.internal.pageSize.getWidth();
+      const dataYAnexo = y2 + 9.4 + linhasCiencia.length * 3.8 + 2.5;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(...PMRC_COLORS.slate);
+      doc.text(formatarDataExtensoPTBR(dataIso, 'Rio Claro, RJ'), pageWidthAnexo / 2, dataYAnexo, {
+        align: 'center',
+      });
+
+      const sigYAnexo = dataYAnexo + 9.5;
+      doc.setDrawColor(...PMRC_COLORS.ink);
+      doc.setLineWidth(0.35);
+      doc.line(50, sigYAnexo, pageWidthAnexo - 50, sigYAnexo);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.6);
+      doc.setTextColor(...PMRC_COLORS.ink);
+      doc.text(c.nome.toUpperCase(), pageWidthAnexo / 2, sigYAnexo + 4.2, { align: 'center' });
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.6);
+      doc.setTextColor(...PMRC_COLORS.slate);
+      doc.text(
+        `Assinatura do(a) Candidato(a) — Ciência do Anexo   •   CPF: ${formatarCPF(c.cpf)}`,
+        pageWidthAnexo / 2,
+        sigYAnexo + 7.8,
+        { align: 'center' }
+      );
 
       aplicarRodapeInstitucional(doc, dataIso, 'Declaração de Não Acumulação de Cargo + Anexo CF/88');
 
@@ -812,7 +865,7 @@ export async function gerarPdfConcursoPmrc(
         nomeArquivo: nomeArquivoCandidato(c, 'DeclaracaoAcumulacao'),
         titulo: 'Declaração de Não Acumulação de Cargo (2 Págs.)',
         subtitulo: `${c.nome} — com Anexo Constitucional CF/88`,
-        textoSei: `DECLARAÇÃO DE NÃO ACUMULAÇÃO DE CARGO\n\n${intro}\n\n${opcoes.join('\n\n')}\n\n${aposentadoria}\n\n${formatarDataExtensoPTBR(dataIso, 'Rio Claro, RJ')}\n${c.nome} — CPF ${formatarCPF(c.cpf)}`,
+        textoSei: `DECLARAÇÃO DE NÃO ACUMULAÇÃO DE CARGO\n\n${intro}\n\n${opcoes.join('\n\n')}\n\n${aposentadoria}\n\n${formatarDataExtensoPTBR(dataIso, 'Rio Claro, RJ')}\n${c.nome} — CPF ${formatarCPF(c.cpf)}\n\nANEXO LEGAL — CIÊNCIA DO(A) CANDIDATO(A)\n${textoCienciaAnexo}\n____________________________________________\n${c.nome} — CPF ${formatarCPF(c.cpf)}`,
         paginas: doc.getNumberOfPages(),
       };
     }

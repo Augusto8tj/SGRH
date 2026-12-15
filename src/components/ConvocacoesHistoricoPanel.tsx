@@ -18,6 +18,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShieldCheck,
   Trash2,
   UserCheck,
   UserX,
@@ -40,10 +41,12 @@ import {
 import {
   calcularPrazo10DiasCandidato,
   extrairDadosAR,
+  extrairHistoricoDesconvocacoes,
   extrairProvasNotificacao,
   inferirListaOrigemCandidato,
   LABEL_CANAL_PROVA,
   LABEL_STATUS_AR,
+  registrarDesconvocacaoCandidato,
   registrarProvaNotificacaoCandidato,
   registrarRetornoConvocacao,
   salvarControleARCandidato,
@@ -61,6 +64,7 @@ import {
   normalizarTextoEstagio,
   SECRETARIAS_CANONICAS_PMRC,
 } from '../services/estagiosNormalizer.ts';
+import { ConsultasOficiaisAdmissaoModal } from './ConsultasOficiaisAdmissaoModal.tsx';
 
 const STATUS_CAND_LABELS: Record<StatusCandidato, string> = {
   habilitado: 'Aguardando',
@@ -109,11 +113,20 @@ export function HistoricoRetornoPanel({
   onNotify,
 }: HistoricoRetornoPanelProps) {
   const [busca, setBusca] = useState('');
-  const [filtroStatus, setFiltroStatus] = useState<'todos' | 'pendentes' | 'ausentes_desistentes' | 'em_posse'>('todos');
+  const [filtroStatus, setFiltroStatus] = useState<
+    'todos' | 'pendentes' | 'ausentes_desistentes' | 'em_posse' | 'desconvocados'
+  >('todos');
   const [filtroSecretaria, setFiltroSecretaria] = useState('');
   const [filtroAR, setFiltroAR] = useState<'todos' | StatusARCorreios>('todos');
   const [salvandoId, setSalvandoId] = useState<string | null>(null);
   const [obsNota, setObsNota] = useState<Record<string, string>>({});
+
+  // Modal de Desconvocação (arquiva convocação atual no histórico e retorna candidato para Apto)
+  const [candDesconvocar, setCandDesconvocar] = useState<Candidato | null>(null);
+  const [candConsultasModal, setCandConsultasModal] = useState<Candidato | null>(null);
+  const [desconvMotivo, setDesconvMotivo] = useState('');
+  const [desconvDevolverVaga, setDesconvDevolverVaga] = useState(true);
+  const [salvandoDesconv, setSalvandoDesconv] = useState(false);
 
   // Controle inline de AR dos Correios & Trilha Probatória de Notificação
   const [arAbertoId, setArAbertoId] = useState<string | null>(null);
@@ -129,11 +142,20 @@ export function HistoricoRetornoPanel({
 
   const convocadosHistorico = useMemo(() => {
     return candidatos
-      .filter((c) => c.convocado || c.status !== 'habilitado')
+      .filter(
+        (c) =>
+          c.convocado ||
+          c.status !== 'habilitado' ||
+          extrairHistoricoDesconvocacoes(c.observacoes).length > 0
+      )
       .sort((a, b) => {
-        const score = (s: StatusCandidato) =>
-          s === 'convocado' ? 0 : s === 'compareceu' || s === 'documentacao_pendente' ? 1 : 2;
-        return score(a.status) - score(b.status) || a.nome.localeCompare(b.nome);
+        const score = (c: Candidato) => {
+          if (c.status === 'convocado') return 0;
+          if (c.status === 'compareceu' || c.status === 'documentacao_pendente') return 1;
+          if (c.status === 'habilitado') return 2;
+          return 3;
+        };
+        return score(a) - score(b) || a.nome.localeCompare(b.nome);
       });
   }, [candidatos]);
 
@@ -141,6 +163,9 @@ export function HistoricoRetornoPanel({
     const set = new Set<string>();
     for (const c of convocadosHistorico) {
       if (c.secretariaDestino?.trim()) set.add(c.secretariaDestino.trim());
+      for (const h of extrairHistoricoDesconvocacoes(c.observacoes)) {
+        if (h.secretariaDestino?.trim()) set.add(h.secretariaDestino.trim());
+      }
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [convocadosHistorico]);
@@ -148,10 +173,19 @@ export function HistoricoRetornoPanel({
   const filtrados = useMemo(() => {
     const termo = busca.trim().toLowerCase();
     return convocadosHistorico.filter((c) => {
-      if (filtroSecretaria && (c.secretariaDestino || '').trim() !== filtroSecretaria) {
-        return false;
+      const histDesconv = extrairHistoricoDesconvocacoes(c.observacoes);
+      if (filtroSecretaria) {
+        const matchAtual = (c.secretariaDestino || '').trim() === filtroSecretaria;
+        const matchHist = histDesconv.some(
+          (h) => (h.secretariaDestino || '').trim() === filtroSecretaria
+        );
+        if (!matchAtual && !matchHist) return false;
       }
-      if (filtroStatus === 'pendentes' && c.status !== 'convocado' && c.status !== 'documentacao_pendente') {
+      if (
+        filtroStatus === 'pendentes' &&
+        c.status !== 'convocado' &&
+        c.status !== 'documentacao_pendente'
+      ) {
         return false;
       }
       if (
@@ -168,6 +202,9 @@ export function HistoricoRetornoPanel({
         c.status !== 'apto_posse' &&
         c.status !== 'empossado'
       ) {
+        return false;
+      }
+      if (filtroStatus === 'desconvocados' && histDesconv.length === 0) {
         return false;
       }
       if (filtroAR !== 'todos') {
@@ -192,14 +229,23 @@ export function HistoricoRetornoPanel({
     let compareceram = 0;
     let ausentesDesistentes = 0;
     let empossados = 0;
+    let desconvocadosAptos = 0;
     for (const c of convocadosHistorico) {
+      const temHistDesconv = extrairHistoricoDesconvocacoes(c.observacoes).length > 0;
       if (c.status === 'convocado' || c.status === 'documentacao_pendente') aguardandoRetorno++;
       else if (c.status === 'compareceu' || c.status === 'apto_posse') compareceram++;
       else if (c.status === 'nao_compareceu' || c.status === 'desistente' || c.status === 'eliminado') {
         ausentesDesistentes++;
       } else if (c.status === 'empossado') empossados++;
+      else if (c.status === 'habilitado' && !c.convocado && temHistDesconv) desconvocadosAptos++;
     }
-    return { aguardandoRetorno, compareceram, ausentesDesistentes, empossados };
+    return {
+      aguardandoRetorno,
+      compareceram,
+      ausentesDesistentes,
+      empossados,
+      desconvocadosAptos,
+    };
   }, [convocadosHistorico]);
 
   function localizarProcessoVinculado(
@@ -329,10 +375,59 @@ export function HistoricoRetornoPanel({
     }
   }
 
+  function handleAbrirDesconvocacao(cand: Candidato) {
+    const notaInline = cand.id ? (obsNota[cand.id] || '').trim() : '';
+    setCandDesconvocar(cand);
+    setDesconvMotivo(notaInline);
+    setDesconvDevolverVaga(Boolean(localizarProcessoVinculado(cand)));
+  }
+
+  async function handleConfirmarDesconvocacao(e: React.FormEvent) {
+    e.preventDefault();
+    if (!candDesconvocar?.id) return;
+    const motivo = desconvMotivo.trim();
+    if (!motivo) {
+      onNotify('erro', 'Informe as observações / motivo da desconvocação para registrar no histórico.');
+      return;
+    }
+    setSalvandoDesconv(true);
+    try {
+      const vinculo = desconvDevolverVaga
+        ? localizarProcessoVinculado(candDesconvocar)
+        : undefined;
+      const { vagaDevolvida } = await registrarDesconvocacaoCandidato({
+        candidato: candDesconvocar,
+        motivoObservacao: motivo,
+        devolverVagaSolicitacao: vinculo,
+      });
+      if (candDesconvocar.id) {
+        setObsNota((prev) => ({ ...prev, [candDesconvocar.id!]: '' }));
+      }
+      onNotify(
+        'sucesso',
+        `${candDesconvocar.nome} foi desconvocado(a). A convocação vigente foi arquivada no histórico e o candidato retornou para "Apto para Convocação"${
+          vagaDevolvida && vinculo
+            ? ` (1 vaga devolvida ao proc. ${vinculo.solicitacao.protocolo})`
+            : ''
+        }.`
+      );
+      setCandDesconvocar(null);
+      setDesconvMotivo('');
+      await onReload();
+    } catch (err) {
+      onNotify(
+        'erro',
+        err instanceof Error ? err.message : 'Erro ao registrar desconvocação.'
+      );
+    } finally {
+      setSalvandoDesconv(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       {/* Resumo limpo sem pills */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 tabular-nums">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500">Aguardando retorno / doc.</p>
           <p className="text-2xl font-bold text-blue-900 mt-1">{contadores.aguardandoRetorno}</p>
@@ -344,6 +439,10 @@ export function HistoricoRetornoPanel({
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500">Não compareceu / Desistente</p>
           <p className="text-2xl font-bold text-amber-700 mt-1">{contadores.ausentesDesistentes}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs font-medium text-slate-500">Desconvocados (Aptos)</p>
+          <p className="text-2xl font-bold text-indigo-700 mt-1">{contadores.desconvocadosAptos}</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500">Empossados</p>
@@ -394,12 +493,13 @@ export function HistoricoRetornoPanel({
             </select>
           </div>
 
-          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 self-start lg:self-center">
+          <div className="inline-flex flex-wrap rounded-lg bg-slate-100 p-0.5 self-start lg:self-center">
             {(
               [
                 { id: 'todos', label: 'Todos' },
                 { id: 'pendentes', label: 'Aguardando' },
                 { id: 'ausentes_desistentes', label: 'Ausentes / Desist.' },
+                { id: 'desconvocados', label: 'Desconvocados' },
                 { id: 'em_posse', label: 'Compareceu / Posse' },
               ] as const
             ).map((opt) => (
@@ -443,6 +543,10 @@ export function HistoricoRetornoPanel({
                   const lista = inferirListaOrigemCandidato(cand);
                   const dadosAR = extrairDadosAR(cand.observacoes);
                   const provas = extrairProvasNotificacao(cand.observacoes);
+                  const histDesconv = extrairHistoricoDesconvocacoes(cand.observacoes);
+                  const ultimaDesconv = histDesconv[histDesconv.length - 1];
+                  const desconvocadoAptoAtual =
+                    cand.status === 'habilitado' && !cand.convocado && histDesconv.length > 0;
                   const radar =
                     cand.status === 'convocado' || cand.status === 'documentacao_pendente'
                       ? calcularPrazo10DiasCandidato(cand, 10)
@@ -450,7 +554,13 @@ export function HistoricoRetornoPanel({
                   const ultimaLinhaObs = (cand.observacoes || '')
                     .split('\n')
                     .map((l) => l.trim())
-                    .filter((l) => Boolean(l) && !l.startsWith('[AR:') && !l.startsWith('[PROVA:'))
+                    .filter(
+                      (l) =>
+                        Boolean(l) &&
+                        !l.startsWith('[AR:') &&
+                        !l.startsWith('[PROVA:') &&
+                        !l.startsWith('[DESCONV:')
+                    )
                     .slice(-1)[0];
                   const precisaReposicao =
                     cand.status === 'nao_compareceu' || cand.status === 'desistente';
@@ -458,7 +568,13 @@ export function HistoricoRetornoPanel({
 
                   return (
                     <React.Fragment key={cand.id || cand.cpf}>
-                      <tr className="hover:bg-slate-50/70 align-top">
+                      <tr
+                        className={`align-top ${
+                          desconvocadoAptoAtual
+                            ? 'bg-indigo-50/35 hover:bg-indigo-50/60'
+                            : 'hover:bg-slate-50/70'
+                        }`}
+                      >
                         <td className="py-3 px-3">
                           <p className="font-semibold text-slate-900 text-xs sm:text-sm">
                             {cand.nome}
@@ -473,33 +589,60 @@ export function HistoricoRetornoPanel({
                             )
                           </p>
                           <p className="text-[11px] text-slate-500 mt-0.5">
-                            {cand.secretariaDestino || 'Sem secretaria'}
-                            {cand.seiNup ? ` · ${cand.seiNup}` : ''}
+                            {desconvocadoAptoAtual
+                              ? ultimaDesconv?.secretariaDestino || 'Convocação anterior arquivada'
+                              : cand.secretariaDestino || 'Sem secretaria'}
+                            {desconvocadoAptoAtual
+                              ? ultimaDesconv?.processoSolicitacao
+                                ? ` · ${ultimaDesconv.processoSolicitacao}`
+                                : ''
+                              : cand.seiNup
+                                ? ` · ${cand.seiNup}`
+                                : ''}
                           </p>
                         </td>
                         <td className="py-3 px-3 text-xs text-slate-700 tabular-nums space-y-0.5">
-                          <p className="font-medium text-slate-900">
-                            {cand.eventoComparecimento || 'Sem evento registrado'}
-                          </p>
-                          {cand.numeracaoConvocacao && (
-                            <p className="text-slate-500">Publ. {cand.numeracaoConvocacao}</p>
-                          )}
-                          {radar && radar.situacao !== 'sem_data' && (
-                            <p
-                              className={`text-[11px] font-semibold ${
-                                radar.situacao === 'vencido'
-                                  ? 'text-red-700'
-                                  : radar.situacao === 'atencao_3d'
-                                    ? 'text-amber-700'
-                                    : 'text-emerald-700'
-                              }`}
-                            >
-                              {radar.situacao === 'vencido'
-                                ? `Prazo 10d vencido há ${radar.diasVencidos}d`
-                                : radar.diasRestantes === 0
-                                  ? 'Prazo 10d vence hoje'
-                                  : `Prazo 10d: restam ${radar.diasRestantes}d`}
-                            </p>
+                          {desconvocadoAptoAtual && ultimaDesconv ? (
+                            <>
+                              <p className="text-[11px] font-semibold text-indigo-800">
+                                Convocação arquivada em{' '}
+                                {formatarDataBR(ultimaDesconv.dataDesconvocacaoIso)}
+                              </p>
+                              <p className="text-slate-600">
+                                {ultimaDesconv.eventoComparecimento || 'Sem data de comparecimento'}
+                              </p>
+                              {ultimaDesconv.numeracaoConvocacao && (
+                                <p className="text-slate-500">
+                                  Publ. {ultimaDesconv.numeracaoConvocacao}
+                                </p>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <p className="font-medium text-slate-900">
+                                {cand.eventoComparecimento || 'Sem evento registrado'}
+                              </p>
+                              {cand.numeracaoConvocacao && (
+                                <p className="text-slate-500">Publ. {cand.numeracaoConvocacao}</p>
+                              )}
+                              {radar && radar.situacao !== 'sem_data' && (
+                                <p
+                                  className={`text-[11px] font-semibold ${
+                                    radar.situacao === 'vencido'
+                                      ? 'text-red-700'
+                                      : radar.situacao === 'atencao_3d'
+                                        ? 'text-amber-700'
+                                        : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {radar.situacao === 'vencido'
+                                    ? `Prazo 10d vencido há ${radar.diasVencidos}d`
+                                    : radar.diasRestantes === 0
+                                      ? 'Prazo 10d vence hoje'
+                                      : `Prazo 10d: restam ${radar.diasRestantes}d`}
+                                </p>
+                              )}
+                            </>
                           )}
                         </td>
                         <td className="py-3 px-3 text-xs space-y-1">
@@ -531,30 +674,86 @@ export function HistoricoRetornoPanel({
                                 .join(' · ')}
                             </p>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => handleAbrirEditorAR(cand)}
-                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-900 hover:underline mt-0.5"
-                          >
-                            <PackageCheck className="w-3.5 h-3.5" />
-                            <span>{editorArAberto ? 'Fechar AR / Provas' : 'Registrar AR / Provas'}</span>
-                          </button>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => handleAbrirEditorAR(cand)}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-900 hover:underline"
+                            >
+                              <PackageCheck className="w-3.5 h-3.5" />
+                              <span>{editorArAberto ? 'Fechar AR / Provas' : 'Registrar AR / Provas'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCandConsultasModal(cand)}
+                              title="Consultar CPF na Receita Federal e Vínculos no TCE-RJ"
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800 hover:underline"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              <span>Receita / TCE</span>
+                            </button>
+                          </div>
                         </td>
-                        <td className="py-3 px-3 text-xs space-y-1 max-w-xs">
+                        <td className="py-3 px-3 text-xs space-y-1.5 max-w-xs">
                           <p
                             className={`font-semibold ${
-                              cand.status === 'nao_compareceu' || cand.status === 'desistente'
-                                ? 'text-red-700'
-                                : cand.status === 'compareceu' ||
-                                    cand.status === 'apto_posse' ||
-                                    cand.status === 'empossado'
-                                  ? 'text-emerald-700'
-                                  : 'text-blue-900'
+                              desconvocadoAptoAtual
+                                ? 'text-indigo-800'
+                                : cand.status === 'nao_compareceu' || cand.status === 'desistente'
+                                  ? 'text-red-700'
+                                  : cand.status === 'compareceu' ||
+                                      cand.status === 'apto_posse' ||
+                                      cand.status === 'empossado'
+                                    ? 'text-emerald-700'
+                                    : 'text-blue-900'
                             }`}
                           >
-                            {STATUS_CAND_LABELS[cand.status] || cand.status}
+                            {desconvocadoAptoAtual
+                              ? 'Apto para Convocação (Desconvocado)'
+                              : STATUS_CAND_LABELS[cand.status] || cand.status}
                           </p>
-                          {ultimaLinhaObs && (
+                          {histDesconv.length > 0 && (
+                            <div className="rounded-md bg-indigo-50/90 border border-indigo-200/80 p-2 space-y-1">
+                              <p className="text-[11px] font-semibold text-indigo-900 inline-flex items-center gap-1">
+                                <History className="w-3 h-3 shrink-0" />
+                                {histDesconv.length === 1
+                                  ? '1 convocação arquivada (desconvocado)'
+                                  : `${histDesconv.length} convocações arquivadas`}
+                              </p>
+                              {histDesconv
+                                .slice()
+                                .reverse()
+                                .slice(0, 2)
+                                .map((h, idx) => (
+                                  <div
+                                    key={`${h.dataDesconvocacaoIso}-${idx}`}
+                                    className="text-[11px] text-indigo-950/90 leading-snug border-t border-indigo-200/60 pt-1 first:border-t-0 first:pt-0"
+                                  >
+                                    <span className="font-semibold tabular-nums">
+                                      {formatarDataBR(h.dataDesconvocacaoIso)}:
+                                    </span>{' '}
+                                    {h.motivo}
+                                    {(h.secretariaDestino || h.numeracaoConvocacao) && (
+                                      <span className="block text-[10px] text-indigo-800/80">
+                                        {[
+                                          h.numeracaoConvocacao
+                                            ? `Publ. ${h.numeracaoConvocacao}`
+                                            : '',
+                                          h.eventoComparecimento || '',
+                                          h.secretariaDestino || '',
+                                          h.vagaDevolvidaProcesso
+                                            ? `Vaga devolvida: ${h.vagaDevolvidaProcesso}`
+                                            : '',
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' · ')}
+                                      </span>
+                                    )}
+                                  </div>
+                                ))}
+                            </div>
+                          )}
+                          {ultimaLinhaObs && !desconvocadoAptoAtual && (
                             <p className="text-slate-500 text-[11px] leading-snug">
                               {ultimaLinhaObs}
                             </p>
@@ -565,6 +764,26 @@ export function HistoricoRetornoPanel({
                             <span className="text-xs text-emerald-700 font-medium inline-flex items-center gap-1">
                               <CheckCircle2 className="w-3.5 h-3.5" /> Posse concluída
                             </span>
+                          ) : desconvocadoAptoAtual ? (
+                            <div className="flex flex-col items-end gap-1.5">
+                              <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded inline-flex items-center gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Disponível na fila de convocação
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onConvocarSubstituto({
+                                    editalCodigo: cand.editalCodigo,
+                                    cargoNome: cand.cargoNome,
+                                  })
+                                }
+                                className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded whitespace-nowrap"
+                              >
+                                <span>Convocar novamente</span>
+                                <ArrowRight className="w-3 h-3" />
+                              </button>
+                            </div>
                           ) : (
                             <div className="space-y-1.5">
                               <input
@@ -595,6 +814,16 @@ export function HistoricoRetornoPanel({
                                 >
                                   <ClipboardCheck className="w-3.5 h-3.5" />
                                   Doc. OK
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleAbrirDesconvocacao(cand)}
+                                  title="Arquivar a convocação vigente no histórico e retornar o candidato para Apto para Convocação"
+                                  className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded whitespace-nowrap disabled:opacity-50"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  Desconvocar
                                 </button>
                                 <button
                                   type="button"
@@ -805,6 +1034,145 @@ export function HistoricoRetornoPanel({
           </table>
         </div>
       </div>
+
+      {/* Modal de Desconvocação com Observações Obrigatórias */}
+      {candDesconvocar && (() => {
+        const vinculoModal = localizarProcessoVinculado(candDesconvocar);
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+            <form
+              onSubmit={(e) => void handleConfirmarDesconvocacao(e)}
+              className="bg-white border border-slate-200 rounded-xl w-full max-w-lg overflow-hidden shadow-xl"
+            >
+              <div className="px-5 py-4 border-b border-slate-200 bg-indigo-50/60 flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 inline-flex items-center gap-2">
+                    <RotateCcw className="w-4 h-4 text-indigo-800" />
+                    Desconvocar Candidato
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    {candDesconvocar.nome} · {candDesconvocar.cargoNome}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCandDesconvocar(null)}
+                  aria-label="Fechar"
+                  className="p-1.5 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4">
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+                  <p className="font-semibold text-slate-800">
+                    Convocação vigente que será arquivada no histórico:
+                  </p>
+                  <p className="text-slate-600">
+                    <strong className="text-slate-800">Evento:</strong>{' '}
+                    {candDesconvocar.eventoComparecimento || 'Não informado'}
+                    {candDesconvocar.numeracaoConvocacao
+                      ? ` · Publ. ${candDesconvocar.numeracaoConvocacao}`
+                      : ''}
+                  </p>
+                  <p className="text-slate-600">
+                    <strong className="text-slate-800">Destino / Processo:</strong>{' '}
+                    {candDesconvocar.secretariaDestino || 'Não informado'}
+                    {candDesconvocar.seiNup || candDesconvocar.processoSolicitacao
+                      ? ` · ${candDesconvocar.seiNup || candDesconvocar.processoSolicitacao}`
+                      : ''}
+                  </p>
+                </div>
+
+                <p className="text-xs text-indigo-950 bg-indigo-50/70 border border-indigo-200/80 rounded-lg px-3 py-2 leading-relaxed">
+                  Ao confirmar, esta convocação ficará registrada no{' '}
+                  <strong>Histórico de Convocações</strong> e o candidato voltará automaticamente ao
+                  status <strong>Apto para Convocação</strong> na sua classificação original.
+                </p>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="desconv-motivo-historico"
+                    className="block text-xs font-semibold text-slate-800"
+                  >
+                    Observações / Motivo da desconvocação *
+                  </label>
+                  <div className="flex flex-wrap gap-1.5 pb-1">
+                    {[
+                      'Revogação da solicitação pela secretaria',
+                      'Erro de lotação / secretaria',
+                      'Reagendamento administrativo da convocação',
+                      'Determinação administrativa / judicial',
+                    ].map((sug) => (
+                      <button
+                        key={sug}
+                        type="button"
+                        onClick={() =>
+                          setDesconvMotivo((prev) =>
+                            prev.trim() ? `${prev.trim()} — ${sug}` : sug
+                          )
+                        }
+                        className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-900 border border-slate-200 transition-colors"
+                      >
+                        + {sug}
+                      </button>
+                    ))}
+                  </div>
+                  <textarea
+                    id="desconv-motivo-historico"
+                    required
+                    rows={3}
+                    value={desconvMotivo}
+                    onChange={(e) => setDesconvMotivo(e.target.value)}
+                    placeholder="Descreva o fato ou justificativa da desconvocação (ex: Memorando nº ..., secretaria cancelou o pedido ou necessidade de nova data)..."
+                    className="w-full p-3 text-sm border border-indigo-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-900/20 focus:border-indigo-700"
+                  />
+                </div>
+
+                <label className="inline-flex items-start gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={desconvDevolverVaga}
+                    onChange={(e) => setDesconvDevolverVaga(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300"
+                  />
+                  <span>
+                    {vinculoModal
+                      ? `Devolver automaticamente 1 vaga ao processo ${vinculoModal.solicitacao.protocolo} (${vinculoModal.solicitacao.secretaria})`
+                      : 'Devolver automaticamente 1 vaga ao processo da secretaria vinculado (se houver)'}
+                  </span>
+                </label>
+              </div>
+
+              <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCandDesconvocar(null)}
+                  className="min-h-[38px] px-4 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={salvandoDesconv || !desconvMotivo.trim()}
+                  className="min-h-[38px] inline-flex items-center gap-2 px-4 text-sm font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg disabled:opacity-50"
+                >
+                  {salvandoDesconv && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Confirmar Desconvocação
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
+
+      <ConsultasOficiaisAdmissaoModal
+        candidato={candConsultasModal}
+        onClose={() => setCandConsultasModal(null)}
+        onNotify={onNotify}
+        onSaved={onReload}
+      />
     </div>
   );
 }
@@ -1656,12 +2024,22 @@ export function ProcessosSecretariaPanel({
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         {/* Linha 1: Localizador rápido + Botão Novo Processo */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5 flex-1">
+          <div
+            className={`flex flex-wrap items-center gap-2.5 flex-1 rounded-lg transition-colors ${
+              mostrarFormNovo
+                ? 'bg-slate-100/90 border border-slate-200/90 p-2 opacity-80'
+                : ''
+            }`}
+          >
             <select
               aria-label="Filtrar processos por secretaria"
               value={filtroSecretaria}
               onChange={(e) => setFiltroSecretaria(e.target.value)}
-              className="min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+              className={`min-h-[40px] px-3 py-2 text-sm border rounded-lg transition-colors ${
+                mostrarFormNovo
+                  ? 'border-slate-300/80 bg-slate-200/70 text-slate-600'
+                  : 'border-slate-300 bg-slate-50/70 focus:bg-white text-slate-900'
+              }`}
             >
               <option value="">Todas as secretarias ({secretarias.length})</option>
               {secretarias.map((sec) => (
@@ -1689,7 +2067,11 @@ export function ProcessosSecretariaPanel({
                           ? 'Localizar por cargo solicitado...'
                           : 'Localizador: memorando, processo, edital, cargo ou secretaria...'
                 }
-                className="w-full min-h-[40px] pl-9 pr-8 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
+                className={`w-full min-h-[40px] pl-9 pr-8 py-2 text-sm border rounded-lg transition-colors ${
+                  mostrarFormNovo
+                    ? 'border-slate-300/80 bg-slate-200/70 text-slate-600 placeholder:text-slate-500'
+                    : 'border-slate-300 bg-slate-50/70 focus:bg-white text-slate-900'
+                }`}
               />
               {buscaLivre && (
                 <button
@@ -1707,7 +2089,11 @@ export function ProcessosSecretariaPanel({
               aria-label="Escopo do localizador"
               value={escopoBusca}
               onChange={(e) => setEscopoBusca(e.target.value as EscopoBuscaProcesso)}
-              className="min-h-[40px] px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-slate-50 text-slate-800 font-medium"
+              className={`min-h-[40px] px-3 py-2 text-xs sm:text-sm border rounded-lg font-medium transition-colors ${
+                mostrarFormNovo
+                  ? 'border-slate-300/80 bg-slate-200/70 text-slate-600'
+                  : 'border-slate-300 bg-slate-50 text-slate-800'
+              }`}
             >
               <option value="todos">Buscar em: Todos</option>
               <option value="memorando">Só Memorando</option>
@@ -1732,112 +2118,153 @@ export function ProcessosSecretariaPanel({
             <button
               type="button"
               onClick={() => setMostrarFormNovo((v) => !v)}
-              className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded-lg whitespace-nowrap"
+              className={`min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg whitespace-nowrap transition-colors ${
+                mostrarFormNovo
+                  ? 'text-blue-950 bg-blue-100 hover:bg-blue-200 border border-blue-300'
+                  : 'text-white bg-blue-900 hover:bg-blue-800'
+              }`}
             >
-              <Plus className="w-4 h-4" />
+              {mostrarFormNovo ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
               <span>{mostrarFormNovo ? 'Fechar formulário' : 'Novo Processo / Pleito'}</span>
             </button>
           </div>
         </div>
 
-        {/* Linha 2: Filtros Específicos (Memorando, Processo, Edital, Cargo) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 pt-3 border-t border-slate-100">
-          <div>
-            <label
-              htmlFor="proc-filtro-memo"
-              className="block text-[11px] font-semibold text-slate-600 mb-1"
-            >
-              Memorando
-            </label>
-            <input
-              id="proc-filtro-memo"
-              type="text"
-              list="lista-memorandos-processos"
-              value={filtroMemorando}
-              onChange={(e) => setFiltroMemorando(e.target.value)}
-              placeholder="Ex: 045/2025..."
-              className="w-full min-h-[38px] px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg bg-white text-slate-900"
-            />
-            <datalist id="lista-memorandos-processos">
-              {memorandosUnicos.map((m) => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
+        {/* Linha 2: Filtros Específicos (Memorando, Processo, Edital, Cargo) — Área visualmente distinta como filtro de pesquisa */}
+        <div
+          className={`rounded-lg border p-3 transition-colors space-y-2 ${
+            mostrarFormNovo
+              ? 'bg-slate-100/95 border-slate-200/90 opacity-80'
+              : 'bg-slate-50/75 border-slate-200/80'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              <Search className="w-3.5 h-3.5 text-slate-400" />
+              {mostrarFormNovo
+                ? 'Filtros de pesquisa de processos existentes (apenas consulta — preencha o novo processo no quadro destacado abaixo)'
+                : 'Filtros para localizar processos existentes'}
+            </span>
           </div>
 
-          <div>
-            <label
-              htmlFor="proc-filtro-processo"
-              className="block text-[11px] font-semibold text-slate-600 mb-1"
-            >
-              Processo / SEI
-            </label>
-            <input
-              id="proc-filtro-processo"
-              type="text"
-              list="lista-numeros-processos"
-              value={filtroProcesso}
-              onChange={(e) => setFiltroProcesso(e.target.value)}
-              placeholder="Ex: PROC-2026 ou SEI-..."
-              className="w-full min-h-[38px] px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg bg-white text-slate-900"
-            />
-            <datalist id="lista-numeros-processos">
-              {processosUnicos.map((p) => (
-                <option key={p} value={p} />
-              ))}
-            </datalist>
-          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
+            <div>
+              <label
+                htmlFor="proc-filtro-memo"
+                className="block text-[11px] font-semibold text-slate-500 mb-1"
+              >
+                Filtrar por Memorando
+              </label>
+              <input
+                id="proc-filtro-memo"
+                type="text"
+                list="lista-memorandos-processos"
+                value={filtroMemorando}
+                onChange={(e) => setFiltroMemorando(e.target.value)}
+                placeholder="Ex: 045/2025..."
+                className={`w-full min-h-[38px] px-3 py-1.5 text-sm font-mono border rounded-lg transition-colors ${
+                  mostrarFormNovo
+                    ? 'border-slate-300/80 bg-slate-200/75 text-slate-600 placeholder:text-slate-400 focus:bg-slate-100'
+                    : 'border-slate-300 bg-slate-50 text-slate-900 focus:bg-white'
+                }`}
+              />
+              <datalist id="lista-memorandos-processos">
+                {memorandosUnicos.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </div>
 
-          <div>
-            <label
-              htmlFor="proc-filtro-edital"
-              className="block text-[11px] font-semibold text-slate-600 mb-1"
-            >
-              Edital ({editaisUnicos.length})
-            </label>
-            <select
-              id="proc-filtro-edital"
-              aria-label="Filtrar processos por edital"
-              value={filtroEdital}
-              onChange={(e) => setFiltroEdital(e.target.value)}
-              className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
-            >
-              <option value="">Todos os editais</option>
-              {editaisUnicos.map((ed) => (
-                <option key={ed} value={ed}>
-                  {ed}
-                </option>
-              ))}
-              <option value="__SEM_EDITAL__">Sem edital informado</option>
-            </select>
-          </div>
+            <div>
+              <label
+                htmlFor="proc-filtro-processo"
+                className="block text-[11px] font-semibold text-slate-500 mb-1"
+              >
+                Filtrar por Processo / SEI
+              </label>
+              <input
+                id="proc-filtro-processo"
+                type="text"
+                list="lista-numeros-processos"
+                value={filtroProcesso}
+                onChange={(e) => setFiltroProcesso(e.target.value)}
+                placeholder="Ex: PROC-2026 ou SEI-..."
+                className={`w-full min-h-[38px] px-3 py-1.5 text-sm font-mono border rounded-lg transition-colors ${
+                  mostrarFormNovo
+                    ? 'border-slate-300/80 bg-slate-200/75 text-slate-600 placeholder:text-slate-400 focus:bg-slate-100'
+                    : 'border-slate-300 bg-slate-50 text-slate-900 focus:bg-white'
+                }`}
+              />
+              <datalist id="lista-numeros-processos">
+                {processosUnicos.map((p) => (
+                  <option key={p} value={p} />
+                ))}
+              </datalist>
+            </div>
 
-          <div>
-            <label
-              htmlFor="proc-filtro-cargo"
-              className="block text-[11px] font-semibold text-slate-600 mb-1"
-            >
-              Cargo ({cargosNosProcessos.length})
-            </label>
-            <select
-              id="proc-filtro-cargo"
-              aria-label="Filtrar processos por cargo"
-              value={filtroCargo}
-              onChange={(e) => setFiltroCargo(e.target.value)}
-              className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
-            >
-              <option value="">Todos os cargos</option>
-              {cargosNosProcessos.map((cg) => (
-                <option key={cg} value={cg}>
-                  {cg}
-                </option>
-              ))}
-            </select>
+            <div>
+              <label
+                htmlFor="proc-filtro-edital"
+                className="block text-[11px] font-semibold text-slate-500 mb-1"
+              >
+                Filtrar por Edital ({editaisUnicos.length})
+              </label>
+              <select
+                id="proc-filtro-edital"
+                aria-label="Filtrar processos por edital"
+                value={filtroEdital}
+                onChange={(e) => setFiltroEdital(e.target.value)}
+                className={`w-full min-h-[38px] px-3 py-1.5 text-sm border rounded-lg transition-colors ${
+                  mostrarFormNovo
+                    ? 'border-slate-300/80 bg-slate-200/75 text-slate-600 focus:bg-slate-100'
+                    : 'border-slate-300 bg-slate-50 text-slate-900 focus:bg-white'
+                }`}
+              >
+                <option value="">Todos os editais</option>
+                {editaisUnicos.map((ed) => (
+                  <option key={ed} value={ed}>
+                    {ed}
+                  </option>
+                ))}
+                <option value="__SEM_EDITAL__">Sem edital informado</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="proc-filtro-cargo"
+                className="block text-[11px] font-semibold text-slate-500 mb-1"
+              >
+                Filtrar por Cargo ({cargosNosProcessos.length})
+              </label>
+              <select
+                id="proc-filtro-cargo"
+                aria-label="Filtrar processos por cargo"
+                value={filtroCargo}
+                onChange={(e) => setFiltroCargo(e.target.value)}
+                className={`w-full min-h-[38px] px-3 py-1.5 text-sm border rounded-lg transition-colors ${
+                  mostrarFormNovo
+                    ? 'border-slate-300/80 bg-slate-200/75 text-slate-600 focus:bg-slate-100'
+                    : 'border-slate-300 bg-slate-50 text-slate-900 focus:bg-white'
+                }`}
+              >
+                <option value="">Todos os cargos</option>
+                {cargosNosProcessos.map((cg) => (
+                  <option key={cg} value={cg}>
+                    {cg}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
 
         {/* Linha 3: Classificadores (Ordenação) + Somente Remanescentes + Contagem */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs transition-opacity ${
+            mostrarFormNovo ? 'opacity-70' : ''
+          }`}
+        >
           <div className="flex flex-wrap items-center gap-3">
             <div className="inline-flex items-center gap-2">
               <label
@@ -1851,7 +2278,7 @@ export function ProcessosSecretariaPanel({
                 aria-label="Classificar processos por"
                 value={ordenarPor}
                 onChange={(e) => setOrdenarPor(e.target.value as CampoOrdenacaoProcesso)}
-                className="min-h-[34px] px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-lg bg-white text-slate-900"
+                className="min-h-[34px] px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-lg bg-slate-50 text-slate-900"
               >
                 <option value="data">Data da solicitação</option>
                 <option value="memorando">Memorando</option>
@@ -1924,239 +2351,261 @@ export function ProcessosSecretariaPanel({
         {mostrarFormNovo && (
           <form
             onSubmit={(e) => void handleCriarProcesso(e)}
-            className="pt-4 border-t border-slate-200 grid grid-cols-1 md:grid-cols-3 gap-3"
+            className="rounded-xl border-2 border-blue-800/35 bg-blue-50/65 p-4 sm:p-5 shadow-sm space-y-4"
           >
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Protocolo / Nº Processo *
-              </label>
-              <input
-                type="text"
-                required
-                placeholder="Ex: PROC-2026/0142"
-                value={novoProtocolo}
-                onChange={(e) => setNovoProtocolo(e.target.value)}
-                className="w-full min-h-[38px] px-3 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Processo SEI / NUP
-              </label>
-              <input
-                type="text"
-                placeholder="Ex: SEI-010023/2026"
-                value={novoSei}
-                onChange={(e) => setNovoSei(e.target.value)}
-                className="w-full min-h-[38px] px-3 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Nº do Memorando
-              </label>
-              <input
-                type="text"
-                placeholder="Ex: 045/2026"
-                value={novoMemorando}
-                onChange={(e) => setNovoMemorando(e.target.value)}
-                className="w-full min-h-[38px] px-3 text-sm font-mono border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="novo-proc-combo-edital"
-                className="block text-xs font-semibold text-slate-700 mb-1"
-              >
-                Edital de Referência
-              </label>
-              <AutocompleteCombobox
-                id="novo-proc-combo-edital"
-                ariaLabel="Edital de Referência"
-                value={novoEdital}
-                onChange={(novoValor) => setNovoEdital(novoValor)}
-                options={opcoesEditalCombo}
-                placeholder="Ex: Concurso 001/2023"
-                emptyMessage="Nenhum edital cadastrado com esse termo."
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="novo-proc-combo-secretaria"
-                className="block text-xs font-semibold text-slate-700 mb-1"
-              >
-                Secretaria Solicitante *
-              </label>
-              <AutocompleteCombobox
-                id="novo-proc-combo-secretaria"
-                required
-                ariaLabel="Secretaria Solicitante"
-                value={novaSecretaria}
-                onChange={(novoValor) => setNovaSecretaria(novoValor)}
-                options={opcoesSecretariaSolCombo}
-                placeholder="Ex: Secretaria Municipal de Saúde"
-                emptyMessage="Nenhuma secretaria correspondente."
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="novo-proc-combo-cargo"
-                className="block text-xs font-semibold text-slate-700 mb-1"
-              >
-                Cargo Solicitado *
-              </label>
-              <AutocompleteCombobox
-                id="novo-proc-combo-cargo"
-                ariaLabel="Cargo Solicitado"
-                value={
-                  opcoesCargo.find((o) => o.id === novoCargoId)?.nome || novoCargoNomeLivre
-                }
-                onChange={(novoValor, opt) => {
-                  const match = opt?.meta
-                    ? opcoesCargo.find((o) => o.id === opt.meta)
-                    : opcoesCargo.find(
-                        (o) =>
-                          normalizarTextoEstagio(o.nome) === normalizarTextoEstagio(novoValor)
-                      );
-                  if (match) {
-                    setNovoCargoId(match.id);
-                    setNovoCargoNomeLivre('');
-                  } else {
-                    setNovoCargoId('');
-                    setNovoCargoNomeLivre(novoValor);
-                  }
-                }}
-                options={opcoesCargoSolCombo}
-                placeholder="Digite ou selecione o cargo..."
-                emptyMessage="Nenhum cargo cadastrado com esse nome."
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-blue-200/80">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Qtd. Vagas *
+                <h4 className="text-sm font-bold text-blue-950 inline-flex items-center gap-2">
+                  <Plus className="w-4 h-4 text-blue-800" />
+                  Cadastro de Novo Processo / Pleito
+                </h4>
+                <p className="text-xs text-blue-900/80 mt-0.5">
+                  Preencha os campos destacados abaixo para registrar um novo pedido de vagas. Os
+                  campos cinzas acima servem apenas para localizar processos já cadastrados.
+                </p>
+              </div>
+              <span className="text-[11px] font-semibold text-blue-900 bg-white/90 border border-blue-200 px-2.5 py-1 rounded-md">
+                Campos com * são obrigatórios
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-blue-950 mb-1">
+                  Protocolo / Nº Processo *
                 </label>
                 <input
-                  type="number"
-                  min={1}
-                  max={500}
-                  value={novaQtd}
-                  onChange={(e) => setNovaQtd(Math.max(1, Number(e.target.value) || 1))}
-                  className="w-full min-h-[38px] px-3 text-sm border border-slate-300 rounded-lg tabular-nums"
+                  type="text"
+                  required
+                  placeholder="Ex: PROC-2026/0142"
+                  value={novoProtocolo}
+                  onChange={(e) => setNovoProtocolo(e.target.value)}
+                  className="w-full min-h-[38px] px-3 text-sm border border-blue-300 rounded-lg bg-white text-slate-900 shadow-2xs focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-800"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Provimento
+                <label className="block text-xs font-semibold text-blue-950 mb-1">
+                  Processo SEI / NUP
                 </label>
-                <select
-                  value={novoTipoProv}
-                  onChange={(e) => setNovoTipoProv(e.target.value as TipoProvimento)}
-                  className="w-full min-h-[38px] px-2.5 text-sm border border-slate-300 rounded-lg bg-white"
-                >
-                  <option value="efetivo">Efetivo</option>
-                  <option value="temporario">Temporário</option>
-                  <option value="processo_seletivo">PSS</option>
-                </select>
+                <input
+                  type="text"
+                  placeholder="Ex: SEI-010023/2026"
+                  value={novoSei}
+                  onChange={(e) => setNovoSei(e.target.value)}
+                  className="w-full min-h-[38px] px-3 text-sm border border-blue-300 rounded-lg bg-white text-slate-900 shadow-2xs focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-800"
+                />
               </div>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Situação Inicial
-              </label>
-              <select
-                value={novoStatusInicial}
-                onChange={(e) => setNovoStatusInicial(e.target.value as StatusSolicitacao)}
-                className="w-full min-h-[38px] px-3 text-sm border border-slate-300 rounded-lg bg-white"
-              >
-                <option value="aprovada">Aprovada (pronta p/ convocar)</option>
-                <option value="aberta">Aberta</option>
-                <option value="em_analise">Em análise</option>
-              </select>
-            </div>
-            <div>
-              <label
-                htmlFor="novo-proc-combo-solicitante"
-                className="block text-xs font-semibold text-slate-700 mb-1"
-              >
-                Solicitante / Chefia
-              </label>
-              <AutocompleteCombobox
-                id="novo-proc-combo-solicitante"
-                ariaLabel="Solicitante ou Chefia"
-                value={novoSolicitante}
-                onChange={(novoValor) => setNovoSolicitante(novoValor)}
-                options={opcoesSolicitanteCombo}
-                placeholder="Ex: Secretário(a) / Diretor(a)"
-                emptyMessage="Nenhum solicitante anterior com esse nome."
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Justificativa breve
-              </label>
-              <input
-                type="text"
-                placeholder="Ex: Reposição de vacância / aposentadoria"
-                value={novaJustificativa}
-                onChange={(e) => setNovaJustificativa(e.target.value)}
-                className="w-full min-h-[38px] px-3 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-
-            {itensExtrasNovo.length > 0 && (
-              <div className="md:col-span-3 bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1.5">
-                <p className="text-xs font-semibold text-slate-700">
-                  Cargos adicionados a este Processo/Pleito ({itensExtrasNovo.length}):
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {itensExtrasNovo.map((it, idx) => (
-                    <span
-                      key={`${it.cargoId}-${idx}`}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs bg-white border border-slate-300 rounded-md text-slate-800"
-                    >
-                      <span className="font-medium">{it.cargoNome}</span>
-                      <span className="font-mono text-blue-900">×{it.quantidadeSolicitada}</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setItensExtrasNovo((prev) => prev.filter((_, i) => i !== idx))
-                        }
-                        className="text-slate-400 hover:text-rose-700"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </span>
-                  ))}
+              <div>
+                <label className="block text-xs font-semibold text-blue-950 mb-1">
+                  Nº do Memorando
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: 045/2026"
+                  value={novoMemorando}
+                  onChange={(e) => setNovoMemorando(e.target.value)}
+                  className="w-full min-h-[38px] px-3 text-sm font-mono border border-blue-300 rounded-lg bg-white text-slate-900 shadow-2xs focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-800"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="novo-proc-combo-edital"
+                  className="block text-xs font-semibold text-blue-950 mb-1"
+                >
+                  Edital de Referência
+                </label>
+                <AutocompleteCombobox
+                  id="novo-proc-combo-edital"
+                  ariaLabel="Edital de Referência"
+                  value={novoEdital}
+                  onChange={(novoValor) => setNovoEdital(novoValor)}
+                  options={opcoesEditalCombo}
+                  placeholder="Ex: Concurso 001/2023"
+                  emptyMessage="Nenhum edital cadastrado com esse termo."
+                  className="[&_input]:bg-white [&_input]:border-blue-300 [&_input]:shadow-2xs [&_input]:focus:border-blue-800 [&_input]:focus:ring-2 [&_input]:focus:ring-blue-900/20"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="novo-proc-combo-secretaria"
+                  className="block text-xs font-semibold text-blue-950 mb-1"
+                >
+                  Secretaria Solicitante *
+                </label>
+                <AutocompleteCombobox
+                  id="novo-proc-combo-secretaria"
+                  required
+                  ariaLabel="Secretaria Solicitante"
+                  value={novaSecretaria}
+                  onChange={(novoValor) => setNovaSecretaria(novoValor)}
+                  options={opcoesSecretariaSolCombo}
+                  placeholder="Ex: Secretaria Municipal de Saúde"
+                  emptyMessage="Nenhuma secretaria correspondente."
+                  className="[&_input]:bg-white [&_input]:border-blue-300 [&_input]:shadow-2xs [&_input]:focus:border-blue-800 [&_input]:focus:ring-2 [&_input]:focus:ring-blue-900/20"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="novo-proc-combo-cargo"
+                  className="block text-xs font-semibold text-blue-950 mb-1"
+                >
+                  Cargo Solicitado *
+                </label>
+                <AutocompleteCombobox
+                  id="novo-proc-combo-cargo"
+                  ariaLabel="Cargo Solicitado"
+                  value={
+                    opcoesCargo.find((o) => o.id === novoCargoId)?.nome || novoCargoNomeLivre
+                  }
+                  onChange={(novoValor, opt) => {
+                    const match = opt?.meta
+                      ? opcoesCargo.find((o) => o.id === opt.meta)
+                      : opcoesCargo.find(
+                          (o) =>
+                            normalizarTextoEstagio(o.nome) === normalizarTextoEstagio(novoValor)
+                        );
+                    if (match) {
+                      setNovoCargoId(match.id);
+                      setNovoCargoNomeLivre('');
+                    } else {
+                      setNovoCargoId('');
+                      setNovoCargoNomeLivre(novoValor);
+                    }
+                  }}
+                  options={opcoesCargoSolCombo}
+                  placeholder="Digite ou selecione o cargo..."
+                  emptyMessage="Nenhum cargo cadastrado com esse nome."
+                  className="[&_input]:bg-white [&_input]:border-blue-300 [&_input]:shadow-2xs [&_input]:focus:border-blue-800 [&_input]:focus:ring-2 [&_input]:focus:ring-blue-900/20"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-semibold text-blue-950 mb-1">
+                    Qtd. Vagas *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={novaQtd}
+                    onChange={(e) => setNovaQtd(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-full min-h-[38px] px-3 text-sm border border-blue-300 rounded-lg bg-white text-slate-900 shadow-2xs tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-blue-950 mb-1">
+                    Provimento
+                  </label>
+                  <select
+                    value={novoTipoProv}
+                    onChange={(e) => setNovoTipoProv(e.target.value as TipoProvimento)}
+                    className="w-full min-h-[38px] px-2.5 text-sm border border-blue-300 rounded-lg bg-white text-slate-900 shadow-2xs focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-800"
+                  >
+                    <option value="efetivo">Efetivo</option>
+                    <option value="temporario">Temporário</option>
+                    <option value="processo_seletivo">PSS</option>
+                  </select>
                 </div>
               </div>
-            )}
+              <div>
+                <label className="block text-xs font-semibold text-blue-950 mb-1">
+                  Situação Inicial
+                </label>
+                <select
+                  value={novoStatusInicial}
+                  onChange={(e) => setNovoStatusInicial(e.target.value as StatusSolicitacao)}
+                  className="w-full min-h-[38px] px-3 text-sm border border-blue-300 rounded-lg bg-white text-slate-900 shadow-2xs focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-800"
+                >
+                  <option value="aprovada">Aprovada (pronta p/ convocar)</option>
+                  <option value="aberta">Aberta</option>
+                  <option value="em_analise">Em análise</option>
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor="novo-proc-combo-solicitante"
+                  className="block text-xs font-semibold text-blue-950 mb-1"
+                >
+                  Solicitante / Chefia
+                </label>
+                <AutocompleteCombobox
+                  id="novo-proc-combo-solicitante"
+                  ariaLabel="Solicitante ou Chefia"
+                  value={novoSolicitante}
+                  onChange={(novoValor) => setNovoSolicitante(novoValor)}
+                  options={opcoesSolicitanteCombo}
+                  placeholder="Ex: Secretário(a) / Diretor(a)"
+                  emptyMessage="Nenhum solicitante anterior com esse nome."
+                  className="[&_input]:bg-white [&_input]:border-blue-300 [&_input]:shadow-2xs [&_input]:focus:border-blue-800 [&_input]:focus:ring-2 [&_input]:focus:ring-blue-900/20"
+                />
+              </div>
+              <div className="md:col-span-3">
+                <label className="block text-xs font-semibold text-blue-950 mb-1">
+                  Justificativa breve
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: Reposição de vacância / aposentadoria"
+                  value={novaJustificativa}
+                  onChange={(e) => setNovaJustificativa(e.target.value)}
+                  className="w-full min-h-[38px] px-3 text-sm border border-blue-300 rounded-lg bg-white text-slate-900 shadow-2xs focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-800"
+                />
+              </div>
 
-            <div className="md:col-span-3 flex flex-wrap items-center justify-between gap-2 pt-2">
-              <button
-                type="button"
-                onClick={handleAdicionarItemExtraNovo}
-                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Incluir mais um cargo neste processo
-              </button>
-              <div className="flex items-center gap-2">
+              {itensExtrasNovo.length > 0 && (
+                <div className="md:col-span-3 bg-white/90 border border-blue-200 rounded-lg p-3 space-y-1.5">
+                  <p className="text-xs font-semibold text-blue-950">
+                    Cargos adicionados a este Processo/Pleito ({itensExtrasNovo.length}):
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {itensExtrasNovo.map((it, idx) => (
+                      <span
+                        key={`${it.cargoId}-${idx}`}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs bg-blue-50 border border-blue-200 rounded-md text-slate-900"
+                      >
+                        <span className="font-medium">{it.cargoNome}</span>
+                        <span className="font-mono text-blue-900">×{it.quantidadeSolicitada}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setItensExtrasNovo((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-slate-400 hover:text-rose-700"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="md:col-span-3 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-blue-200/70">
                 <button
                   type="button"
-                  onClick={() => setMostrarFormNovo(false)}
-                  className="min-h-[38px] px-4 py-1.5 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                  onClick={handleAdicionarItemExtraNovo}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-white hover:bg-blue-100 border border-blue-300 rounded-lg"
                 >
-                  Cancelar
+                  <Plus className="w-3.5 h-3.5" />
+                  Incluir mais um cargo neste processo
                 </button>
-                <button
-                  type="submit"
-                  disabled={salvandoNovo}
-                  className="min-h-[38px] inline-flex items-center gap-2 px-4 py-1.5 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50"
-                >
-                  {salvandoNovo && <Loader2 className="w-4 h-4 animate-spin" />}
-                  Salvar Processo / Pleito
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMostrarFormNovo(false)}
+                    className="min-h-[38px] px-4 py-1.5 text-sm font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={salvandoNovo}
+                    className="min-h-[38px] inline-flex items-center gap-2 px-4 py-1.5 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-50 shadow-xs"
+                  >
+                    {salvandoNovo && <Loader2 className="w-4 h-4 animate-spin" />}
+                    Salvar Processo / Pleito
+                  </button>
+                </div>
               </div>
             </div>
           </form>

@@ -18,6 +18,7 @@ import {
   FileText,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
 } from 'lucide-react';
 import type {
   Candidato,
@@ -61,6 +62,7 @@ import {
   type DocumentoAdmissionalSpec,
 } from '../services/templatesCatalog.ts';
 import { DocsPmrcBridgeModal } from '../components/DocsPmrcBridgeModal.tsx';
+import { ConsultasOficiaisAdmissaoModal } from '../components/ConsultasOficiaisAdmissaoModal.tsx';
 import {
   CandidatePhotoAvatar,
   CandidatePhotoLightbox,
@@ -191,6 +193,7 @@ export function ConcursosPage({
   const [exportandoZipId, setExportandoZipId] = useState<string | null>(null);
   const [candPickerPmrc, setCandPickerPmrc] = useState<Candidato | null>(null);
   const [candFotoViewer, setCandFotoViewer] = useState<Candidato | null>(null);
+  const [candConsultasModal, setCandConsultasModal] = useState<Candidato | null>(null);
   const [preparandoPmrcKey, setPreparandoPmrcKey] = useState<string | null>(null);
   const [pmrcDraft, setPmrcDraft] = useState<PmrcBridgeDraftInput | null>(null);
 
@@ -1660,6 +1663,15 @@ export function ConcursosPage({
                                 Central Docs
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => setCandConsultasModal(c)}
+                              title="Consultar CPF na Receita Federal e Vínculos no TCE-RJ com cópia rápida"
+                              className="px-2.5 py-1.5 text-xs font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              Receita / TCE
+                            </button>
                             {c.status !== 'empossado' && (
                               <button
                                 type="button"
@@ -2158,26 +2170,36 @@ export function ConcursosPage({
                   />
                 </div>
               </div>
-              <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setCandidatoPosse(null)}
-                  className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg"
+                  onClick={() => setCandConsultasModal(candidatoPosse)}
+                  className="px-3 py-2 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg inline-flex items-center gap-1.5"
                 >
-                  Cancelar
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Consultar Receita / TCE-RJ
                 </button>
-                <button
-                  type="submit"
-                  disabled={salvandoPosse}
-                  className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2"
-                >
-                  {salvandoPosse ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="w-4 h-4" />
-                  )}
-                  Confirmar posse e enviar ao SGEP
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCandidatoPosse(null)}
+                    className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={salvandoPosse}
+                    className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2"
+                  >
+                    {salvandoPosse ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4" />
+                    )}
+                    Confirmar posse e enviar ao SGEP
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -2249,6 +2271,13 @@ export function ConcursosPage({
       <CandidatePhotoLightbox
         candidato={candFotoViewer}
         onClose={() => setCandFotoViewer(null)}
+      />
+
+      <ConsultasOficiaisAdmissaoModal
+        candidato={candConsultasModal}
+        onClose={() => setCandConsultasModal(null)}
+        onNotify={onNotify}
+        onSaved={() => void carregarEscopoServidor(editalFiltro, cargoFiltro, false)}
       />
 
       <CandidateDossierNavigatorModal
