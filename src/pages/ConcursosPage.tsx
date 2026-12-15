@@ -72,6 +72,14 @@ import {
   type PmrcBridgeDraftInput,
 } from '../services/docsPmrcBridge.ts';
 import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
+import {
+  AutocompleteCombobox,
+  type AutocompleteOption,
+} from '../components/AutocompleteCombobox.tsx';
+import {
+  normalizarTextoEstagio,
+  SECRETARIAS_CANONICAS_PMRC,
+} from '../services/estagiosNormalizer.ts';
 
 type FiltroSituacao = 'todos' | 'aguardando' | 'convocados' | 'empossados' | 'desistentes';
 
@@ -364,6 +372,67 @@ export function ConcursosPage({
       .map(([nome, total]) => ({ nome, total }))
       .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { numeric: true }));
   }, [indiceConcursos, editalFiltro, candidatosNoEdital]);
+
+  const opcoesEditalCombo = useMemo<AutocompleteOption[]>(() => {
+    return editaisDisponiveis
+      .filter((ed) => ed.codigo && ed.codigo !== 'Sem edital informado')
+      .map((ed) => ({
+        value: ed.codigo,
+        sublabel: `${ed.total} candidato(s) cadastrado(s)`,
+      }));
+  }, [editaisDisponiveis]);
+
+  const opcoesCargoCombo = useMemo<AutocompleteOption[]>(() => {
+    const mapa = new Map<string, AutocompleteOption>();
+    for (const cg of cargos) {
+      const nome = (cg.nome || '').trim();
+      if (!nome) continue;
+      const k = normalizarTextoEstagio(nome);
+      mapa.set(k, {
+        value: nome,
+        sublabel: `${cg.regime} · ${cg.totalVagas} vaga(s) em lei`,
+        badge: 'quadro oficial',
+        prioritario: true,
+        meta: cg.id || '',
+      });
+    }
+    for (const cd of cargosDisponiveis) {
+      const nome = (cd.nome || '').trim();
+      if (!nome || nome === 'Cargo não informado') continue;
+      const k = normalizarTextoEstagio(nome);
+      if (!mapa.has(k)) {
+        mapa.set(k, {
+          value: nome,
+          sublabel: `${cd.total} candidato(s) no edital`,
+        });
+      }
+    }
+    return Array.from(mapa.values());
+  }, [cargos, cargosDisponiveis]);
+
+  const opcoesSecretariaPosseCombo = useMemo<AutocompleteOption[]>(() => {
+    const nomes = new Map<string, string>();
+    const contagem = new Map<string, number>();
+    for (const sec of SECRETARIAS_CANONICAS_PMRC) {
+      nomes.set(normalizarTextoEstagio(sec), sec);
+    }
+    for (const adm of admissoes) {
+      const s = (adm.secretaria || '').replace(/\s+/g, ' ').trim();
+      if (!s) continue;
+      const k = normalizarTextoEstagio(s);
+      if (!nomes.has(k)) nomes.set(k, s);
+      contagem.set(k, (contagem.get(k) || 0) + 1);
+    }
+    return Array.from(nomes.entries())
+      .map(([k, label]) => {
+        const qtd = contagem.get(k) || 0;
+        return {
+          value: label,
+          sublabel: qtd > 0 ? `${qtd} admissão(ões) na ponte SGEP` : 'Secretaria oficial PMRC',
+        };
+      })
+      .sort((a, b) => a.value.localeCompare(b.value, 'pt-BR'));
+  }, [admissoes]);
 
   const totalCandidatosGeral = indiceConcursos?.totalCandidatos ?? candidatos.length;
   const totalCandidatosNoEdital = useMemo(() => {
@@ -1736,34 +1805,49 @@ export function ConcursosPage({
                   </div>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label
+                    htmlFor="cand-combo-edital"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
                     Edital / Processo Seletivo *
                   </label>
-                  <input
+                  <AutocompleteCombobox
+                    id="cand-combo-edital"
                     required
+                    ariaLabel="Edital ou Processo Seletivo"
                     value={form.editalCodigo}
-                    onChange={(e) => setForm({ ...form, editalCodigo: e.target.value })}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    onChange={(novoValor) => setForm({ ...form, editalCodigo: novoValor })}
+                    options={opcoesEditalCombo}
+                    placeholder="Digite ou selecione o edital..."
+                    emptyMessage="Nenhum edital cadastrado com esse termo."
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Cargo *</label>
-                  <input
+                  <label
+                    htmlFor="cand-combo-cargo"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Cargo *
+                  </label>
+                  <AutocompleteCombobox
+                    id="cand-combo-cargo"
                     required
-                    list="lista-cargos-pmrc"
+                    ariaLabel="Cargo do candidato"
                     value={form.cargoNome}
-                    onChange={(e) => {
-                      const nome = e.target.value;
-                      const match = cargos.find((cg) => cg.nome === nome);
-                      setForm({ ...form, cargoNome: nome, cargoId: match?.id || '' });
+                    onChange={(novoValor, opt) => {
+                      const match = opt?.meta
+                        ? cargos.find((cg) => cg.id === opt.meta)
+                        : cargos.find(
+                            (cg) =>
+                              normalizarTextoEstagio(cg.nome) ===
+                              normalizarTextoEstagio(novoValor)
+                          );
+                      setForm({ ...form, cargoNome: novoValor, cargoId: match?.id || '' });
                     }}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    options={opcoesCargoCombo}
+                    placeholder="Digite ou selecione o cargo..."
+                    emptyMessage="Nenhum cargo correspondente."
                   />
-                  <datalist id="lista-cargos-pmrc">
-                    {cargos.map((cg) => (
-                      <option key={cg.id} value={cg.nome} />
-                    ))}
-                  </datalist>
                 </div>
                 <div className="grid grid-cols-3 gap-2 sm:col-span-2">
                   <div>
@@ -2044,14 +2128,23 @@ export function ConcursosPage({
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label
+                    htmlFor="posse-combo-secretaria"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
                     Secretaria de Lotação *
                   </label>
-                  <input
+                  <AutocompleteCombobox
+                    id="posse-combo-secretaria"
                     required
+                    ariaLabel="Secretaria de Lotação na Posse"
                     value={posseForm.secretaria}
-                    onChange={(e) => setPosseForm({ ...posseForm, secretaria: e.target.value })}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    onChange={(novoValor) =>
+                      setPosseForm({ ...posseForm, secretaria: novoValor })
+                    }
+                    options={opcoesSecretariaPosseCombo}
+                    placeholder="Digite ou selecione a secretaria de lotação..."
+                    emptyMessage="Nenhuma secretaria correspondente."
                   />
                 </div>
                 <div className="sm:col-span-2">

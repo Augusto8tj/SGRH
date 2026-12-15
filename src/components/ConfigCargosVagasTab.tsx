@@ -29,6 +29,11 @@ import {
   salvarCargoVaga,
 } from '../services/rhRepository.ts';
 import { formatarMoedaBRL } from '../services/domainRules.ts';
+import {
+  AutocompleteCombobox,
+  type AutocompleteOption,
+} from './AutocompleteCombobox.tsx';
+import { normalizarTextoEstagio } from '../services/estagiosNormalizer.ts';
 
 interface ConfigCargosVagasTabProps {
   perfil: UsuarioPerfil;
@@ -101,6 +106,37 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
   // Confirmação inline de exclusão
   const [confirmExcluirId, setConfirmExcluirId] = useState<string | null>(null);
   const [excluindoId, setExcluindoId] = useState<string | null>(null);
+
+  const opcoesEscolaridadeCombo = useMemo<AutocompleteOption[]>(() => {
+    const padroes = [
+      'Alfabetizado',
+      'Ensino Fundamental Incompleto',
+      'Ensino Fundamental Completo',
+      'Ensino Médio Completo',
+      'Ensino Médio Técnico',
+      'Ensino Superior Completo',
+      'Ensino Superior + Pós-Graduação',
+    ];
+    const mapa = new Map<string, { label: string; qtd: number }>();
+    for (const p of padroes) {
+      mapa.set(normalizarTextoEstagio(p), { label: p, qtd: 0 });
+    }
+    for (const cg of cargos) {
+      const val = (cg.nivelEscolaridade || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const k = normalizarTextoEstagio(val);
+      const atual = mapa.get(k);
+      if (atual) atual.qtd++;
+      else mapa.set(k, { label: val, qtd: 1 });
+    }
+    return Array.from(mapa.values())
+      .map((item) => ({
+        value: item.label,
+        sublabel: item.qtd > 0 ? `${item.qtd} cargo(s) cadastrado(s)` : 'Escolaridade padrão',
+        prioritario: item.qtd > 0,
+      }))
+      .sort((a, b) => a.value.localeCompare(b.value, 'pt-BR'));
+  }, [cargos]);
 
   async function carregar(forceRefresh = false) {
     setLoading(true);
@@ -776,15 +812,22 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label
+                    htmlFor="cargo-combo-escolaridade"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
                     Escolaridade Exigida
                   </label>
-                  <input
-                    type="text"
+                  <AutocompleteCombobox
+                    id="cargo-combo-escolaridade"
+                    ariaLabel="Escolaridade Exigida"
                     value={form.nivelEscolaridade}
-                    onChange={(e) => setForm({ ...form, nivelEscolaridade: e.target.value })}
+                    onChange={(novoValor) =>
+                      setForm({ ...form, nivelEscolaridade: novoValor })
+                    }
+                    options={opcoesEscolaridadeCombo}
                     placeholder="Fundamental / Médio / Superior"
-                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    emptyMessage="Nenhuma escolaridade correspondente."
                   />
                 </div>
               </div>

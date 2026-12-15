@@ -441,6 +441,8 @@ const REGRAS_SECRETARIAS_PMRC: RegraSecretaria[] = [
   },
 ];
 
+export const SECRETARIAS_CANONICAS_PMRC: string[] = REGRAS_SECRETARIAS_PMRC.map((r) => r.canonica);
+
 // Palavras que confirmam que um setor realmente pertence à Secretaria de Administração
 const SETOR_EXPLICITAMENTE_ADMINISTRACAO =
   /\b(drh|rh|recursos humanos|departamento pessoal|dp|protocolo|patrimonio|almoxarifado|licitac|compras|informatica|cpd|ti|tecnologia da informacao|arquivo|administracao|sma|sesmt|medicina do trabalho|atendimento ao servidor|folha de pagamento|treinamento)\b/;

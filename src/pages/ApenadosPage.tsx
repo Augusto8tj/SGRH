@@ -65,6 +65,14 @@ import {
   type PmrcBridgeDraftInput,
 } from '../services/docsPmrcBridge.ts';
 import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
+import {
+  AutocompleteCombobox,
+  type AutocompleteOption,
+} from '../components/AutocompleteCombobox.tsx';
+import {
+  normalizarTextoEstagio,
+  SECRETARIAS_CANONICAS_PMRC,
+} from '../services/estagiosNormalizer.ts';
 
 interface ApenadosPageProps {
   onAbrirCentralDocumentos?: (intent: CentralDocumentosIntent) => void;
@@ -189,6 +197,130 @@ export function ApenadosPage({
   });
   const [preparandoPmrc, setPreparandoPmrc] = useState(false);
   const [pmrcDraft, setPmrcDraft] = useState<PmrcBridgeDraftInput | null>(null);
+
+  const opcoesVaraCombo = useMemo<AutocompleteOption[]>(() => {
+    const mapa = new Map<string, { label: string; qtd: number }>();
+    const padrao = 'Comarca de Rio Claro / TJ-RJ';
+    mapa.set(normalizarTextoEstagio(padrao), { label: padrao, qtd: 0 });
+    for (const a of apenados) {
+      const val = (a.varaComarca || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const k = normalizarTextoEstagio(val);
+      const atual = mapa.get(k);
+      if (atual) atual.qtd++;
+      else mapa.set(k, { label: val, qtd: 1 });
+    }
+    return Array.from(mapa.values())
+      .map((item) => ({
+        value: item.label,
+        sublabel: item.qtd > 0 ? `${item.qtd} apenado(s)` : 'Padrão da comarca',
+      }))
+      .sort((a, b) => a.value.localeCompare(b.value, 'pt-BR'));
+  }, [apenados]);
+
+  const opcoesSecretariaApenadoCombo = useMemo<AutocompleteOption[]>(() => {
+    const nomes = new Map<string, string>();
+    const contagem = new Map<string, number>();
+    for (const sec of SECRETARIAS_CANONICAS_PMRC) {
+      nomes.set(normalizarTextoEstagio(sec), sec);
+    }
+    for (const a of apenados) {
+      const val = (a.secretariaLotacao || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const k = normalizarTextoEstagio(val);
+      if (!nomes.has(k)) nomes.set(k, val);
+      contagem.set(k, (contagem.get(k) || 0) + 1);
+    }
+    return Array.from(nomes.entries())
+      .map(([k, label]) => {
+        const qtd = contagem.get(k) || 0;
+        return {
+          value: label,
+          sublabel: qtd > 0 ? `${qtd} apenado(s)` : 'Secretaria oficial PMRC',
+        };
+      })
+      .sort((a, b) => a.value.localeCompare(b.value, 'pt-BR'));
+  }, [apenados]);
+
+  const opcoesLocalApenadoCombo = useMemo<AutocompleteOption[]>(() => {
+    const secNorm = normalizarTextoEstagio(formApenado.secretariaLotacao);
+    const mapa = new Map<string, { label: string; secs: Set<string>; qtd: number }>();
+    for (const a of apenados) {
+      const loc = (a.localLotacao || '').replace(/\s+/g, ' ').trim();
+      if (!loc) continue;
+      const sec = (a.secretariaLotacao || '').replace(/\s+/g, ' ').trim();
+      const k = normalizarTextoEstagio(loc);
+      const atual = mapa.get(k);
+      if (atual) {
+        if (sec) atual.secs.add(sec);
+        atual.qtd++;
+      } else {
+        const secs = new Set<string>();
+        if (sec) secs.add(sec);
+        mapa.set(k, { label: loc, secs, qtd: 1 });
+      }
+    }
+    return Array.from(mapa.values()).map((item) => {
+      const listaSecs = Array.from(item.secs);
+      const mesmaSec =
+        Boolean(secNorm) && listaSecs.some((s) => normalizarTextoEstagio(s) === secNorm);
+      const secPrincipal = listaSecs[0] || '';
+      return {
+        value: item.label,
+        sublabel: secPrincipal
+          ? `${secPrincipal} · ${item.qtd} apenado(s)`
+          : `${item.qtd} apenado(s)`,
+        badge: mesmaSec ? 'desta secretaria' : undefined,
+        prioritario: mesmaSec,
+        meta: secPrincipal,
+      };
+    });
+  }, [apenados, formApenado.secretariaLotacao]);
+
+  const opcoesResponsavelApenadoCombo = useMemo<AutocompleteOption[]>(() => {
+    const locNorm = normalizarTextoEstagio(formApenado.localLotacao);
+    const secNorm = normalizarTextoEstagio(formApenado.secretariaLotacao);
+    const mapa = new Map<
+      string,
+      { label: string; locais: Set<string>; secs: Set<string>; qtd: number }
+    >();
+    for (const a of apenados) {
+      const resp = (a.responsavelLocal || '').replace(/\s+/g, ' ').trim();
+      if (!resp) continue;
+      const loc = (a.localLotacao || '').replace(/\s+/g, ' ').trim();
+      const sec = (a.secretariaLotacao || '').replace(/\s+/g, ' ').trim();
+      const k = normalizarTextoEstagio(resp);
+      const atual = mapa.get(k);
+      if (atual) {
+        if (loc) atual.locais.add(loc);
+        if (sec) atual.secs.add(sec);
+        atual.qtd++;
+      } else {
+        const locais = new Set<string>();
+        const secs = new Set<string>();
+        if (loc) locais.add(loc);
+        if (sec) secs.add(sec);
+        mapa.set(k, { label: resp, locais, secs, qtd: 1 });
+      }
+    }
+    return Array.from(mapa.values()).map((item) => {
+      const listaLocs = Array.from(item.locais);
+      const listaSecs = Array.from(item.secs);
+      const mesmoLocal =
+        Boolean(locNorm) && listaLocs.some((l) => normalizarTextoEstagio(l) === locNorm);
+      const mesmaSec =
+        Boolean(secNorm) && listaSecs.some((s) => normalizarTextoEstagio(s) === secNorm);
+      const contexto = listaLocs[0] || listaSecs[0] || '';
+      return {
+        value: item.label,
+        sublabel: contexto
+          ? `${contexto} · ${item.qtd} apenado(s)`
+          : `${item.qtd} apenado(s)`,
+        badge: mesmoLocal ? 'deste local' : mesmaSec ? 'desta secretaria' : undefined,
+        prioritario: mesmoLocal || mesmaSec,
+      };
+    });
+  }, [apenados, formApenado.localLotacao, formApenado.secretariaLotacao]);
 
   async function carregarTudo(forceRefresh = false) {
     setLoading(true);
@@ -1271,12 +1403,22 @@ export function ApenadosPage({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Vara / Comarca</label>
-                  <input
-                    type="text"
+                  <label
+                    htmlFor="apenado-combo-vara"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Vara / Comarca
+                  </label>
+                  <AutocompleteCombobox
+                    id="apenado-combo-vara"
+                    ariaLabel="Vara ou Comarca"
                     value={formApenado.varaComarca}
-                    onChange={(e) => setFormApenado({ ...formApenado, varaComarca: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    onChange={(novoValor) =>
+                      setFormApenado({ ...formApenado, varaComarca: novoValor })
+                    }
+                    options={opcoesVaraCombo}
+                    placeholder="Digite ou selecione a vara / comarca..."
+                    emptyMessage="Nenhuma vara/comarca encontrada."
                   />
                 </div>
                 <div>
@@ -1289,34 +1431,67 @@ export function ApenadosPage({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Secretaria de Lotação</label>
-                  <input
-                    type="text"
+                  <label
+                    htmlFor="apenado-combo-secretaria"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Secretaria de Lotação
+                  </label>
+                  <AutocompleteCombobox
+                    id="apenado-combo-secretaria"
+                    ariaLabel="Secretaria de Lotação"
                     value={formApenado.secretariaLotacao}
-                    onChange={(e) =>
-                      setFormApenado({ ...formApenado, secretariaLotacao: e.target.value })
+                    onChange={(novoValor) =>
+                      setFormApenado({ ...formApenado, secretariaLotacao: novoValor })
                     }
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    options={opcoesSecretariaApenadoCombo}
+                    placeholder="Digite ou selecione a secretaria..."
+                    emptyMessage="Nenhuma secretaria correspondente."
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Local / Unidade</label>
-                  <input
-                    type="text"
+                  <label
+                    htmlFor="apenado-combo-local"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Local / Unidade
+                  </label>
+                  <AutocompleteCombobox
+                    id="apenado-combo-local"
+                    ariaLabel="Local ou Unidade"
                     value={formApenado.localLotacao}
-                    onChange={(e) => setFormApenado({ ...formApenado, localLotacao: e.target.value })}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    onChange={(novoValor, opt) =>
+                      setFormApenado((prev) => ({
+                        ...prev,
+                        localLotacao: novoValor,
+                        secretariaLotacao:
+                          !prev.secretariaLotacao.trim() && opt?.meta
+                            ? opt.meta
+                            : prev.secretariaLotacao,
+                      }))
+                    }
+                    options={opcoesLocalApenadoCombo}
+                    placeholder="Digite ou selecione o local / unidade..."
+                    emptyMessage="Nenhum local cadastrado com esse termo."
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Responsável no local</label>
-                  <input
-                    type="text"
+                  <label
+                    htmlFor="apenado-combo-responsavel"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Responsável no local
+                  </label>
+                  <AutocompleteCombobox
+                    id="apenado-combo-responsavel"
+                    ariaLabel="Responsável no local"
                     value={formApenado.responsavelLocal}
-                    onChange={(e) =>
-                      setFormApenado({ ...formApenado, responsavelLocal: e.target.value })
+                    onChange={(novoValor) =>
+                      setFormApenado({ ...formApenado, responsavelLocal: novoValor })
                     }
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    options={opcoesResponsavelApenadoCombo}
+                    placeholder="Digite ou selecione o responsável..."
+                    emptyMessage="Nenhum responsável cadastrado com esse nome."
                   />
                 </div>
                 <div>

@@ -57,8 +57,10 @@ import {
 } from '../services/rhRepository.ts';
 import {
   normalizarStatusEstagiario,
+  normalizarTextoEstagio,
   reconciliarBaseEstagios,
   resolverSecretariaCanonica,
+  SECRETARIAS_CANONICAS_PMRC,
 } from '../services/estagiosNormalizer.ts';
 import type { ResultadoPreviaImportacaoTutoresLocal } from '../services/spreadsheetImporter.ts';
 import {
@@ -104,6 +106,10 @@ import {
 } from '../components/EstagiarioDetailCard.tsx';
 import { EstagioTutoresWorkspace } from '../components/EstagioTutoresWorkspace.tsx';
 import { EstagioRelatoriosPanel } from '../components/EstagioRelatoriosPanel.tsx';
+import {
+  AutocompleteCombobox,
+  type AutocompleteOption,
+} from '../components/AutocompleteCombobox.tsx';
 import { type PmrcBridgeDraftInput } from '../services/docsPmrcBridge.ts';
 
 interface EstagiosPageProps {
@@ -377,6 +383,313 @@ export function EstagiosPage({
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [estagiarios]);
+
+  // Opções inteligentes para os combos com autocompletar de Secretaria e Setor no editor do estagiário
+  const opcoesSecretariaCombo = useMemo<AutocompleteOption[]>(() => {
+    const contagem = new Map<string, number>();
+    const nomes = new Map<string, string>();
+
+    for (const sec of SECRETARIAS_CANONICAS_PMRC) {
+      nomes.set(normalizarTextoEstagio(sec), sec);
+    }
+    for (const e of estagiarios) {
+      const s = (e.secretaria || '').trim();
+      if (!s || normalizarTextoEstagio(s) === 'nao informada') continue;
+      const k = normalizarTextoEstagio(s);
+      if (!nomes.has(k)) nomes.set(k, s);
+      contagem.set(k, (contagem.get(k) || 0) + 1);
+    }
+    for (const t of tutores) {
+      const s = (t.secretaria || '').trim();
+      if (!s || normalizarTextoEstagio(s) === 'nao informada') continue;
+      const k = normalizarTextoEstagio(s);
+      if (!nomes.has(k)) nomes.set(k, s);
+    }
+
+    return Array.from(nomes.entries())
+      .map(([k, label]) => {
+        const qtd = contagem.get(k) || 0;
+        return {
+          value: label,
+          sublabel: qtd > 0 ? `${qtd} estagiário(s) cadastrado(s)` : 'Secretaria oficial PMRC',
+        };
+      })
+      .sort((a, b) => a.value.localeCompare(b.value, 'pt-BR'));
+  }, [estagiarios, tutores]);
+
+  const opcoesSetorCombo = useMemo<AutocompleteOption[]>(() => {
+    const secSelecionadaNorm = normalizarTextoEstagio(formEst.secretaria);
+    const setoresMap = new Map<
+      string,
+      { label: string; secretarias: Set<string>; qtd: number }
+    >();
+
+    const registrar = (setorRaw?: string, secRaw?: string, contarEstagiario = false) => {
+      const setor = (setorRaw || '').replace(/\s+/g, ' ').trim();
+      if (!setor) return;
+      const k = normalizarTextoEstagio(setor);
+      const sec = (secRaw || '').replace(/\s+/g, ' ').trim();
+      const atual = setoresMap.get(k);
+      if (atual) {
+        if (sec && normalizarTextoEstagio(sec) !== 'nao informada') atual.secretarias.add(sec);
+        if (contarEstagiario) atual.qtd++;
+      } else {
+        const secs = new Set<string>();
+        if (sec && normalizarTextoEstagio(sec) !== 'nao informada') secs.add(sec);
+        setoresMap.set(k, {
+          label: setor,
+          secretarias: secs,
+          qtd: contarEstagiario ? 1 : 0,
+        });
+      }
+    };
+
+    for (const e of estagiarios) registrar(e.setor, e.secretaria, true);
+    for (const t of tutores) registrar(t.setor, t.secretaria, false);
+
+    return Array.from(setoresMap.values()).map((item) => {
+      const listaSecs = Array.from(item.secretarias);
+      const pertenceASecAtual =
+        Boolean(secSelecionadaNorm) &&
+        listaSecs.some((s) => normalizarTextoEstagio(s) === secSelecionadaNorm);
+      const secPrincipal = listaSecs[0] || '';
+      return {
+        value: item.label,
+        sublabel:
+          secPrincipal && item.qtd > 0
+            ? `${secPrincipal} · ${item.qtd} estagiário(s)`
+            : secPrincipal || (item.qtd > 0 ? `${item.qtd} estagiário(s)` : undefined),
+        badge: pertenceASecAtual ? 'desta secretaria' : undefined,
+        prioritario: pertenceASecAtual,
+        meta: secPrincipal,
+      };
+    });
+  }, [estagiarios, tutores, formEst.secretaria]);
+
+  const opcoesInstituicaoCombo = useMemo<AutocompleteOption[]>(() => {
+    const mapa = new Map<string, { label: string; qtd: number }>();
+    for (const e of estagiarios) {
+      const val = (e.instituicaoEnsino || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const k = normalizarTextoEstagio(val);
+      const atual = mapa.get(k);
+      if (atual) atual.qtd++;
+      else mapa.set(k, { label: val, qtd: 1 });
+    }
+    return Array.from(mapa.values())
+      .map((item) => ({
+        value: item.label,
+        sublabel: `${item.qtd} estagiário(s) cadastrado(s)`,
+      }))
+      .sort((a, b) => a.value.localeCompare(b.value, 'pt-BR'));
+  }, [estagiarios]);
+
+  const opcoesCursoCombo = useMemo<AutocompleteOption[]>(() => {
+    const mapa = new Map<
+      string,
+      { label: string; qtd: number; niveis: Map<NivelEstagio, number> }
+    >();
+    for (const e of estagiarios) {
+      const val = (e.curso || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const k = normalizarTextoEstagio(val);
+      const atual = mapa.get(k);
+      if (atual) {
+        atual.qtd++;
+        atual.niveis.set(e.nivel, (atual.niveis.get(e.nivel) || 0) + 1);
+      } else {
+        const niveis = new Map<NivelEstagio, number>();
+        niveis.set(e.nivel, 1);
+        mapa.set(k, { label: val, qtd: 1, niveis });
+      }
+    }
+    for (const t of tutores) {
+      const val = (t.formacao || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const k = normalizarTextoEstagio(val);
+      if (!mapa.has(k)) {
+        mapa.set(k, { label: val, qtd: 0, niveis: new Map() });
+      }
+    }
+    return Array.from(mapa.values())
+      .map((item) => {
+        let nivelPredom: NivelEstagio | undefined;
+        let maxN = 0;
+        for (const [niv, cnt] of item.niveis.entries()) {
+          if (cnt > maxN) {
+            maxN = cnt;
+            nivelPredom = niv;
+          }
+        }
+        const subPartes: string[] = [];
+        if (nivelPredom) subPartes.push(NIVEL_LABELS[nivelPredom]);
+        if (item.qtd > 0) subPartes.push(`${item.qtd} estagiário(s)`);
+        return {
+          value: item.label,
+          sublabel: subPartes.length > 0 ? subPartes.join(' · ') : 'Formação de tutor',
+          meta: nivelPredom,
+        };
+      })
+      .sort((a, b) => a.value.localeCompare(b.value, 'pt-BR'));
+  }, [estagiarios, tutores]);
+
+  const opcoesPeriodoCombo = useMemo<AutocompleteOption[]>(() => {
+    const padroes = [
+      '1º Período',
+      '2º Período',
+      '3º Período',
+      '4º Período',
+      '5º Período',
+      '6º Período',
+      '7º Período',
+      '8º Período',
+      '9º Período',
+      '10º Período',
+      '1º Ano',
+      '2º Ano',
+      '3º Ano',
+      'Módulo I',
+      'Módulo II',
+      'Módulo III',
+      'Módulo IV',
+      'Concluído',
+    ];
+    const mapa = new Map<string, { label: string; qtd: number }>();
+    for (const p of padroes) {
+      mapa.set(normalizarTextoEstagio(p), { label: p, qtd: 0 });
+    }
+    for (const e of estagiarios) {
+      const val = (e.periodo || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const k = normalizarTextoEstagio(val);
+      const atual = mapa.get(k);
+      if (atual) atual.qtd++;
+      else mapa.set(k, { label: val, qtd: 1 });
+    }
+    return Array.from(mapa.values()).map((item) => ({
+      value: item.label,
+      sublabel: item.qtd > 0 ? `${item.qtd} estagiário(s)` : undefined,
+      prioritario: item.qtd > 0,
+    }));
+  }, [estagiarios]);
+
+  const opcoesTurnoCombo = useMemo<AutocompleteOption[]>(() => {
+    const padroes = ['Manhã', 'Tarde', 'Noite', 'Integral', 'EAD / Flexível', 'Manhã / Tarde'];
+    const mapa = new Map<string, { label: string; qtd: number }>();
+    for (const t of padroes) {
+      mapa.set(normalizarTextoEstagio(t), { label: t, qtd: 0 });
+    }
+    for (const e of estagiarios) {
+      const val = (e.turno || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const k = normalizarTextoEstagio(val);
+      const atual = mapa.get(k);
+      if (atual) atual.qtd++;
+      else mapa.set(k, { label: val, qtd: 1 });
+    }
+    return Array.from(mapa.values()).map((item) => ({
+      value: item.label,
+      sublabel: item.qtd > 0 ? `${item.qtd} estagiário(s)` : undefined,
+    }));
+  }, [estagiarios]);
+
+  const opcoesTutorCombo = useMemo<AutocompleteOption[]>(() => {
+    const secNorm = normalizarTextoEstagio(formEst.secretaria);
+    return tutores
+      .filter((t) => Boolean(t.id && t.nome?.trim()))
+      .map((t) => {
+        const mesmaSec =
+          Boolean(secNorm) && normalizarTextoEstagio(t.secretaria || '') === secNorm;
+        const sub = [t.secretaria, t.setor, t.cargo].filter(Boolean).join(' · ');
+        return {
+          value: t.nome.trim(),
+          sublabel: sub || 'Tutor cadastrado',
+          badge: mesmaSec ? 'desta secretaria' : undefined,
+          prioritario: mesmaSec,
+          meta: t.id,
+        };
+      });
+  }, [tutores, formEst.secretaria]);
+
+  const opcoesSetorTutorCombo = useMemo<AutocompleteOption[]>(() => {
+    const secSelecionadaNorm = normalizarTextoEstagio(formTutor.secretaria);
+    const setoresMap = new Map<string, { label: string; secretarias: Set<string>; qtd: number }>();
+    const registrar = (setorRaw?: string, secRaw?: string) => {
+      const setor = (setorRaw || '').replace(/\s+/g, ' ').trim();
+      if (!setor) return;
+      const k = normalizarTextoEstagio(setor);
+      const sec = (secRaw || '').replace(/\s+/g, ' ').trim();
+      const atual = setoresMap.get(k);
+      if (atual) {
+        if (sec && normalizarTextoEstagio(sec) !== 'nao informada') atual.secretarias.add(sec);
+        atual.qtd++;
+      } else {
+        const secs = new Set<string>();
+        if (sec && normalizarTextoEstagio(sec) !== 'nao informada') secs.add(sec);
+        setoresMap.set(k, { label: setor, secretarias: secs, qtd: 1 });
+      }
+    };
+    for (const t of tutores) registrar(t.setor, t.secretaria);
+    for (const e of estagiarios) registrar(e.setor, e.secretaria);
+
+    return Array.from(setoresMap.values()).map((item) => {
+      const listaSecs = Array.from(item.secretarias);
+      const pertenceASecAtual =
+        Boolean(secSelecionadaNorm) &&
+        listaSecs.some((s) => normalizarTextoEstagio(s) === secSelecionadaNorm);
+      const secPrincipal = listaSecs[0] || '';
+      return {
+        value: item.label,
+        sublabel: secPrincipal || undefined,
+        badge: pertenceASecAtual ? 'desta secretaria' : undefined,
+        prioritario: pertenceASecAtual,
+        meta: secPrincipal,
+      };
+    });
+  }, [estagiarios, tutores, formTutor.secretaria]);
+
+  const opcoesCargoTutorCombo = useMemo<AutocompleteOption[]>(() => {
+    const mapa = new Map<string, { label: string; qtd: number }>();
+    for (const t of tutores) {
+      const val = (t.cargo || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const k = normalizarTextoEstagio(val);
+      const atual = mapa.get(k);
+      if (atual) atual.qtd++;
+      else mapa.set(k, { label: val, qtd: 1 });
+    }
+    return Array.from(mapa.values())
+      .map((item) => ({
+        value: item.label,
+        sublabel: `${item.qtd} tutor(es)`,
+      }))
+      .sort((a, b) => a.value.localeCompare(b.value, 'pt-BR'));
+  }, [tutores]);
+
+  const opcoesFormacaoTutorCombo = useMemo<AutocompleteOption[]>(() => {
+    const mapa = new Map<string, { label: string; qtdTutores: number }>();
+    for (const t of tutores) {
+      const val = (t.formacao || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const k = normalizarTextoEstagio(val);
+      const atual = mapa.get(k);
+      if (atual) atual.qtdTutores++;
+      else mapa.set(k, { label: val, qtdTutores: 1 });
+    }
+    for (const e of estagiarios) {
+      const val = (e.curso || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const k = normalizarTextoEstagio(val);
+      if (!mapa.has(k)) mapa.set(k, { label: val, qtdTutores: 0 });
+    }
+    return Array.from(mapa.values())
+      .map((item) => ({
+        value: item.label,
+        sublabel:
+          item.qtdTutores > 0 ? `${item.qtdTutores} tutor(es)` : 'Curso registrado em estágios',
+      }))
+      .sort((a, b) => a.value.localeCompare(b.value, 'pt-BR'));
+  }, [tutores, estagiarios]);
 
   const contratosPorEstagiario = reconciliacao.contratosPorEstagiario;
 
@@ -2016,16 +2329,22 @@ export function EstagiosPage({
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2">
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                    <label
+                      htmlFor="est-combo-instituicao"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
                       Instituição de Ensino / Polo
                     </label>
-                    <input
-                      type="text"
+                    <AutocompleteCombobox
+                      id="est-combo-instituicao"
+                      ariaLabel="Instituição de Ensino ou Polo"
                       value={formEst.instituicaoEnsino}
-                      onChange={(e) =>
-                        setFormEst({ ...formEst, instituicaoEnsino: e.target.value })
+                      onChange={(novoValor) =>
+                        setFormEst({ ...formEst, instituicaoEnsino: novoValor })
                       }
-                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                      options={opcoesInstituicaoCombo}
+                      placeholder="Digite ou selecione a instituição / polo..."
+                      emptyMessage="Nenhuma instituição cadastrada com esse termo."
                     />
                   </div>
                   <div>
@@ -2044,32 +2363,63 @@ export function EstagiosPage({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Curso</label>
-                    <input
-                      type="text"
+                    <label
+                      htmlFor="est-combo-curso"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
+                      Curso
+                    </label>
+                    <AutocompleteCombobox
+                      id="est-combo-curso"
+                      ariaLabel="Curso"
                       value={formEst.curso}
-                      onChange={(e) => setFormEst({ ...formEst, curso: e.target.value })}
-                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                      onChange={(novoValor, opt) =>
+                        setFormEst((prev) => ({
+                          ...prev,
+                          curso: novoValor,
+                          nivel:
+                            !prev.curso.trim() && opt?.meta
+                              ? (opt.meta as NivelEstagio)
+                              : prev.nivel,
+                        }))
+                      }
+                      options={opcoesCursoCombo}
+                      placeholder="Digite ou selecione o curso..."
+                      emptyMessage="Nenhum curso cadastrado com esse termo."
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Período</label>
-                    <input
-                      type="text"
+                    <label
+                      htmlFor="est-combo-periodo"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
+                      Período
+                    </label>
+                    <AutocompleteCombobox
+                      id="est-combo-periodo"
+                      ariaLabel="Período"
                       value={formEst.periodo}
-                      onChange={(e) => setFormEst({ ...formEst, periodo: e.target.value })}
+                      onChange={(novoValor) => setFormEst({ ...formEst, periodo: novoValor })}
+                      options={opcoesPeriodoCombo}
                       placeholder="Ex.: 5º Período"
-                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                      emptyMessage="Nenhum período correspondente."
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Turno</label>
-                    <input
-                      type="text"
+                    <label
+                      htmlFor="est-combo-turno"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
+                      Turno
+                    </label>
+                    <AutocompleteCombobox
+                      id="est-combo-turno"
+                      ariaLabel="Turno"
                       value={formEst.turno}
-                      onChange={(e) => setFormEst({ ...formEst, turno: e.target.value })}
+                      onChange={(novoValor) => setFormEst({ ...formEst, turno: novoValor })}
+                      options={opcoesTurnoCombo}
                       placeholder="Manhã / Tarde / Noite"
-                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                      emptyMessage="Nenhum turno correspondente."
                     />
                   </div>
                 </div>
@@ -2082,49 +2432,87 @@ export function EstagiosPage({
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                    <label
+                      htmlFor="est-combo-secretaria"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
                       Secretaria de lotação *
                     </label>
-                    <input
+                    <AutocompleteCombobox
+                      id="est-combo-secretaria"
                       required
-                      type="text"
+                      ariaLabel="Secretaria de lotação"
                       value={formEst.secretaria}
-                      onChange={(e) => setFormEst({ ...formEst, secretaria: e.target.value })}
-                      placeholder="Ex.: Secretaria Municipal de Educação"
-                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                      onChange={(novoValor) => setFormEst({ ...formEst, secretaria: novoValor })}
+                      options={opcoesSecretariaCombo}
+                      placeholder="Digite ou selecione a secretaria..."
+                      emptyMessage="Nenhuma secretaria correspondente."
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                    <label
+                      htmlFor="est-combo-setor"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
                       Setor / Local de Estágio
                     </label>
-                    <input
-                      type="text"
+                    <AutocompleteCombobox
+                      id="est-combo-setor"
+                      ariaLabel="Setor ou local de estágio"
                       value={formEst.setor}
-                      onChange={(e) => setFormEst({ ...formEst, setor: e.target.value })}
-                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                      onChange={(novoValor, opt) =>
+                        setFormEst((prev) => ({
+                          ...prev,
+                          setor: novoValor,
+                          secretaria:
+                            !prev.secretaria.trim() && opt?.meta ? opt.meta : prev.secretaria,
+                        }))
+                      }
+                      options={opcoesSetorCombo}
+                      placeholder="Digite ou selecione o setor / unidade..."
+                      emptyMessage="Nenhum setor cadastrado com esse termo."
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                    <label
+                      htmlFor="est-combo-tutor"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
                       Tutor / Supervisor cadastrado
                     </label>
-                    <select
-                      value={formEst.tutorId}
-                      onChange={(e) => setFormEst({ ...formEst, tutorId: e.target.value })}
-                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
-                    >
-                      <option value="">
-                        {formEst.tutorNomeLivre
-                          ? `Manter texto importado: ${formEst.tutorNomeLivre}`
-                          : 'Sem tutor vinculado'}
-                      </option>
-                      {tutores.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.nome} ({t.secretaria})
-                        </option>
-                      ))}
-                    </select>
+                    <AutocompleteCombobox
+                      id="est-combo-tutor"
+                      ariaLabel="Tutor ou supervisor cadastrado"
+                      value={
+                        tutores.find((t) => t.id === formEst.tutorId)?.nome ||
+                        formEst.tutorNomeLivre
+                      }
+                      onChange={(novoValor, opt) => {
+                        const tutorEscolhido = opt?.meta
+                          ? tutores.find((t) => t.id === opt.meta)
+                          : tutores.find(
+                              (t) =>
+                                normalizarTextoEstagio(t.nome) ===
+                                normalizarTextoEstagio(novoValor)
+                            );
+                        setFormEst((prev) => ({
+                          ...prev,
+                          tutorId: tutorEscolhido?.id || '',
+                          tutorNomeLivre: tutorEscolhido ? '' : novoValor,
+                          secretaria:
+                            !prev.secretaria.trim() && tutorEscolhido?.secretaria
+                              ? tutorEscolhido.secretaria
+                              : prev.secretaria,
+                          setor:
+                            !prev.setor.trim() && tutorEscolhido?.setor
+                              ? tutorEscolhido.setor
+                              : prev.setor,
+                        }));
+                      }}
+                      options={opcoesTutorCombo}
+                      placeholder="Digite ou selecione o tutor / supervisor..."
+                      emptyMessage="Nenhum tutor cadastrado com esse nome."
+                    />
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -2946,48 +3334,81 @@ export function EstagiosPage({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label
+                    htmlFor="tutor-combo-secretaria"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
                     Secretaria *
                   </label>
-                  <input
+                  <AutocompleteCombobox
+                    id="tutor-combo-secretaria"
                     required
-                    type="text"
+                    ariaLabel="Secretaria do tutor"
                     value={formTutor.secretaria}
-                    onChange={(e) => setFormTutor({ ...formTutor, secretaria: e.target.value })}
-                    placeholder="Ex.: Secretaria Municipal de Saúde"
-                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    onChange={(novoValor) =>
+                      setFormTutor({ ...formTutor, secretaria: novoValor })
+                    }
+                    options={opcoesSecretariaCombo}
+                    placeholder="Digite ou selecione a secretaria..."
+                    emptyMessage="Nenhuma secretaria correspondente."
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label
+                    htmlFor="tutor-combo-setor"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
                     Local / Setor / Unidade
                   </label>
-                  <input
-                    type="text"
+                  <AutocompleteCombobox
+                    id="tutor-combo-setor"
+                    ariaLabel="Local, setor ou unidade do tutor"
                     value={formTutor.setor}
-                    onChange={(e) => setFormTutor({ ...formTutor, setor: e.target.value })}
-                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    onChange={(novoValor, opt) =>
+                      setFormTutor((prev) => ({
+                        ...prev,
+                        setor: novoValor,
+                        secretaria:
+                          !prev.secretaria.trim() && opt?.meta ? opt.meta : prev.secretaria,
+                      }))
+                    }
+                    options={opcoesSetorTutorCombo}
+                    placeholder="Digite ou selecione o setor / unidade..."
+                    emptyMessage="Nenhum setor cadastrado com esse termo."
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Cargo</label>
-                  <input
-                    type="text"
+                  <label
+                    htmlFor="tutor-combo-cargo"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Cargo
+                  </label>
+                  <AutocompleteCombobox
+                    id="tutor-combo-cargo"
+                    ariaLabel="Cargo do tutor"
                     value={formTutor.cargo}
-                    onChange={(e) => setFormTutor({ ...formTutor, cargo: e.target.value })}
-                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    onChange={(novoValor) => setFormTutor({ ...formTutor, cargo: novoValor })}
+                    options={opcoesCargoTutorCombo}
+                    placeholder="Digite ou selecione o cargo..."
+                    emptyMessage="Nenhum cargo cadastrado com esse termo."
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label
+                    htmlFor="tutor-combo-formacao"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
                     Formação Acadêmica
                   </label>
-                  <input
-                    type="text"
+                  <AutocompleteCombobox
+                    id="tutor-combo-formacao"
+                    ariaLabel="Formação acadêmica do tutor"
                     value={formTutor.formacao}
-                    onChange={(e) => setFormTutor({ ...formTutor, formacao: e.target.value })}
+                    onChange={(novoValor) => setFormTutor({ ...formTutor, formacao: novoValor })}
+                    options={opcoesFormacaoTutorCombo}
                     placeholder="Ex.: Administração, Enfermagem, Direito"
-                    className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    emptyMessage="Nenhuma formação cadastrada com esse termo."
                   />
                 </div>
                 <div>

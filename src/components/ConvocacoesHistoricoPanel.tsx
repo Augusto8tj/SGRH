@@ -53,6 +53,14 @@ import {
   type SolicitacaoComItens,
   type StatusARCorreios,
 } from '../services/convocacaoEngine.ts';
+import {
+  AutocompleteCombobox,
+  type AutocompleteOption,
+} from './AutocompleteCombobox.tsx';
+import {
+  normalizarTextoEstagio,
+  SECRETARIAS_CANONICAS_PMRC,
+} from '../services/estagiosNormalizer.ts';
 
 const STATUS_CAND_LABELS: Record<StatusCandidato, string> = {
   habilitado: 'Aguardando',
@@ -1058,6 +1066,77 @@ export function ProcessosSecretariaPanel({
     );
   }, [editaisUnicos, candidatos]);
 
+  const opcoesEditalCombo = useMemo<AutocompleteOption[]>(() => {
+    return editaisSugestoesForm.map((ed) => ({ value: ed }));
+  }, [editaisSugestoesForm]);
+
+  const opcoesSecretariaSolCombo = useMemo<AutocompleteOption[]>(() => {
+    const nomes = new Map<string, string>();
+    const contagem = new Map<string, number>();
+    for (const sec of SECRETARIAS_CANONICAS_PMRC) {
+      nomes.set(normalizarTextoEstagio(sec), sec);
+    }
+    for (const s of solicitacoes) {
+      const val = (s.secretaria || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const k = normalizarTextoEstagio(val);
+      if (!nomes.has(k)) nomes.set(k, val);
+      contagem.set(k, (contagem.get(k) || 0) + 1);
+    }
+    return Array.from(nomes.entries())
+      .map(([k, label]) => {
+        const qtd = contagem.get(k) || 0;
+        return {
+          value: label,
+          sublabel: qtd > 0 ? `${qtd} processo(s) registrado(s)` : 'Secretaria oficial PMRC',
+        };
+      })
+      .sort((a, b) => a.value.localeCompare(b.value, 'pt-BR'));
+  }, [solicitacoes]);
+
+  const opcoesCargoSolCombo = useMemo<AutocompleteOption[]>(() => {
+    return opcoesCargo.map((o) => {
+      const meta = cargoPorNome.get(o.nome.trim().toLowerCase());
+      return {
+        value: o.nome,
+        sublabel: meta
+          ? `${meta.regime} · ${meta.totalVagas} vaga(s) em lei`
+          : 'Cargo presente nos editais',
+        badge: meta ? 'quadro oficial' : undefined,
+        prioritario: Boolean(meta),
+        meta: o.id,
+      };
+    });
+  }, [opcoesCargo, cargoPorNome]);
+
+  const opcoesSolicitanteCombo = useMemo<AutocompleteOption[]>(() => {
+    const mapa = new Map<string, { label: string; secs: Set<string>; qtd: number }>();
+    for (const s of solicitacoes) {
+      const val = (s.solicitante || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const k = normalizarTextoEstagio(val);
+      const sec = (s.secretaria || '').replace(/\s+/g, ' ').trim();
+      const atual = mapa.get(k);
+      if (atual) {
+        if (sec) atual.secs.add(sec);
+        atual.qtd++;
+      } else {
+        const secs = new Set<string>();
+        if (sec) secs.add(sec);
+        mapa.set(k, { label: val, secs, qtd: 1 });
+      }
+    }
+    return Array.from(mapa.values())
+      .map((item) => {
+        const sec = Array.from(item.secs)[0] || '';
+        return {
+          value: item.label,
+          sublabel: sec ? `${sec} · ${item.qtd} processo(s)` : `${item.qtd} processo(s)`,
+        };
+      })
+      .sort((a, b) => a.value.localeCompare(b.value, 'pt-BR'));
+  }, [solicitacoes]);
+
   const cargosNosProcessos = useMemo(() => {
     const set = new Set<string>();
     for (const sol of solicitacoes) {
@@ -1885,61 +1964,72 @@ export function ProcessosSecretariaPanel({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label
+                htmlFor="novo-proc-combo-edital"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
                 Edital de Referência
               </label>
-              <input
-                type="text"
-                list="lista-editais-novo-processo"
-                placeholder="Ex: Concurso 001/2023"
+              <AutocompleteCombobox
+                id="novo-proc-combo-edital"
+                ariaLabel="Edital de Referência"
                 value={novoEdital}
-                onChange={(e) => setNovoEdital(e.target.value)}
-                className="w-full min-h-[38px] px-3 text-sm border border-slate-300 rounded-lg"
+                onChange={(novoValor) => setNovoEdital(novoValor)}
+                options={opcoesEditalCombo}
+                placeholder="Ex: Concurso 001/2023"
+                emptyMessage="Nenhum edital cadastrado com esse termo."
               />
-              <datalist id="lista-editais-novo-processo">
-                {editaisSugestoesForm.map((ed) => (
-                  <option key={ed} value={ed} />
-                ))}
-              </datalist>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label
+                htmlFor="novo-proc-combo-secretaria"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
                 Secretaria Solicitante *
               </label>
-              <input
-                type="text"
+              <AutocompleteCombobox
+                id="novo-proc-combo-secretaria"
                 required
-                placeholder="Ex: Secretaria Municipal de Saúde"
+                ariaLabel="Secretaria Solicitante"
                 value={novaSecretaria}
-                onChange={(e) => setNovaSecretaria(e.target.value)}
-                className="w-full min-h-[38px] px-3 text-sm border border-slate-300 rounded-lg"
+                onChange={(novoValor) => setNovaSecretaria(novoValor)}
+                options={opcoesSecretariaSolCombo}
+                placeholder="Ex: Secretaria Municipal de Saúde"
+                emptyMessage="Nenhuma secretaria correspondente."
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label
+                htmlFor="novo-proc-combo-cargo"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
                 Cargo Solicitado *
               </label>
-              <select
-                value={novoCargoId}
-                onChange={(e) => setNovoCargoId(e.target.value)}
-                className="w-full min-h-[38px] px-3 text-sm border border-slate-300 rounded-lg bg-white"
-              >
-                <option value="">Selecionar cargo cadastrado...</option>
-                {opcoesCargo.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.nome}
-                  </option>
-                ))}
-              </select>
-              {!novoCargoId && (
-                <input
-                  type="text"
-                  placeholder="Ou digite o nome do cargo"
-                  value={novoCargoNomeLivre}
-                  onChange={(e) => setNovoCargoNomeLivre(e.target.value)}
-                  className="w-full mt-1.5 min-h-[34px] px-3 text-xs border border-slate-300 rounded-lg"
-                />
-              )}
+              <AutocompleteCombobox
+                id="novo-proc-combo-cargo"
+                ariaLabel="Cargo Solicitado"
+                value={
+                  opcoesCargo.find((o) => o.id === novoCargoId)?.nome || novoCargoNomeLivre
+                }
+                onChange={(novoValor, opt) => {
+                  const match = opt?.meta
+                    ? opcoesCargo.find((o) => o.id === opt.meta)
+                    : opcoesCargo.find(
+                        (o) =>
+                          normalizarTextoEstagio(o.nome) === normalizarTextoEstagio(novoValor)
+                      );
+                  if (match) {
+                    setNovoCargoId(match.id);
+                    setNovoCargoNomeLivre('');
+                  } else {
+                    setNovoCargoId('');
+                    setNovoCargoNomeLivre(novoValor);
+                  }
+                }}
+                options={opcoesCargoSolCombo}
+                placeholder="Digite ou selecione o cargo..."
+                emptyMessage="Nenhum cargo cadastrado com esse nome."
+              />
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
@@ -1985,15 +2075,20 @@ export function ProcessosSecretariaPanel({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label
+                htmlFor="novo-proc-combo-solicitante"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
                 Solicitante / Chefia
               </label>
-              <input
-                type="text"
-                placeholder="Ex: Secretário(a) / Diretor(a)"
+              <AutocompleteCombobox
+                id="novo-proc-combo-solicitante"
+                ariaLabel="Solicitante ou Chefia"
                 value={novoSolicitante}
-                onChange={(e) => setNovoSolicitante(e.target.value)}
-                className="w-full min-h-[38px] px-3 text-sm border border-slate-300 rounded-lg"
+                onChange={(novoValor) => setNovoSolicitante(novoValor)}
+                options={opcoesSolicitanteCombo}
+                placeholder="Ex: Secretário(a) / Diretor(a)"
+                emptyMessage="Nenhum solicitante anterior com esse nome."
               />
             </div>
             <div>
@@ -2394,22 +2489,42 @@ export function ProcessosSecretariaPanel({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Edital de Referência</label>
-                  <input
-                    type="text"
+                  <label
+                    htmlFor="edit-proc-combo-edital"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Edital de Referência
+                  </label>
+                  <AutocompleteCombobox
+                    id="edit-proc-combo-edital"
+                    ariaLabel="Edital de Referência"
                     value={formEditSol.editalCodigo}
-                    onChange={(e) => setFormEditSol({ ...formEditSol, editalCodigo: e.target.value })}
-                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    onChange={(novoValor) =>
+                      setFormEditSol({ ...formEditSol, editalCodigo: novoValor })
+                    }
+                    options={opcoesEditalCombo}
+                    placeholder="Digite ou selecione o edital..."
+                    emptyMessage="Nenhum edital correspondente."
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Secretaria *</label>
-                  <input
-                    type="text"
+                  <label
+                    htmlFor="edit-proc-combo-secretaria"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Secretaria *
+                  </label>
+                  <AutocompleteCombobox
+                    id="edit-proc-combo-secretaria"
                     required
+                    ariaLabel="Secretaria"
                     value={formEditSol.secretaria}
-                    onChange={(e) => setFormEditSol({ ...formEditSol, secretaria: e.target.value })}
-                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    onChange={(novoValor) =>
+                      setFormEditSol({ ...formEditSol, secretaria: novoValor })
+                    }
+                    options={opcoesSecretariaSolCombo}
+                    placeholder="Digite ou selecione a secretaria..."
+                    emptyMessage="Nenhuma secretaria correspondente."
                   />
                 </div>
                 <div>
@@ -2430,12 +2545,22 @@ export function ProcessosSecretariaPanel({
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Solicitante</label>
-                <input
-                  type="text"
+                <label
+                  htmlFor="edit-proc-combo-solicitante"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Solicitante
+                </label>
+                <AutocompleteCombobox
+                  id="edit-proc-combo-solicitante"
+                  ariaLabel="Solicitante"
                   value={formEditSol.solicitante}
-                  onChange={(e) => setFormEditSol({ ...formEditSol, solicitante: e.target.value })}
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  onChange={(novoValor) =>
+                    setFormEditSol({ ...formEditSol, solicitante: novoValor })
+                  }
+                  options={opcoesSolicitanteCombo}
+                  placeholder="Digite ou selecione o solicitante..."
+                  emptyMessage="Nenhum solicitante anterior com esse nome."
                 />
               </div>
               <div>
