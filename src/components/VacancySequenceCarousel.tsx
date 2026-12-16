@@ -132,6 +132,12 @@ function criarFormDeCandidato(
 ): AtualizacaoConvocacaoInput {
   return {
     nome: cand.nome || '',
+    dataNascimento: (() => {
+      const raw = (cand.dataNascimento || '').trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+      const br = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+      return br ? `${br[3]}-${br[2]}-${br[1]}` : raw;
+    })(),
     editalCodigo: cand.editalCodigo || '',
     cargoNome: cand.cargoNome || '',
     inscricao: cand.inscricao || '',
@@ -755,6 +761,20 @@ export function VacancySequenceCarousel({
                       </div>
 
                       <div>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Data de Nascimento
+                        </label>
+                        <input
+                          type="date"
+                          value={formEdicao.dataNascimento ?? ''}
+                          onChange={(e) =>
+                            setFormEdicao({ ...formEdicao, dataNascimento: e.target.value })
+                          }
+                          className="w-full min-h-[38px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                        />
+                      </div>
+
+                      <div>
                         <label className="block font-medium text-slate-700 mb-1">Inscrição</label>
                         <input
                           type="text"
@@ -768,7 +788,7 @@ export function VacancySequenceCarousel({
                         />
                       </div>
 
-                      <div>
+                      <div className="sm:col-span-2">
                         <label className="block font-medium text-slate-700 mb-1">Nota final</label>
                         <input
                           type="number"

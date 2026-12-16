@@ -96,6 +96,15 @@ const DESTINOS_PLANILHA: DestinoMeta[] = [
     roles: ['admin_rh', 'operador_estagios'],
   },
   {
+    id: 'contratos_estagio',
+    titulo: 'Contratos de Estágio / TCE (CIEE / Access)',
+    descricao:
+      'Importa ou completa números de contrato (TCE/Termo), vigência, bolsa e transporte vinculando automaticamente ao estagiário por CPF, Código legado, Inscrição CIEE ou Nome — sem duplicar contratos existentes.',
+    colunasExemplo:
+      'NumeroContrato, CPF, CodigoEstagiario, Nome, DataInicio, DataFinal, TipoContrato, ValorBolsa, ValorTransporte, TaxaCiee, SEI',
+    roles: ['admin_rh', 'operador_estagios'],
+  },
+  {
     id: 'tutores',
     titulo: 'Tutores / Supervisores de Estágio (CIEE)',
     descricao:

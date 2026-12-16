@@ -95,6 +95,9 @@ export interface CentralDocumentosIntent {
   categoria?: PmrcFormCategory | 'todos';
   aba?: 'estudio' | 'expedientes';
   candidatoId?: string;
+  loteCandidatoIds?: string[];
+  dataComparecimentoIso?: string;
+  editalCodigo?: string;
   estagiarioId?: string;
   apenadoId?: string;
   competencia?: string; // YYYY-MM
@@ -820,7 +823,7 @@ export function criarCamposPadraoPmrc(
     secretariaDestino: '',
     orgaoExpedidorRg: 'DETRAN-RJ',
     nisPisPasep: '',
-    bancoNome: 'Banco Itaú S/A',
+    bancoNome: 'Banco do Brasil S/A',
     bancoEndereco: 'R. Pref. Mozart C. Vale, 182 — Centro — Rio Claro - RJ — CEP 27460-000',
     horarioComparecimento: '09:00',
     dataComparecimentoIso: hojeISO(),

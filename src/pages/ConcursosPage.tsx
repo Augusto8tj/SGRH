@@ -604,7 +604,12 @@ export function ConcursosPage({
       nome: c.nome,
       cpf: formatarCPF(c.cpf),
       rg: c.rg ?? '',
-      dataNascimento: c.dataNascimento ?? '',
+      dataNascimento: (() => {
+        const raw = (c.dataNascimento ?? '').trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+        const br = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+        return br ? `${br[3]}-${br[2]}-${br[1]}` : raw;
+      })(),
       sexo: c.sexo ?? '',
       email: c.email ?? '',
       telefone: c.telefone ?? '',
@@ -1785,7 +1790,7 @@ export function ConcursosPage({
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:col-span-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:col-span-2">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">CPF *</label>
                     <input
@@ -1793,6 +1798,17 @@ export function ConcursosPage({
                       value={form.cpf}
                       onChange={(e) => setForm({ ...form, cpf: e.target.value })}
                       placeholder="000.000.000-00"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Data de Nascimento
+                    </label>
+                    <input
+                      type="date"
+                      value={form.dataNascimento}
+                      onChange={(e) => setForm({ ...form, dataNascimento: e.target.value })}
                       className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
                     />
                   </div>

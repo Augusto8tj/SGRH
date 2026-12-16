@@ -79,27 +79,28 @@ const SUGESTOES_AGRUPADAS: Array<{
   perguntas: string[];
 }> = [
   {
-    tema: 'Estágios: Frequência, Folha & Memorando',
+    tema: 'Convocações, Lotes por Edital & Sugestão IA',
     perguntas: [
-      'Como lançar a frequência dos estagiários em lote e gerar o Memorando de Pagamento?',
-      'Como usar o Calendário Diário (P, F, J, R) e imprimir folhas de ponto em branco?',
-      'Como funciona o limite de 24 meses de estágio e a exceção PcD?',
-    ],
-  },
-  {
-    tema: 'Central de Documentos & Docs PMRC',
-    perguntas: [
-      'Como gerar um PDF oficial no Estúdio e enviar ao Docs PMRC?',
-      'Quando devo usar o botão Exportar Pacote (.pmrc.json)?',
-      'Como copiar um documento em HTML limpo para colar no SEI?',
-    ],
-  },
-  {
-    tema: 'Concursos, Convocações, Apenados & LGPD',
-    perguntas: [
+      'Como escolher um processo, montar o lote com IA e unir lotes do mesmo dia/edital?',
+      'Como personalizar o texto de publicidade por edital e abrir a Publicidade na Central de Documentos?',
+      'Como funciona a desconvocação e as consultas na Receita Federal e TCE-RJ?',
       'Como funciona a ordem de convocação entre Ampla, Cota Racial e PcD?',
-      'Como registrar a posse de um candidato com ponte para o SGEP?',
-      'Como lançar frequência de prestador de serviços comunitários (TJ-RJ)?',
+    ],
+  },
+  {
+    tema: 'Estágios (CIEE), Contratos & Frequência',
+    perguntas: [
+      'Como importar números de contrato legados do Access sem duplicar estagiários?',
+      'Como filtrar estagiários sem tutor e acompanhar o limite de 24 meses / PcD?',
+      'Como lançar frequência em lote, usar o Calendário Diário (P, F, J, R) e gerar o Memorando?',
+    ],
+  },
+  {
+    tema: 'Central de Documentos, Higienização & LGPD',
+    perguntas: [
+      'Como escolher um lote por dia para publicar na Central de Documentos ou enviar ao Docs PMRC?',
+      'Como corrigir erros de digitação e unificar nomes em lote nos combos do sistema?',
+      'Como copiar um documento em HTML limpo para colar no SEI ou baixar pacotes ZIP?',
       'Quais dados o Escudo LGPD mascara ou bloqueia na Ajuda IA?',
     ],
   },

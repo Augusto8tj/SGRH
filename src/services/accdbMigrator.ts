@@ -1192,8 +1192,36 @@ export function mapearTabelaAccdb(
       const dataInicio = getIsoDate(r, ['data_inicio', 'dt_inicio', 'dtinicio', 'inicio'], hojeISO());
       const dataFinal = getIsoDate(r, ['data_final', 'dt_final', 'dtfinal', 'termino', 'fim'], dataInicio);
       const numeroContrato =
-        getStr(r, ['numero_contrato', 'contrato', 'num_contrato', 'tce', 'numero']) ||
-        `TCE-${dataInicio.slice(0, 7)}-${linha}`;
+        getStr(r, [
+          'numero_contrato',
+          'numerocontrato',
+          'contrato',
+          'num_contrato',
+          'numcontrato',
+          'n_contrato',
+          'ncontrato',
+          'nr_contrato',
+          'nrcontrato',
+          'numero_termo',
+          'numerotermo',
+          'termo',
+          'termo_compromisso',
+          'termocompromisso',
+          'tce',
+          'numero_tce',
+          'numerotce',
+          'num_tce',
+          'numtce',
+          'contrato_ciee',
+          'contratociee',
+          'cod_contrato',
+          'codcontrato',
+          'id_contrato',
+          'idcontrato',
+          'numero',
+          'num',
+          'nro',
+        ]) || `TCE-${dataInicio.slice(0, 7)}-${linha}`;
 
       const prazo = Math.min(60, Math.max(0, calcularPrazoMesesContrato(dataInicio, dataFinal)));
       const tipoRaw = getStr(r, ['tipo', 'tipo_contrato']).toLowerCase();
@@ -1736,6 +1764,13 @@ export async function executarMigracaoCompletaAccdb(params: {
 
       const existCtrDocs = await carregarTodosDocsAccdb('contratos_estagio');
       const existIds = new Set(existCtrDocs.map((d) => d.id));
+      const existByEstPeriodo = new Map<string, string>();
+      for (const d of existCtrDocs) {
+        const eid = String(d.data.estagiarioId || '');
+        const di = String(d.data.dataInicio || '');
+        const df = String(d.data.dataFinal || '');
+        if (eid && di && df) existByEstPeriodo.set(`${eid}|${di}|${df}`, d.id);
+      }
       const ctrOps: GasBatchOperation[] = [];
 
       for (const r of previa.registros) {
@@ -1748,12 +1783,17 @@ export async function executarMigracaoCompletaAccdb(params: {
           orfaos++;
           continue;
         }
-        const payload = { ...r.payload, estagiarioId: parentId };
-        if (existIds.has(r.id)) {
+        const payload: Record<string, unknown> = { ...r.payload, estagiarioId: parentId };
+        const periodoKey = `${parentId}|${String(payload.dataInicio || '')}|${String(payload.dataFinal || '')}`;
+        const existingMatchedId = existIds.has(r.id)
+          ? r.id
+          : existByEstPeriodo.get(periodoKey);
+
+        if (existingMatchedId) {
           if (params.modoDuplicados === 'atualizar') {
             ctrOps.push({
               colecao: 'contratos_estagio',
-              id: r.id,
+              id: existingMatchedId,
               record: { ...payload, updatedAt: nowIso },
               merge: true,
             });
@@ -1775,6 +1815,7 @@ export async function executarMigracaoCompletaAccdb(params: {
             merge: false,
           });
           existIds.add(r.id);
+          existByEstPeriodo.set(periodoKey, r.id);
           novos++;
           estAfetados.add(parentId);
         }

@@ -726,7 +726,7 @@ export function EstagiosPage({
         const t = verificarTeto24Meses(e.mesesAcumuladosCnpj, e.pcd, tetoMesesCnpj);
         if (t.nivel !== 'atencao' && t.nivel !== 'excedido') return false;
       } else if (filtroAlerta === 'sem_tutor') {
-        if (e.tutorId || e.tutorNome) return false;
+        if ((e.tutorId && e.tutorId.trim()) || (e.tutorNome && e.tutorNome.trim())) return false;
       } else if (filtroAlerta === 'sem_foto') {
         if (e.fotoEstagiario) return false;
       }
@@ -1779,10 +1779,39 @@ export function EstagiosPage({
               <p className="text-xs text-slate-500 mt-0.5">Remunerados CIEE vs Obrigatórios</p>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                Alerta Teto 24m
-              </p>
+            <button
+              type="button"
+              onClick={() => {
+                if (filtroAlerta === 'teto_alerta') {
+                  setFiltroAlerta('todos');
+                } else {
+                  setFiltroStatus('ativo');
+                  setFiltroAlerta('teto_alerta');
+                }
+              }}
+              title={
+                filtroAlerta === 'teto_alerta'
+                  ? 'Clique para remover o filtro de teto 24m'
+                  : 'Clique para filtrar estagiários ativos próximos ou acima do teto de 24 meses'
+              }
+              className={`text-left rounded-xl p-4 border transition-all cursor-pointer ${
+                filtroAlerta === 'teto_alerta'
+                  ? 'bg-amber-50/70 border-amber-400 ring-2 ring-amber-500/20'
+                  : 'bg-white border-slate-200 hover:border-amber-300 hover:bg-amber-50/20'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Alerta Teto 24m
+                </p>
+                <span
+                  className={`text-[10px] font-semibold ${
+                    filtroAlerta === 'teto_alerta' ? 'text-amber-800' : 'text-slate-400'
+                  }`}
+                >
+                  {filtroAlerta === 'teto_alerta' ? 'Filtro ativo' : 'Filtrar'}
+                </span>
+              </div>
               <p
                 className={`text-2xl font-bold tabular-nums mt-1 ${
                   kpisEstagiarios.alertasTeto > 0 ? 'text-amber-700' : 'text-emerald-700'
@@ -1790,13 +1819,46 @@ export function EstagiosPage({
               >
                 {kpisEstagiarios.alertasTeto}
               </p>
-              <p className="text-xs text-slate-500 mt-0.5">Ativos ≥ 20 meses no CNPJ</p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                Sem Tutor / Com Foto
+              <p className="text-xs text-slate-500 mt-0.5">
+                {filtroAlerta === 'teto_alerta'
+                  ? 'Exibindo ativos ≥ 20m · clique para limpar'
+                  : 'Ativos ≥ 20 meses no CNPJ · clique para filtrar'}
               </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (filtroAlerta === 'sem_tutor') {
+                  setFiltroAlerta('todos');
+                } else {
+                  setFiltroStatus('ativo');
+                  setFiltroAlerta('sem_tutor');
+                }
+              }}
+              title={
+                filtroAlerta === 'sem_tutor'
+                  ? 'Clique para limpar o filtro de estagiários sem tutor'
+                  : 'Clique para filtrar todos os estagiários ativos sem tutor vinculado'
+              }
+              className={`text-left rounded-xl p-4 border transition-all cursor-pointer ${
+                filtroAlerta === 'sem_tutor'
+                  ? 'bg-rose-50/75 border-rose-400 ring-2 ring-rose-500/25'
+                  : 'bg-white border-slate-200 hover:border-rose-300 hover:bg-rose-50/25'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Sem Tutor / Com Foto
+                </p>
+                <span
+                  className={`text-[10px] font-semibold ${
+                    filtroAlerta === 'sem_tutor' ? 'text-rose-800' : 'text-rose-600'
+                  }`}
+                >
+                  {filtroAlerta === 'sem_tutor' ? 'Filtro ativo' : 'Filtrar sem tutor'}
+                </span>
+              </div>
               <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
                 <span className={kpisEstagiarios.semTutor > 0 ? 'text-rose-700' : 'text-emerald-700'}>
                   {kpisEstagiarios.semTutor}
@@ -1806,8 +1868,12 @@ export function EstagiosPage({
                   {kpisEstagiarios.comFoto} fotos
                 </span>
               </p>
-              <p className="text-xs text-slate-500 mt-0.5">Ativos sem tutor · fotos vinculadas</p>
-            </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {filtroAlerta === 'sem_tutor'
+                  ? 'Mostrando somente ativos sem tutor · clique para limpar'
+                  : 'Ativos sem tutor · clique para filtrar'}
+              </p>
+            </button>
           </div>
 
           {/* Barra de filtros */}

@@ -18,11 +18,13 @@ import type {
 import {
   arredondar2,
   calcularDataFinalPena,
+  calcularPrazoMesesContrato,
   formatarDataBR,
   hojeISO,
   inferirSituacaoPorObservacoesApenado,
   limparDocumento,
   mascararCPF,
+  PARAMETROS_ESTAGIO_PADRAO,
   validarCPF,
 } from './domainRules.ts';
 import { registrarAuditoriaLGPD } from './rhRepository.ts';
@@ -39,6 +41,7 @@ export type DestinoImportacao =
   | 'solicitacoes'
   | 'cargos_vagas'
   | 'estagiarios'
+  | 'contratos_estagio'
   | 'tutores'
   | 'apenados'
   | 'apenados_documentos';
@@ -618,6 +621,21 @@ export function detectarDestinoPlanilhaAutomatico(
     cols.has('cargos_efetivos')
   ) {
     sugerido = 'cargos_vagas';
+  } else if (
+    (nArq.includes('contrato') && (nArq.includes('estag') || nArq.includes('ciee') || nArq.includes('tce'))) ||
+    cols.has('numerocontrato') ||
+    cols.has('numero_contrato') ||
+    cols.has('ncontrato') ||
+    cols.has('numcontrato') ||
+    cols.has('num_contrato') ||
+    cols.has('termocompromisso') ||
+    cols.has('termo_compromisso') ||
+    cols.has('numerotce') ||
+    cols.has('numero_tce') ||
+    ((cols.has('valorbolsa') || cols.has('valor_bolsa') || cols.has('bolsa')) &&
+      (cols.has('datainicio') || cols.has('data_inicio') || cols.has('dtinicio') || cols.has('dt_inicio')))
+  ) {
+    sugerido = 'contratos_estagio';
   } else if (
     nArq.includes('estagiari') ||
     cols.has('inscricao_ciee') ||
@@ -1355,6 +1373,14 @@ export async function analisarSincronizacaoPlanilha(params: {
   }
   if (destino === 'apenados_documentos') {
     return analisarSincronizacaoDocumentosApenados({
+      rows,
+      modo,
+      colunasDetectadas,
+      existentesDocs,
+    });
+  }
+  if (destino === 'contratos_estagio') {
+    return analisarSincronizacaoContratosEstagio({
       rows,
       modo,
       colunasDetectadas,
@@ -2704,6 +2730,357 @@ async function analisarSincronizacaoDocumentosApenados(params: {
   };
 }
 
+async function analisarSincronizacaoContratosEstagio(params: {
+  rows: Record<string, unknown>[];
+  modo: ModoSincronizacaoPlanilha;
+  colunasDetectadas: string[];
+  existentesDocs: Array<{ id: string; data: Record<string, unknown> }>;
+}): Promise<ResultadoPreviaImportacao> {
+  const { rows, modo, colunasDetectadas, existentesDocs } = params;
+
+  const estagiariosDocs = await carregarTodosDocumentosColecao('estagiarios');
+  const estByCpf = new Map<string, { id: string; nome: string }>();
+  const estByCodigo = new Map<string, { id: string; nome: string }>();
+  const estByCiee = new Map<string, { id: string; nome: string }>();
+  const estByNome = new Map<string, { id: string; nome: string }>();
+
+  for (const e of estagiariosDocs) {
+    const nome = String(e.data.nome || '').trim();
+    const cpf = limparDocumento(String(e.data.cpf || ''));
+    const cod = normalizarChave(String(e.data.codigoLegado || ''));
+    const ciee = normalizarChave(String(e.data.inscricaoCiee || ''));
+    const nomeKey = normalizarChave(nome);
+    if (cpf) estByCpf.set(cpf, { id: e.id, nome });
+    if (cod) estByCodigo.set(cod, { id: e.id, nome });
+    if (ciee) estByCiee.set(ciee, { id: e.id, nome });
+    if (nomeKey && !estByNome.has(nomeKey)) estByNome.set(nomeKey, { id: e.id, nome });
+  }
+
+  const existByNumero = new Map<string, { id: string; data: Record<string, unknown> }>();
+  const existByEstPeriodo = new Map<string, { id: string; data: Record<string, unknown> }>();
+  const existByEstInicio = new Map<string, Array<{ id: string; data: Record<string, unknown> }>>();
+  const existByEstunico = new Map<string, Array<{ id: string; data: Record<string, unknown> }>>();
+
+  for (const d of existentesDocs) {
+    const eid = String(d.data.estagiarioId || '').trim();
+    const num = normalizarChave(String(d.data.numeroContrato || ''));
+    const di = String(d.data.dataInicio || '').trim();
+    const df = String(d.data.dataFinal || '').trim();
+    if (eid && num) existByNumero.set(`${eid}|${num}`, d);
+    if (eid && di && df) existByEstPeriodo.set(`${eid}|${di}|${df}`, d);
+    if (eid && di) {
+      const arr = existByEstInicio.get(`${eid}|${di}`) ?? [];
+      arr.push(d);
+      existByEstInicio.set(`${eid}|${di}`, arr);
+    }
+    if (eid) {
+      const arr = existByEstunico.get(eid) ?? [];
+      arr.push(d);
+      existByEstunico.set(eid, arr);
+    }
+  }
+
+  const linhasValidadas: LinhaValidadaImportacao[] = [];
+  const linhasInvalidas: LinhaValidadaImportacao[] = [];
+  const vistosNoArquivo = new Set<string>();
+  let duplicadasNoArquivo = 0;
+  let novos = 0;
+  let atualizar = 0;
+  let identicos = 0;
+
+  rows.forEach((rawRow, idx) => {
+    const linha = idx + 2;
+    const norm: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rawRow)) {
+      norm[normalizarChave(k)] = v;
+    }
+
+    const cpfLimpo = limparDocumento(pegarCampo(norm, ['cpf', 'cpf_estagiario', 'cpfestagiario']));
+    const cpfPad = cpfLimpo.length >= 9 ? cpfLimpo.padStart(11, '0') : '';
+    const codEst = normalizarChave(
+      pegarCampo(norm, [
+        'codigo_estagiario',
+        'codigoestagiario',
+        'cod_estagiario',
+        'codestagiario',
+        'id_estagiario',
+        'idestagiario',
+        'estagiario_id',
+        'codigo',
+      ])
+    );
+    const cieeEst = normalizarChave(
+      pegarCampo(norm, ['inscricaociee', 'inscricao_ciee', 'ciee', 'num_ciee'])
+    );
+    const nomeEst = pegarCampo(norm, ['nome', 'estagiario', 'nome_estagiario', 'nomeestagiario']);
+
+    const estMatch =
+      (cpfPad && estByCpf.get(cpfPad)) ||
+      (codEst && estByCodigo.get(codEst)) ||
+      (cieeEst && estByCiee.get(cieeEst)) ||
+      (nomeEst && estByNome.get(normalizarChave(nomeEst))) ||
+      undefined;
+
+    if (!estMatch) {
+      linhasInvalidas.push({
+        linha,
+        valido: false,
+        erro: 'Estagiário não localizado (verifique CPF, Código legado, CIEE ou Nome). Importe os Estagiários antes.',
+        chaveNatural: '',
+        docIdDestino: '',
+        acao: 'invalido',
+        alteracoes: [],
+        dadosMapeados: { nome: nomeEst || cpfLimpo || codEst },
+      });
+      return;
+    }
+
+    const numeroContratoRaw = pegarCampo(norm, [
+      'numero_contrato',
+      'numerocontrato',
+      'contrato',
+      'num_contrato',
+      'numcontrato',
+      'n_contrato',
+      'ncontrato',
+      'nr_contrato',
+      'nrcontrato',
+      'numero_termo',
+      'numerotermo',
+      'termo',
+      'termo_compromisso',
+      'termocompromisso',
+      'tce',
+      'numero_tce',
+      'numerotce',
+      'num_tce',
+      'numtce',
+      'contrato_ciee',
+      'contratociee',
+      'cod_contrato',
+      'codcontrato',
+      'id_contrato',
+      'idcontrato',
+      'numero',
+      'num',
+      'nro',
+    ]);
+    const dataInicio = normalizarDataISO(
+      pegarCampo(norm, ['data_inicio', 'datainicio', 'dt_inicio', 'dtinicio', 'inicio', 'vigencia_inicio'])
+    );
+    const dataFinal = normalizarDataISO(
+      pegarCampo(norm, ['data_final', 'datafinal', 'dt_final', 'dtfinal', 'termino', 'fim', 'vigencia_fim'])
+    );
+
+    if (!numeroContratoRaw && !dataInicio) {
+      linhasInvalidas.push({
+        linha,
+        valido: false,
+        erro: 'Informe ao menos o Número do Contrato ou a Data de Início.',
+        chaveNatural: '',
+        docIdDestino: '',
+        acao: 'invalido',
+        alteracoes: [],
+        dadosMapeados: { nome: estMatch.nome },
+      });
+      return;
+    }
+
+    const numeroContrato = (
+      numeroContratoRaw || `TCE-${(dataInicio || hojeISO()).slice(0, 7)}-${linha}`
+    ).slice(0, 60);
+
+    const inicioEfetivo = dataInicio || hojeISO();
+    const finalEfetivo = dataFinal || inicioEfetivo;
+    const prazoMeses = Math.min(60, Math.max(0, calcularPrazoMesesContrato(inicioEfetivo, finalEfetivo)));
+    const tipoRaw = pegarCampo(norm, ['tipo', 'tipo_contrato', 'tipocontrato']).toLowerCase();
+    const tipoContrato = tipoRaw.includes('adit')
+      ? 'aditivo'
+      : tipoRaw.includes('renov')
+        ? 'renovacao'
+        : 'inicial';
+    const regimeRaw = pegarCampo(norm, ['regime', 'tipo_remuneracao', 'remuneracao']);
+    const regime = regimeRaw ? normalizarRegimeEstagio(regimeRaw) : 'remunerado';
+    const valorBolsa = arredondar2(
+      Math.max(0, pegarNumero(norm, ['valor_bolsa', 'valorbolsa', 'bolsa'], PARAMETROS_ESTAGIO_PADRAO.valorBolsa))
+    );
+    const valorTransporte = arredondar2(
+      Math.max(
+        0,
+        pegarNumero(
+          norm,
+          ['valor_transporte', 'valortransporte', 'transporte', 'vale_transporte'],
+          PARAMETROS_ESTAGIO_PADRAO.valorTransporte
+        )
+      )
+    );
+    const valorTaxaCiee = arredondar2(
+      Math.max(
+        0,
+        pegarNumero(norm, ['taxa_ciee', 'taxaciee', 'valor_taxa_ciee', 'taxa'], PARAMETROS_ESTAGIO_PADRAO.valorTaxaCiee)
+      )
+    );
+    const seiNup =
+      pegarCampo(norm, ['sei', 'sei_nup', 'seinup', 'processo_sei', 'processo']).slice(0, 60) || undefined;
+
+    const chaveNatural = `${estMatch.id}|${normalizarChave(numeroContrato)}|${dataInicio || ''}`;
+    if (vistosNoArquivo.has(chaveNatural)) {
+      duplicadasNoArquivo++;
+      return;
+    }
+    vistosNoArquivo.add(chaveNatural);
+
+    // Tenta localizar contrato já existente no banco (evita duplicação e corrige números sintéticos TCE-...)
+    let existente =
+      existByNumero.get(`${estMatch.id}|${normalizarChave(numeroContrato)}`) ||
+      (dataInicio && dataFinal ? existByEstPeriodo.get(`${estMatch.id}|${dataInicio}|${dataFinal}`) : undefined);
+    let matchPorChaveFlexivel = false;
+    if (!existente && dataInicio) {
+      const porInicio = existByEstInicio.get(`${estMatch.id}|${dataInicio}`) ?? [];
+      if (porInicio.length === 1) {
+        existente = porInicio[0];
+        matchPorChaveFlexivel = true;
+      }
+    }
+    if (!existente && !dataInicio && numeroContratoRaw) {
+      // Planilha simplificada contendo apenas CPF/Nome + NumeroContrato para preencher contrato único do estagiário
+      const contratosDoEst = existByEstunico.get(estMatch.id) ?? [];
+      if (contratosDoEst.length === 1) {
+        existente = contratosDoEst[0];
+        matchPorChaveFlexivel = true;
+      }
+    }
+
+    const dadosMapeados = limparCamposVazios({
+      estagiarioId: estMatch.id,
+      nome: `${estMatch.nome} — Contrato ${numeroContrato}`,
+      numeroContrato,
+      tipoContrato,
+      dataInicio: dataInicio || (existente ? String(existente.data.dataInicio || hojeISO()) : inicioEfetivo),
+      dataFinal: dataFinal || (existente ? String(existente.data.dataFinal || finalEfetivo) : finalEfetivo),
+      prazoMeses: dataInicio && dataFinal ? prazoMeses : Number(existente?.data.prazoMeses || prazoMeses),
+      valorBolsa,
+      valorTransporte,
+      valorTaxaCiee,
+      regime,
+      ativo: (dataFinal || String(existente?.data.dataFinal || finalEfetivo)) >= hojeISO(),
+      seiNup,
+    });
+
+    const docIdPadrao = idDeterministico('ctr', estMatch.id, numeroContrato, inicioEfetivo);
+
+    if (!existente) {
+      novos++;
+      linhasValidadas.push({
+        linha,
+        valido: true,
+        chaveNatural,
+        docIdDestino: docIdPadrao,
+        acao: 'novo',
+        alteracoes: [],
+        dadosMapeados,
+      });
+      return;
+    }
+
+    if (modo === 'apenas_novos') {
+      identicos++;
+      linhasValidadas.push({
+        linha,
+        valido: true,
+        chaveNatural,
+        docIdDestino: existente.id,
+        acao: 'identico',
+        matchPorChaveFlexivel,
+        alteracoes: [],
+        dadosMapeados,
+      });
+      return;
+    }
+
+    const patch: Record<string, unknown> = {};
+    const alteracoes: DiffCampoImportacao[] = [];
+    const numAtual = String(existente.data.numeroContrato || '').trim();
+    const numAtualEhSintetico = !numAtual || /^TCE-\d{4}-\d{2}-\d+$/i.test(numAtual);
+
+    if (
+      numeroContratoRaw &&
+      numeroContrato !== numAtual &&
+      (modo === 'sobrescrever_tudo' || numAtualEhSintetico)
+    ) {
+      patch.numeroContrato = numeroContrato;
+      alteracoes.push({ campo: 'numeroContrato', antes: numAtual || '—', depois: numeroContrato });
+    }
+    if (dataInicio && dataInicio !== String(existente.data.dataInicio || '') && (modo === 'sobrescrever_tudo' || !existente.data.dataInicio)) {
+      patch.dataInicio = dataInicio;
+      alteracoes.push({ campo: 'dataInicio', antes: String(existente.data.dataInicio || '—'), depois: dataInicio });
+    }
+    if (dataFinal && dataFinal !== String(existente.data.dataFinal || '') && (modo === 'sobrescrever_tudo' || !existente.data.dataFinal)) {
+      patch.dataFinal = dataFinal;
+      patch.prazoMeses = prazoMeses;
+      patch.ativo = dataFinal >= hojeISO();
+      alteracoes.push({ campo: 'dataFinal', antes: String(existente.data.dataFinal || '—'), depois: dataFinal });
+    }
+    if (seiNup && seiNup !== String(existente.data.seiNup || '') && (modo === 'sobrescrever_tudo' || !existente.data.seiNup)) {
+      patch.seiNup = seiNup;
+      alteracoes.push({ campo: 'seiNup', antes: String(existente.data.seiNup || '—'), depois: seiNup });
+    }
+
+    if (Object.keys(patch).length > 0) {
+      atualizar++;
+      linhasValidadas.push({
+        linha,
+        valido: true,
+        chaveNatural,
+        docIdDestino: existente.id,
+        acao: 'atualizar',
+        matchPorChaveFlexivel,
+        alteracoes,
+        dadosMapeados,
+        patchAtualizacao: patch,
+      });
+    } else {
+      identicos++;
+      linhasValidadas.push({
+        linha,
+        valido: true,
+        chaveNatural,
+        docIdDestino: existente.id,
+        acao: 'identico',
+        matchPorChaveFlexivel,
+        alteracoes: [],
+        dadosMapeados,
+      });
+    }
+  });
+
+  const ordemAcao: Record<AcaoLinhaSync, number> = {
+    atualizar: 1,
+    novo: 2,
+    invalido: 3,
+    identico: 4,
+  };
+  const todasLinhas = [...linhasValidadas, ...linhasInvalidas].sort(
+    (a, b) => ordemAcao[a.acao] - ordemAcao[b.acao] || a.linha - b.linha
+  );
+
+  return {
+    destino: 'contratos_estagio',
+    modo,
+    colunasDetectadas,
+    totalLinhas: rows.length,
+    validas: linhasValidadas.length,
+    invalidas: linhasInvalidas.length,
+    duplicadasNoArquivo,
+    novos,
+    atualizar,
+    identicos,
+    duplicatasNoBanco: 0,
+    mudancasStatusConvocacao: 0,
+    linhas: todasLinhas,
+  };
+}
+
 // =============================================================================
 // EXECUTOR EM LOTE COM UPSERT INTELIGENTE E LIMPEZA OPCIONAL DE DUPLICATAS
 // =============================================================================
@@ -2741,7 +3118,12 @@ export async function executarSincronizacaoPlanilha(params: {
   const montarPayloadLimpo = (dadosMapeados: Record<string, unknown>) => {
     const limpo: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(dadosMapeados)) {
-      if ((previa.destino === 'solicitacoes' || previa.destino === 'apenados_documentos') && k === 'nome') {
+      if (
+        (previa.destino === 'solicitacoes' ||
+          previa.destino === 'apenados_documentos' ||
+          previa.destino === 'contratos_estagio') &&
+        k === 'nome'
+      ) {
         continue;
       }
       if (previa.destino === 'apenados_documentos' && k === 'processoJudicial') {
@@ -2863,6 +3245,37 @@ export async function executarSincronizacaoPlanilha(params: {
     }
     if (itensOps.length > 0) {
       await gasBatchUpsert(itensOps);
+    }
+  }
+
+  // Recalcula mesesAcumuladosCnpj dos estagiários afetados após sincronizar contratos_estagio
+  if (previa.destino === 'contratos_estagio' && alvos.length > 0) {
+    const estAfetados = new Set<string>();
+    for (const item of alvos) {
+      const eid = String(item.dadosMapeados.estagiarioId || '').trim();
+      if (eid) estAfetados.add(eid);
+    }
+    if (estAfetados.size > 0) {
+      params.onProgress?.('Recalculando teto acumulado de 24 meses dos estagiários afetados...');
+      const todosContratos = await gasGetCollection<Record<string, unknown>>('contratos_estagio');
+      const somaPorEst = new Map<string, number>();
+      for (const c of todosContratos) {
+        const eid = String(c.estagiarioId || '').trim();
+        if (!eid || !estAfetados.has(eid)) continue;
+        somaPorEst.set(eid, (somaPorEst.get(eid) || 0) + Number(c.prazoMeses || 0));
+      }
+      const estOps: GasBatchOperation[] = Array.from(estAfetados).map((estId) => ({
+        colecao: 'estagiarios',
+        id: estId,
+        record: {
+          mesesAcumuladosCnpj: Math.min(120, arredondar2(somaPorEst.get(estId) || 0)),
+          updatedAt: nowIso,
+        },
+        merge: true,
+      }));
+      if (estOps.length > 0) {
+        await gasBatchUpsert(estOps);
+      }
     }
   }
 

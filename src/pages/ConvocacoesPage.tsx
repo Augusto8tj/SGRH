@@ -15,8 +15,11 @@ import {
   Copy,
   Edit3,
   FileDown,
+  FileEdit,
   FileJson,
   FileText,
+  FolderPlus,
+  GitMerge,
   History,
   Hourglass,
   ListPlus,
@@ -26,10 +29,12 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
   Send,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   UserPlus,
   X,
@@ -54,30 +59,42 @@ import {
   calcularValidadeEdital,
   carregarAgendasSalvas,
   carregarParametrosEdital,
+  carregarTodosLotesSalvos,
   consultarParecerIAConvocacao,
+  consultarParecerIaLoteProcesso,
   efetivarLoteConvocacaoNoSgrh,
+  excluirLoteSalvo,
   extrairDataHoraDeEventoTexto,
   formatarSituacaoComparecimento,
   gerarEmailConvocacao,
   gerarLinkWhatsapp,
   gerarMensagemWhatsappConvocacao,
+  gerarSugestaoLoteParaProcesso,
+  gerarTextoPublicidadePadrao,
   gerarTextoTelegramaConvocacao,
   LABEL_LISTA_CONVOCACAO,
   listarSolicitacoesComItens,
   mapearHorariosOcupadosPorData,
+  mesclarLotesMesmoEdital,
   montarLoteAutomaticoCargo,
+  obterTextoPublicidadeEfetivo,
+  reconstruirItensLote,
   REGRA_ALTERNANCIA_PADRAO,
   removerAgendaEvento,
   salvarAgendaEvento,
+  salvarLoteConvocacao,
   salvarParametrosEdital,
+  serializarItemLote,
   SIGLA_LISTA_CONVOCACAO,
   somarDiasISO,
   type AgendaEventoConvocacao,
   type ItemLoteConvocacao,
   type ListaConvocacao,
+  type LoteConvocacaoSalvo,
   type ParametrosEditalConvocacao,
   type ParecerIAConvocacao,
   type SolicitacaoComItens,
+  type SugestaoLoteProcessoResultado,
 } from '../services/convocacaoEngine.ts';
 import {
   gerarPdfPublicidadeConvocacao,
@@ -298,7 +315,33 @@ export function ConvocacoesPage({
   const [parecerIa, setParecerIa] = useState<ParecerIAConvocacao | null>(null);
   const [erroIa, setErroIa] = useState<string | null>(null);
 
-  // Fila do Lote de Convocação + Agendamento Escalonado + Montagem Automática (1 clique)
+  // Fila do Lote de Convocação + Lotes Salvos por Edital + Agendamento Escalonado
+  const [lotesSalvosTodos, setLotesSalvosTodos] = useState<LoteConvocacaoSalvo[]>(() =>
+    carregarTodosLotesSalvos()
+  );
+  const [loteAtivoId, setLoteAtivoId] = useState<string>(
+    () => `lote_${Date.now().toString(36)}`
+  );
+  const [tituloLoteAtivo, setTituloLoteAtivo] = useState<string>('');
+  const [loteAlteracoesPendentes, setLoteAlteracoesPendentes] = useState<boolean>(false);
+  const editalLoteAnteriorRef = useRef<string>('');
+  const pularResetEditalRef = useRef<boolean>(false);
+
+  // Editor dedicado do Texto de Publicidade por Edital
+  const [modalTextoPubAberto, setModalTextoPubAberto] = useState(false);
+  const [rascunhoTextoPub, setRascunhoTextoPub] = useState('');
+
+  // Modal de Mesclagem de Lotes do mesmo Edital / Dia
+  const [modalMesclarAberto, setModalMesclarAberto] = useState(false);
+  const [idsLotesMesclar, setIdsLotesMesclar] = useState<string[]>([]);
+
+  // Sugestão Automática / IA de Lote ao cadastrar novo Processo
+  const [sugestaoIaProcesso, setSugestaoIaProcesso] =
+    useState<SugestaoLoteProcessoResultado | null>(null);
+  const [carregandoSugestaoIa, setCarregandoSugestaoIa] = useState(false);
+  const [idsSugestaoMarcados, setIdsSugestaoMarcados] = useState<string[]>([]);
+  const [mesclarComLoteAtualAoAprovar, setMesclarComLoteAtualAoAprovar] = useState(false);
+
   const [lote, setLote] = useState<ItemLoteConvocacao[]>([]);
   const [qtdLoteAuto, setQtdLoteAuto] = useState(3);
   const [dataPublicacaoIso, setDataPublicacaoIso] = useState(() => hojeISO());
@@ -704,10 +747,90 @@ export function ConvocacoesPage({
   }, [editalSelecionado, editaisDisponiveis]);
 
   useEffect(() => {
-    if (editalSelecionado) {
-      setParamsEdital(carregarParametrosEdital(editalSelecionado));
+    if (!editalSelecionado) return;
+    setParamsEdital(carregarParametrosEdital(editalSelecionado));
+    const anterior = editalLoteAnteriorRef.current;
+    editalLoteAnteriorRef.current = editalSelecionado;
+    if (pularResetEditalRef.current) {
+      pularResetEditalRef.current = false;
+      return;
+    }
+    if (anterior && anterior !== editalSelecionado) {
+      // Isola lotes estritamente por edital: ao trocar o edital, abre um novo lote limpo para o edital escolhido
+      setLote((prev) => {
+        if (prev.length === 0) return prev;
+        const pertenceAoNovo = prev.every(
+          (i) => i.candidato.editalCodigo.trim().toLowerCase() === editalSelecionado.trim().toLowerCase()
+        );
+        return pertenceAoNovo ? prev : [];
+      });
+      setLoteAtivoId(`lote_${Date.now().toString(36)}`);
+      setTituloLoteAtivo('');
+      setItemFocadoId(null);
+      setLoteEfetivadoInfo(null);
+      setLoteAlteracoesPendentes(false);
     }
   }, [editalSelecionado]);
+
+  // Lotes salvos estritamente do Edital selecionado + opções de mesclagem no mesmo dia/edital
+  const lotesSalvosDoEdital = useMemo(() => {
+    if (!editalSelecionado) return [];
+    const alvo = editalSelecionado.trim().toLowerCase();
+    return lotesSalvosTodos.filter((l) => l.editalCodigo.trim().toLowerCase() === alvo);
+  }, [lotesSalvosTodos, editalSelecionado]);
+
+  const outrosLotesDoMesmoEdital = useMemo(() => {
+    return lotesSalvosDoEdital
+      .filter((l) => l.id !== loteAtivoId && l.itens.length > 0)
+      .sort((a, b) => {
+        const aMesmoDia = a.dataComparecimentoIso === dataComparecimentoIso ? 0 : 1;
+        const bMesmoDia = b.dataComparecimentoIso === dataComparecimentoIso ? 0 : 1;
+        if (aMesmoDia !== bMesmoDia) return aMesmoDia - bMesmoDia;
+        return (b.dataComparecimentoIso || '').localeCompare(a.dataComparecimentoIso || '');
+      });
+  }, [lotesSalvosDoEdital, loteAtivoId, dataComparecimentoIso]);
+
+  const qtdLotesMesmoDiaEdital = useMemo(
+    () => outrosLotesDoMesmoEdital.filter((l) => l.dataComparecimentoIso === dataComparecimentoIso).length,
+    [outrosLotesDoMesmoEdital, dataComparecimentoIso]
+  );
+
+  // Opções de Processos / Pleitos disponíveis para seleção individual por candidato no lote
+  const todosProcessosSelecionaveis = useMemo(() => {
+    const lista: Array<{
+      key: string;
+      solicitacaoId: string;
+      itemSolicitacaoId: string;
+      protocolo: string;
+      seiNup: string;
+      secretaria: string;
+      cargoNome: string;
+      remanescente: number;
+      tipoProvimento?: string;
+      label: string;
+    }> = [];
+    for (const sol of solicitacoes) {
+      if (sol.status === 'arquivada' || !sol.id) continue;
+      for (const it of sol.itens) {
+        if (!it.id) continue;
+        const rem = Math.max(0, it.quantidadeSolicitada - it.quantidadeAtendida);
+        const procNum = sol.seiNup || sol.protocolo;
+        lista.push({
+          key: `${sol.id}::${it.id}`,
+          solicitacaoId: sol.id,
+          itemSolicitacaoId: it.id,
+          protocolo: sol.protocolo,
+          seiNup: procNum,
+          secretaria: sol.secretaria || '',
+          cargoNome: it.cargoNome,
+          remanescente: rem,
+          tipoProvimento: it.tipoProvimento,
+          label: `${procNum} · ${sol.secretaria || 'Secretaria'} · ${it.cargoNome}${rem > 0 ? ` (${rem} rem.)` : ''}`,
+        });
+      }
+    }
+    return lista;
+  }, [solicitacoes]);
 
   // 2. Lista escalável de Cargos do Edital selecionado
   const cargosDoEdital = useMemo(() => {
@@ -1049,36 +1172,55 @@ export function ConvocacoesPage({
     setTipoConvocacaoPadrao(
       encontrado.item.tipoProvimento === 'efetivo' ? 'efetiva' : 'temporaria'
     );
+    if (encontrado.remanescente > 0) {
+      setQtdLoteAuto(Math.max(1, Math.min(50, encontrado.remanescente)));
+    }
 
-    // Tenta selecionar o cargo correspondente no edital atual (ou procura apenas entre editais válidos!)
+    // Prioriza o edital explicitamente vinculado ao processo (se válido) e seleciona o cargo correspondente
     const alvoLower = encontrado.item.cargoNome.trim().toLowerCase();
     const editaisValidosSet = new Set(editaisDisponiveis.map((e) => e.codigo));
-    const matchNoEdital = cargosDoEdital.find((c) => c.nome.trim().toLowerCase() === alvoLower);
-    if (matchNoEdital) {
-      setCargoSelecionado(matchNoEdital.nome);
+    const editalDoProcesso = (encontrado.solicitacao.editalCodigo || '').trim();
+    const matchEditalExplicito = editalDoProcesso
+      ? editaisDisponiveis.find(
+          (e) =>
+            e.codigo.trim().toLowerCase() === editalDoProcesso.toLowerCase() ||
+            e.codigo.toLowerCase().includes(editalDoProcesso.toLowerCase())
+        )
+      : undefined;
+
+    if (matchEditalExplicito) {
+      setEditalSelecionado(matchEditalExplicito.codigo);
+      const edIdx = indiceConcursos?.editais.find((e) => e.codigo === matchEditalExplicito.codigo);
+      const cgIdx = edIdx?.cargos.find((cg) => cg.nome.trim().toLowerCase() === alvoLower);
+      setCargoSelecionado(cgIdx?.nome || encontrado.item.cargoNome);
     } else {
-      const edIndiceMatch = indiceConcursos?.editais.find(
-        (ed) =>
-          editaisValidosSet.has(ed.codigo) &&
-          ed.cargos.some((cg) => cg.nome.trim().toLowerCase() === alvoLower)
-      );
-      if (edIndiceMatch) {
-        const cgMatch = edIndiceMatch.cargos.find(
-          (cg) => cg.nome.trim().toLowerCase() === alvoLower
-        );
-        if (cgMatch) {
-          setEditalSelecionado(edIndiceMatch.codigo);
-          setCargoSelecionado(cgMatch.nome);
-        }
+      const matchNoEdital = cargosDoEdital.find((c) => c.nome.trim().toLowerCase() === alvoLower);
+      if (matchNoEdital) {
+        setCargoSelecionado(matchNoEdital.nome);
       } else {
-        const candOutroEdital = candidatosNoEscopoAno.find(
-          (c) =>
-            editaisValidosSet.has(c.editalCodigo) &&
-            c.cargoNome.trim().toLowerCase() === alvoLower
+        const edIndiceMatch = indiceConcursos?.editais.find(
+          (ed) =>
+            editaisValidosSet.has(ed.codigo) &&
+            ed.cargos.some((cg) => cg.nome.trim().toLowerCase() === alvoLower)
         );
-        if (candOutroEdital) {
-          setEditalSelecionado(candOutroEdital.editalCodigo);
-          setCargoSelecionado(candOutroEdital.cargoNome);
+        if (edIndiceMatch) {
+          const cgMatch = edIndiceMatch.cargos.find(
+            (cg) => cg.nome.trim().toLowerCase() === alvoLower
+          );
+          if (cgMatch) {
+            setEditalSelecionado(edIndiceMatch.codigo);
+            setCargoSelecionado(cgMatch.nome);
+          }
+        } else {
+          const candOutroEdital = candidatosNoEscopoAno.find(
+            (c) =>
+              editaisValidosSet.has(c.editalCodigo) &&
+              c.cargoNome.trim().toLowerCase() === alvoLower
+          );
+          if (candOutroEdital) {
+            setEditalSelecionado(candOutroEdital.editalCodigo);
+            setCargoSelecionado(candOutroEdital.cargoNome);
+          }
         }
       }
     }
@@ -1277,6 +1419,7 @@ export function ConvocacoesPage({
     setLote((prev) => [...prev, novoItem]);
     setItemFocadoId(cand.id);
     setLoteEfetivadoInfo(null);
+    setLoteAlteracoesPendentes(true);
     onNotify(
       'sucesso',
       `${cand.nome} agendado para ${situacaoTexto} (${SIGLA_LISTA_CONVOCACAO[listaUsada]}).`
@@ -1325,6 +1468,7 @@ export function ConvocacoesPage({
     setLote((prev) => [...prev, ...resultado.itensGerados]);
     setItemFocadoId(resultado.itensGerados[0]?.candidato.id ?? null);
     setLoteEfetivadoInfo(null);
+    setLoteAlteracoesPendentes(true);
 
     const partesResumo = [
       resultado.resumoPorLista.ampla > 0 ? `${resultado.resumoPorLista.ampla} A.C.` : null,
@@ -1357,6 +1501,7 @@ export function ConvocacoesPage({
       }
       return next;
     });
+    setLoteAlteracoesPendentes(true);
   }
 
   function handleAtualizarItemLote(
@@ -1379,10 +1524,12 @@ export function ConvocacoesPage({
         return atualizado;
       })
     );
+    setLoteAlteracoesPendentes(true);
   }
 
   function handleRecalcularHorariosLote() {
     if (lote.length === 0) return;
+    setLoteAlteracoesPendentes(true);
     // Considera somente ocupados já gravados no banco para essa data, e distribui o lote sem sobreposição
     const ocupadosBanco = (ocupacaoPorData.get(dataComparecimentoIso) ?? []).filter(
       (s) => s.origem === 'banco'
@@ -1619,6 +1766,364 @@ export function ConvocacoesPage({
     }
   }
 
+  function handleSalvarAlteracoesLote(
+    statusOverride?: 'rascunho' | 'efetivado',
+    silencioso = false,
+    itensOverride?: ItemLoteConvocacao[],
+    metaOverride?: Partial<LoteConvocacaoSalvo>
+  ) {
+    const itensSalvar = itensOverride ?? lote;
+    const editalAlvo = metaOverride?.editalCodigo || editalSelecionado;
+    if (!editalAlvo) {
+      if (!silencioso) onNotify('info', 'Selecione um edital antes de salvar o lote.');
+      return;
+    }
+    if (itensSalvar.length === 0) {
+      if (!silencioso) onNotify('info', 'Adicione ao menos um candidato ao lote antes de salvar.');
+      return;
+    }
+    const existente = lotesSalvosTodos.find((l) => l.id === (metaOverride?.id || loteAtivoId));
+    const dataAlvo = metaOverride?.dataComparecimentoIso || dataComparecimentoIso;
+    const tituloFinal =
+      (metaOverride?.titulo ?? tituloLoteAtivo).trim() ||
+      `Lote ${formatarDataBR(dataAlvo)}${numeroPublicacao ? ` · ${numeroPublicacao}` : ''}`;
+
+    const lotePayload: LoteConvocacaoSalvo = {
+      id: metaOverride?.id || loteAtivoId,
+      editalCodigo: editalAlvo,
+      titulo: tituloFinal,
+      dataComparecimentoIso: dataAlvo,
+      dataPublicacaoIso: metaOverride?.dataPublicacaoIso || dataPublicacaoIso,
+      horaInicial: metaOverride?.horaInicial || horaInicial,
+      intervaloMinutos: metaOverride?.intervaloMinutos ?? intervaloMinutos,
+      numeroPublicacao: metaOverride?.numeroPublicacao ?? numeroPublicacao,
+      secretariaPadrao: metaOverride?.secretariaPadrao ?? secretariaPadrao,
+      seiPadrao: metaOverride?.seiPadrao ?? seiPadrao,
+      tipoConvocacaoPadrao: metaOverride?.tipoConvocacaoPadrao ?? tipoConvocacaoPadrao,
+      status: statusOverride ?? existente?.status ?? 'rascunho',
+      origemSugestaoIa: metaOverride?.origemSugestaoIa ?? existente?.origemSugestaoIa,
+      resumoIa: metaOverride?.resumoIa ?? existente?.resumoIa,
+      mescladoDeIds: metaOverride?.mescladoDeIds ?? existente?.mescladoDeIds,
+      itens: itensSalvar.map(serializarItemLote),
+      criadoEm: existente?.criadoEm || new Date().toISOString(),
+      atualizadoEm: new Date().toISOString(),
+    };
+
+    const listaAtualizada = salvarLoteConvocacao(lotePayload);
+    setLotesSalvosTodos(listaAtualizada);
+    setTituloLoteAtivo(tituloFinal);
+    setLoteAlteracoesPendentes(false);
+    if (!silencioso) {
+      onNotify(
+        'sucesso',
+        `Alterações salvas no lote "${tituloFinal}" (${itensSalvar.length} candidato(s) — ${editalAlvo}).`
+      );
+    }
+  }
+
+  function handleNovoLote() {
+    setLoteAtivoId(`lote_${Date.now().toString(36)}`);
+    setTituloLoteAtivo('');
+    setLote([]);
+    setItemFocadoId(null);
+    setItemLoteEditandoId(null);
+    setLoteEfetivadoInfo(null);
+    setLoteAlteracoesPendentes(false);
+    onNotify('info', `Novo lote em branco iniciado para o edital ${editalSelecionado || 'atual'}.`);
+  }
+
+  async function garantirCandidatosEditalCarregados(editalCod: string): Promise<Candidato[]> {
+    if (!editalCod) return candidatos;
+    if (baseCompletaEmCache) return candidatos;
+    try {
+      const resp = await listarCandidatosPorFiltro({ editalCodigo: editalCod, pageSize: 4000 });
+      const buscados = resp.itens;
+      if (buscados.length === 0) return candidatos;
+      const mapa = new Map<string, Candidato>();
+      for (const c of candidatos) {
+        if (c.id) mapa.set(c.id, c);
+      }
+      for (const c of buscados) {
+        if (c.id) mapa.set(c.id, c);
+      }
+      const combinados = Array.from(mapa.values());
+      setCandidatos(combinados);
+      return combinados;
+    } catch {
+      return candidatos;
+    }
+  }
+
+  async function handleSelecionarLoteSalvo(id: string) {
+    if (!id) return;
+    const alvo = lotesSalvosTodos.find((l) => l.id === id);
+    if (!alvo) return;
+    const idsNecessarios = alvo.itens.map((i) => i.candidatoId);
+    const idsJaEmMemoria = new Set(candidatos.map((c) => c.id).filter(Boolean));
+    const faltaAlgum = idsNecessarios.some((cid) => !idsJaEmMemoria.has(cid));
+    const baseCands = faltaAlgum
+      ? await garantirCandidatosEditalCarregados(alvo.editalCodigo)
+      : candidatos;
+
+    const itensReconst = reconstruirItensLote(alvo, baseCands);
+    setLoteAtivoId(alvo.id);
+    setTituloLoteAtivo(alvo.titulo);
+    setDataComparecimentoIso(alvo.dataComparecimentoIso || dataComparecimentoIso);
+    setDataPublicacaoIso(alvo.dataPublicacaoIso || dataPublicacaoIso);
+    setHoraInicial(alvo.horaInicial || '09:20');
+    setIntervaloMinutos(alvo.intervaloMinutos || 10);
+    setNumeroPublicacao(alvo.numeroPublicacao || '');
+    setSecretariaPadrao(alvo.secretariaPadrao || '');
+    setSeiPadrao(alvo.seiPadrao || '');
+    setTipoConvocacaoPadrao(alvo.tipoConvocacaoPadrao || 'efetiva');
+    setLote(itensReconst);
+    setItemFocadoId(itensReconst[0]?.candidato.id ?? null);
+    setLoteEfetivadoInfo(null);
+    setLoteAlteracoesPendentes(false);
+    onNotify(
+      'info',
+      `Lote "${alvo.titulo}" carregado (${itensReconst.length} candidato(s) · ${formatarDataBR(alvo.dataComparecimentoIso)}).`
+    );
+  }
+
+  function handleExcluirLoteSalvoAtivo() {
+    const existe = lotesSalvosTodos.some((l) => l.id === loteAtivoId);
+    if (!existe) return;
+    const next = excluirLoteSalvo(loteAtivoId);
+    setLotesSalvosTodos(next);
+    handleNovoLote();
+    onNotify('info', 'Lote salvo removido.');
+  }
+
+  function handleAbrirModalMesclarLotes() {
+    const mesmoDiaIds = outrosLotesDoMesmoEdital
+      .filter((l) => l.dataComparecimentoIso === dataComparecimentoIso)
+      .map((l) => l.id);
+    setIdsLotesMesclar(mesmoDiaIds.length > 0 ? mesmoDiaIds : outrosLotesDoMesmoEdital.slice(0, 1).map((l) => l.id));
+    setModalMesclarAberto(true);
+  }
+
+  async function handleConfirmarMesclagemLotes() {
+    if (idsLotesMesclar.length === 0) return;
+    const lotesEscolhidos = outrosLotesDoMesmoEdital.filter((l) => idsLotesMesclar.includes(l.id));
+    if (lotesEscolhidos.length === 0) return;
+
+    const baseCands = await garantirCandidatosEditalCarregados(editalSelecionado);
+    const ocupadosBanco = (ocupacaoPorData.get(dataComparecimentoIso) ?? []).filter(
+      (s) => s.origem === 'banco'
+    );
+    const { itensUnificados, adicionados, idsMesclados } = mesclarLotesMesmoEdital({
+      loteAtualItens: lote,
+      lotesAdicionar: lotesEscolhidos,
+      candidatos: baseCands,
+      dataComparecimentoIso,
+      horaInicial,
+      intervaloMinutos,
+      ocupadosBancoNaData: ocupadosBanco,
+    });
+
+    setLote(itensUnificados);
+    setItemFocadoId(itensUnificados[0]?.candidato.id ?? null);
+    setModalMesclarAberto(false);
+    handleSalvarAlteracoesLote(undefined, true, itensUnificados, {
+      mescladoDeIds: idsMesclados,
+    });
+    onNotify(
+      'sucesso',
+      adicionados > 0
+        ? `Lotes unificados na convocação de ${formatarDataBR(dataComparecimentoIso)}: +${adicionados} candidato(s) adicionados sem conflito de horário (total: ${itensUnificados.length}).`
+        : 'Todos os candidatos dos lotes escolhidos já estavam presentes no lote atual.'
+    );
+  }
+
+  function handleAbrirEditorTextoPublicidade() {
+    setRascunhoTextoPub(obterTextoPublicidadeEfetivo(paramsEdital));
+    setModalTextoPubAberto(true);
+  }
+
+  function handleSalvarTextoPublicidadeEdital() {
+    const limpo = rascunhoTextoPub.trim();
+    handleSalvarParamsEdital({
+      ...paramsEdital,
+      textoPublicidadeOficial: limpo,
+    });
+    setModalTextoPubAberto(false);
+    onNotify(
+      'sucesso',
+      `Texto de publicidade salvo para o edital ${editalSelecionado}. Ele será usado automaticamente no PDF de Publicidade e no Editor de Documentos.`
+    );
+  }
+
+  async function handleProcessoCriadoSugerirLote(solCriada: SolicitacaoComItens) {
+    setCarregandoSugestaoIa(true);
+    try {
+      // Busca as solicitações recém-salvas para garantir IDs definitivos de cada item
+      const solsAtualizadas = await listarSolicitacoesComItens().catch(() => solicitacoes);
+      const solReal =
+        solsAtualizadas.find((s) => s.id === solCriada.id) ||
+        solsAtualizadas.find(
+          (s) => s.protocolo === solCriada.protocolo && s.secretaria === solCriada.secretaria
+        ) ||
+        solCriada;
+      setSolicitacoes(solsAtualizadas);
+
+      const editalAlvo = (solReal.editalCodigo || editalSelecionado || editaisDisponiveis[0]?.codigo || '').trim();
+      const baseCands = await garantirCandidatosEditalCarregados(editalAlvo);
+      const ocupadosBanco = (ocupacaoPorData.get(dataComparecimentoIso) ?? []).filter(
+        (s) => s.origem === 'banco'
+      );
+
+      const baseSugestao = gerarSugestaoLoteParaProcesso({
+        solicitacao: solReal,
+        candidatos: baseCands,
+        editalFallback: editalAlvo,
+        dataComparecimentoIso,
+        horaInicial,
+        intervaloMinutos,
+        ocupadosBancoNaData: ocupadosBanco,
+      });
+
+      const mesmaDataEdital =
+        lote.length > 0 &&
+        editalSelecionado.trim().toLowerCase() === baseSugestao.editalCodigo.trim().toLowerCase();
+      setMesclarComLoteAtualAoAprovar(mesmaDataEdital);
+      setIdsSugestaoMarcados(
+        baseSugestao.itens.map((it) => it.candidato.id || '').filter(Boolean)
+      );
+      setSugestaoIaProcesso({
+        ...baseSugestao,
+        parecerIa: 'Analisando o processo e validando a ordem legal de cotas com a IA...',
+        alertaIa: '',
+        usouIa: false,
+      });
+
+      const parecer = await consultarParecerIaLoteProcesso({
+        solicitacao: solReal,
+        editalCodigo: baseSugestao.editalCodigo,
+        resumoCargos: baseSugestao.resumoCargos,
+        totalSugeridos: baseSugestao.itens.length,
+        dataComparecimentoIso,
+      });
+
+      setSugestaoIaProcesso((prev) =>
+        prev
+          ? {
+              ...prev,
+              parecerIa: parecer.parecerIa,
+              alertaIa: parecer.alertaIa,
+              usouIa: parecer.usouIa,
+            }
+          : null
+      );
+    } catch (err) {
+      onNotify(
+        'erro',
+        err instanceof Error ? err.message : 'Não foi possível gerar a sugestão automática do lote.'
+      );
+    } finally {
+      setCarregandoSugestaoIa(false);
+    }
+  }
+
+  function handleAprovarSugestaoIaLote() {
+    if (!sugestaoIaProcesso) return;
+    const selecionados = sugestaoIaProcesso.itens.filter(
+      (it) => it.candidato.id && idsSugestaoMarcados.includes(it.candidato.id)
+    );
+    if (selecionados.length === 0) {
+      onNotify('info', 'Marque ao menos um candidato sugerido para aprovar o lote.');
+      return;
+    }
+
+    const editalAlvo = sugestaoIaProcesso.editalCodigo || editalSelecionado;
+    const deveMesclar =
+      mesclarComLoteAtualAoAprovar &&
+      lote.length > 0 &&
+      editalSelecionado.trim().toLowerCase() === editalAlvo.trim().toLowerCase();
+
+    let itensFinais: ItemLoteConvocacao[] = selecionados;
+    let idLoteAlvo = loteAtivoId;
+    let tituloFinal = tituloLoteAtivo;
+
+    if (deveMesclar) {
+      const existentes = new Set(lote.map((i) => i.candidato.id).filter(Boolean));
+      const ocupadosBanco = (ocupacaoPorData.get(dataComparecimentoIso) ?? []).filter(
+        (s) => s.origem === 'banco'
+      );
+      const simulados = [
+        ...ocupadosBanco,
+        ...lote.map((i) => ({
+          horaHHMM: i.horaComparecimento,
+          candidatoNome: i.candidato.nome,
+          cargoNome: i.candidato.cargoNome,
+          origem: 'lote' as const,
+        })),
+      ];
+      const novos = selecionados
+        .filter((it) => it.candidato.id && !existentes.has(it.candidato.id))
+        .map((it) => {
+          const horaLivre = calcularProximoHorarioLivre(horaInicial, intervaloMinutos, simulados);
+          simulados.push({
+            horaHHMM: horaLivre,
+            candidatoNome: it.candidato.nome,
+            cargoNome: it.candidato.cargoNome,
+            origem: 'lote',
+          });
+          return {
+            ...it,
+            dataComparecimentoIso,
+            horaComparecimento: horaLivre,
+            situacaoTexto: formatarSituacaoComparecimento(dataComparecimentoIso, horaLivre),
+          };
+        });
+      itensFinais = [...lote, ...novos];
+      tituloFinal =
+        tituloLoteAtivo ||
+        `Convocação ${formatarDataBR(dataComparecimentoIso)} (+ ${sugestaoIaProcesso.solicitacao.protocolo})`;
+    } else {
+      idLoteAlvo = `lote_ia_${Date.now().toString(36)}`;
+      tituloFinal = `Lote ${sugestaoIaProcesso.solicitacao.protocolo} · ${formatarDataBR(dataComparecimentoIso)}`;
+      if (editalAlvo && editalAlvo !== editalSelecionado) {
+        pularResetEditalRef.current = true;
+        setEditalSelecionado(editalAlvo);
+      }
+      setLoteAtivoId(idLoteAlvo);
+    }
+
+    setTituloLoteAtivo(tituloFinal);
+    setSecretariaPadrao(sugestaoIaProcesso.solicitacao.secretaria || secretariaPadrao);
+    setSeiPadrao(
+      sugestaoIaProcesso.solicitacao.seiNup ||
+        sugestaoIaProcesso.solicitacao.protocolo ||
+        seiPadrao
+    );
+    setLote(itensFinais);
+    setItemFocadoId(itensFinais[0]?.candidato.id ?? null);
+    setLoteEfetivadoInfo(null);
+
+    handleSalvarAlteracoesLote('rascunho', true, itensFinais, {
+      id: idLoteAlvo,
+      editalCodigo: editalAlvo,
+      titulo: tituloFinal,
+      secretariaPadrao: sugestaoIaProcesso.solicitacao.secretaria || secretariaPadrao,
+      seiPadrao:
+        sugestaoIaProcesso.solicitacao.seiNup ||
+        sugestaoIaProcesso.solicitacao.protocolo ||
+        seiPadrao,
+      origemSugestaoIa: true,
+      resumoIa: sugestaoIaProcesso.parecerIa,
+    });
+
+    setSugestaoIaProcesso(null);
+    setAbaAtiva('nova');
+    onNotify(
+      'sucesso',
+      deveMesclar
+        ? `Sugestão aprovada e somada ao lote do dia ${formatarDataBR(dataComparecimentoIso)} (${itensFinais.length} candidato(s) no total).`
+        : `Lote sugerido aprovado e salvo como rascunho (${itensFinais.length} candidato(s) para o edital ${editalAlvo}).`
+    );
+  }
+
   async function handleEfetivarLote() {
     if (lote.length === 0 || !editalSelecionado) return;
     setEfetivandoLote(true);
@@ -1631,6 +2136,7 @@ export function ConvocacoesPage({
         numeroPublicacao,
         solicitacoesAtuais: solicitacoes,
       });
+      handleSalvarAlteracoesLote('efetivado', true);
       setLoteEfetivadoInfo({
         documentoId: res.documentoId,
         total: res.totalEfetivados,
@@ -1994,6 +2500,9 @@ export function ConvocacoesPage({
           onAbrirProcessoParaConvocacao={({ solicitacaoId, itemSolicitacaoId }) => {
             handleVincularProcesso(`${solicitacaoId}::${itemSolicitacaoId}`);
             setAbaAtiva('nova');
+          }}
+          onProcessoCriado={(solCriada) => {
+            void handleProcessoCriadoSugerirLote(solCriada);
           }}
           onAbrirCargosVagas={onAbrirCargosVagas}
           onNotify={onNotify}
@@ -2410,7 +2919,7 @@ export function ConvocacoesPage({
                   <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-bold text-slate-900">
-                        1. Escolha o Edital e o Cargo
+                        1. Escolha o Edital, o Cargo e o Processo
                       </h3>
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600 tabular-nums">
                         {cargoAtualInfo?.cargoMeta ? (
@@ -2500,6 +3009,125 @@ export function ConvocacoesPage({
                             );
                           })}
                         </select>
+                      </div>
+
+                      {/* Escolha direta do Processo / Pleito para montar o lote de convocados */}
+                      <div className="md:col-span-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                          <label
+                            htmlFor="conv-processo-principal"
+                            className="text-xs font-semibold text-slate-700 flex items-center gap-1.5"
+                          >
+                            <Building2 className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+                            <span>Processo / Pleito para montar o lote</span>
+                            <span className="font-normal text-slate-500">
+                              ({opcoesProcessosPendentes.length} pendente
+                              {opcoesProcessosPendentes.length === 1 ? '' : 's'})
+                            </span>
+                          </label>
+                          {processoVinculadoAtual && (
+                            <button
+                              type="button"
+                              onClick={() => setProcessoSelecionadoKey('')}
+                              className="text-[11px] font-medium text-slate-500 hover:text-slate-800 hover:underline"
+                            >
+                              Desvincular processo
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <select
+                            id="conv-processo-principal"
+                            value={processoSelecionadoKey}
+                            onChange={(e) => handleVincularProcesso(e.target.value)}
+                            className={`flex-1 min-w-0 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-sm border rounded-lg transition-colors ${
+                              processoVinculadoAtual
+                                ? 'border-blue-300 bg-blue-50/40 text-blue-950 font-medium'
+                                : 'border-slate-300 bg-white text-slate-900'
+                            }`}
+                          >
+                            <option value="">
+                              Sem processo vinculado (convocação avulsa pelo edital/cargo)
+                            </option>
+                            {(() => {
+                              const edNorm = editalSelecionado.trim().toLowerCase();
+                              const cgNorm = cargoSelecionado.trim().toLowerCase();
+                              const doContexto = opcoesProcessosPendentes.filter(
+                                (p) =>
+                                  p.item.cargoNome.trim().toLowerCase() === cgNorm ||
+                                  (p.edital && p.edital.trim().toLowerCase() === edNorm)
+                              );
+                              const outros = opcoesProcessosPendentes.filter(
+                                (p) => !doContexto.includes(p)
+                              );
+                              const renderOption = (p: (typeof opcoesProcessosPendentes)[number]) => (
+                                <option key={p.key} value={p.key}>
+                                  {p.processo}
+                                  {p.memorando ? ` (Memo ${p.memorando})` : ''} ·{' '}
+                                  {p.solicitacao.secretaria} — {p.item.cargoNome} (faltam{' '}
+                                  {p.remanescente} de {p.item.quantidadeSolicitada})
+                                  {p.edital ? ` · ${p.edital}` : ''}
+                                </option>
+                              );
+                              return (
+                                <>
+                                  {doContexto.length > 0 && (
+                                    <optgroup label="Processos compatíveis com o edital / cargo atual">
+                                      {doContexto.map(renderOption)}
+                                    </optgroup>
+                                  )}
+                                  {outros.length > 0 && (
+                                    <optgroup label="Outros processos pendentes">
+                                      {outros.map(renderOption)}
+                                    </optgroup>
+                                  )}
+                                </>
+                              );
+                            })()}
+                          </select>
+
+                          {processoVinculadoAtual && (
+                            <button
+                              type="button"
+                              disabled={carregandoSugestaoIa}
+                              onClick={() =>
+                                void handleProcessoCriadoSugerirLote(
+                                  processoVinculadoAtual.solicitacao
+                                )
+                              }
+                              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                              title="Montar sugestão automática de lote com todos os cargos e vagas remanescentes deste processo"
+                            >
+                              {carregandoSugestaoIa ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              ) : (
+                                <Sparkles className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+                              )}
+                              <span>Montar lote do processo</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {processoVinculadoAtual && (
+                          <p className="text-[11px] text-blue-900 mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+                            <span>
+                              <strong>{processoVinculadoAtual.solicitacao.secretaria}</strong> ·{' '}
+                              {processoVinculadoAtual.processo}
+                            </span>
+                            {processoVinculadoAtual.memorando && (
+                              <span>· Memo {processoVinculadoAtual.memorando}</span>
+                            )}
+                            <span>
+                              · Restam{' '}
+                              <strong>{painelRemanescentes.remProcesso ?? processoVinculadoAtual.remanescente}</strong>{' '}
+                              vaga(s) neste item (
+                              {processoVinculadoAtual.solicitacao.itens.length} cargo
+                              {processoVinculadoAtual.solicitacao.itens.length === 1 ? '' : 's'} no
+                              processo)
+                            </span>
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -3690,11 +4318,14 @@ export function ConvocacoesPage({
                     {/* Cabeçalho do Lote (sempre visível abaixo da barra superior) */}
                     <div className="p-4 border-b border-slate-200 bg-white space-y-2.5 shrink-0">
                       <div className="flex items-start justify-between gap-2">
-                        <div>
+                        <div className="min-w-0">
                           <h3 className="text-sm sm:text-base font-bold text-slate-900">
                             4. Lote &amp; Emissão ({lote.length})
                           </h3>
-                          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                          <p className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
+                            Edital: <strong className="text-slate-800">{editalSelecionado || '—'}</strong>
+                          </p>
+                          <p className="text-xs text-slate-500 tabular-nums">
                             Comparec. {formatarDataBR(dataComparecimentoIso)} · Próx.{' '}
                             <strong className="font-mono text-slate-800">
                               {proximoHorarioLivreAtual}
@@ -3705,7 +4336,7 @@ export function ConvocacoesPage({
                         <button
                           type="button"
                           onClick={() => setGradeLoteAberta((v) => !v)}
-                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg whitespace-nowrap"
+                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg whitespace-nowrap shrink-0"
                         >
                           <CalendarClock className="w-3.5 h-3.5 text-blue-900" />
                           <span>Datas / Padrões</span>
@@ -3715,6 +4346,109 @@ export function ConvocacoesPage({
                             <ChevronDown className="w-3.5 h-3.5" />
                           )}
                         </button>
+                      </div>
+
+                      {/* Gestão de Lotes por Edital: Seleção, Salvar Alterações, Novo Lote, Mesclar e Texto de Publicidade */}
+                      <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 space-y-2">
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            aria-label="Lotes salvos deste edital"
+                            value={lotesSalvosDoEdital.some((l) => l.id === loteAtivoId) ? loteAtivoId : ''}
+                            onChange={(e) => {
+                              if (e.target.value) void handleSelecionarLoteSalvo(e.target.value);
+                            }}
+                            className="flex-1 min-w-0 min-h-[34px] px-2 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                          >
+                            <option value="">
+                              {lotesSalvosDoEdital.length > 0
+                                ? `Lote atual (não salvo) — ${lotesSalvosDoEdital.length} salvo(s) neste edital`
+                                : 'Lote atual (novo rascunho neste edital)'}
+                            </option>
+                            {lotesSalvosDoEdital.map((ls) => (
+                              <option key={ls.id} value={ls.id}>
+                                [{ls.status === 'efetivado' ? 'Efetivado' : 'Rascunho'}]{' '}
+                                {formatarDataBR(ls.dataComparecimentoIso)} — {ls.titulo} ({ls.itens.length})
+                              </option>
+                            ))}
+                          </select>
+                          {lotesSalvosDoEdital.some((l) => l.id === loteAtivoId) && (
+                            <button
+                              type="button"
+                              onClick={handleExcluirLoteSalvoAtivo}
+                              title="Excluir este lote salvo"
+                              aria-label="Excluir lote salvo"
+                              className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:text-red-700 hover:border-red-200"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        <input
+                          type="text"
+                          value={tituloLoteAtivo}
+                          onChange={(e) => {
+                            setTituloLoteAtivo(e.target.value);
+                            setLoteAlteracoesPendentes(true);
+                          }}
+                          placeholder={`Nome do lote (ex: Convocação ${formatarDataBR(dataComparecimentoIso)})`}
+                          className="w-full min-h-[32px] px-2.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
+                        />
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            disabled={lote.length === 0}
+                            onClick={() => handleSalvarAlteracoesLote()}
+                            className={`min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap disabled:opacity-45 ${
+                              loteAlteracoesPendentes && lote.length > 0
+                                ? 'bg-blue-900 text-white border-blue-900 hover:bg-blue-800'
+                                : 'bg-white text-blue-900 border-blue-200 hover:bg-blue-50'
+                            }`}
+                          >
+                            <Save className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">
+                              {loteAlteracoesPendentes ? 'Salvar alterações*' : 'Salvar alterações'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleNovoLote}
+                            className="min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-md transition-colors whitespace-nowrap"
+                          >
+                            <FolderPlus className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                            <span className="truncate">Novo lote</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleAbrirEditorTextoPublicidade}
+                            className="col-span-2 min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-medium text-indigo-950 bg-indigo-50/80 border border-indigo-200 hover:bg-indigo-100 rounded-md transition-colors"
+                          >
+                            <FileEdit className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                            <span className="truncate">
+                              Alterar texto de publicidade deste edital
+                              {paramsEdital.textoPublicidadeOficial?.trim() ? ' (Personalizado)' : ''}
+                            </span>
+                          </button>
+
+                          {outrosLotesDoMesmoEdital.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleAbrirModalMesclarLotes}
+                              className="col-span-2 min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-amber-950 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md transition-colors"
+                            >
+                              <GitMerge className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                              <span className="truncate">
+                                Unir com outro lote do mesmo edital
+                                {qtdLotesMesmoDiaEdital > 0
+                                  ? ` (${qtdLotesMesmoDiaEdital} no mesmo dia!)`
+                                  : ` (${outrosLotesDoMesmoEdital.length})`}
+                              </span>
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {/* Ação principal única + ações secundárias organizadas */}
@@ -3740,7 +4474,32 @@ export function ConvocacoesPage({
                             <button
                               type="button"
                               disabled={gerandoPdfPublicidade}
-                              onClick={() => void handleBaixarPdfPublicidade()}
+                              onClick={() => {
+                                if (onAbrirCentralDocumentos) {
+                                  handleSalvarAlteracoesLote(undefined, true);
+                                  onAbrirCentralDocumentos({
+                                    aba: 'estudio',
+                                    categoria: 'convocacao_memorandos',
+                                    formId: 'publicidade_convocacao_lote',
+                                    loteCandidatoIds: lote
+                                      .map((i) => i.candidato.id || '')
+                                      .filter(Boolean),
+                                    dataComparecimentoIso,
+                                    editalCodigo: editalSelecionado || undefined,
+                                    seiNup: seiPadrao || lote[0]?.seiNup || undefined,
+                                    secretaria:
+                                      secretariaPadrao || lote[0]?.secretariaDestino || undefined,
+                                    numeroDocumento: numeroPublicacao || undefined,
+                                    origemLabel: `Publicidade de Convocação — ${
+                                      tituloLoteAtivo.trim() ||
+                                      `Lote ${formatarDataBR(dataComparecimentoIso)}`
+                                    }`,
+                                    nonce: Date.now(),
+                                  });
+                                } else {
+                                  void handleBaixarPdfPublicidade();
+                                }
+                              }}
                               className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg whitespace-nowrap"
                             >
                               {gerandoPdfPublicidade ? (
@@ -4263,6 +5022,86 @@ export function ConvocacoesPage({
                                   </span>
                                 </div>
 
+                                {/* Seletor direto de Processo / Pleito individual para este candidato */}
+                                {todosProcessosSelecionaveis.length > 0 && (
+                                  <div
+                                    className="pt-0.5"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <select
+                                      aria-label={`Processo para ${item.candidato.nome}`}
+                                      value={
+                                        item.solicitacaoId && item.itemSolicitacaoId
+                                          ? `${item.solicitacaoId}::${item.itemSolicitacaoId}`
+                                          : ''
+                                      }
+                                      onChange={(e) => {
+                                        if (!item.candidato.id) return;
+                                        const val = e.target.value;
+                                        if (!val) {
+                                          handleAtualizarItemLote(item.candidato.id, {
+                                            solicitacaoId: undefined,
+                                            itemSolicitacaoId: undefined,
+                                          });
+                                          return;
+                                        }
+                                        const escolhido = todosProcessosSelecionaveis.find(
+                                          (p) => p.key === val
+                                        );
+                                        if (!escolhido) return;
+                                        handleAtualizarItemLote(item.candidato.id, {
+                                          solicitacaoId: escolhido.solicitacaoId,
+                                          itemSolicitacaoId: escolhido.itemSolicitacaoId,
+                                          seiNup: escolhido.seiNup,
+                                          secretariaDestino:
+                                            escolhido.secretaria || item.secretariaDestino,
+                                          tipoConvocacao:
+                                            escolhido.tipoProvimento === 'temporario' ||
+                                            escolhido.tipoProvimento === 'processo_seletivo'
+                                              ? 'temporaria'
+                                              : 'efetiva',
+                                        });
+                                      }}
+                                      className="w-full min-h-[30px] px-2 text-[11px] border border-slate-200 rounded-md bg-slate-50/90 text-slate-700 hover:border-blue-300 focus:bg-white focus:border-blue-500 outline-none"
+                                    >
+                                      <option value="">Processo: Sem vínculo direto</option>
+                                      {(() => {
+                                        const cargoNorm = item.candidato.cargoNome
+                                          .trim()
+                                          .toLowerCase();
+                                        const doCargo = todosProcessosSelecionaveis.filter(
+                                          (p) => p.cargoNome.trim().toLowerCase() === cargoNorm
+                                        );
+                                        const outros = todosProcessosSelecionaveis.filter(
+                                          (p) => p.cargoNome.trim().toLowerCase() !== cargoNorm
+                                        );
+                                        return (
+                                          <>
+                                            {doCargo.length > 0 && (
+                                              <optgroup label="Processos deste cargo">
+                                                {doCargo.map((p) => (
+                                                  <option key={p.key} value={p.key}>
+                                                    {p.label}
+                                                  </option>
+                                                ))}
+                                              </optgroup>
+                                            )}
+                                            {outros.length > 0 && (
+                                              <optgroup label="Outros processos abertos">
+                                                {outros.map((p) => (
+                                                  <option key={p.key} value={p.key}>
+                                                    {p.label}
+                                                  </option>
+                                                ))}
+                                              </optgroup>
+                                            )}
+                                          </>
+                                        );
+                                      })()}
+                                    </select>
+                                  </div>
+                                )}
+
                                 {/* Edição rápida inline do item do lote */}
                                 {editando && (
                                   <div
@@ -4487,6 +5326,376 @@ export function ConvocacoesPage({
         candidato={candFotoViewer}
         onClose={() => setCandFotoViewer(null)}
       />
+
+      {/* MODAL: ALTERAR TEXTO DE PUBLICIDADE DE CONVOCAÇÃO POR EDITAL */}
+      {modalTextoPubAberto && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setModalTextoPubAberto(false)}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <FileEdit className="w-4 h-4 text-indigo-700 shrink-0" />
+                  <span>Texto de Publicidade de Convocação do Edital</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 truncate">
+                  Salvo exclusivamente para: <strong className="text-slate-800">{editalSelecionado}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalTextoPubAberto(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Este texto é inserido na abertura do documento oficial de <strong>Publicidade de Convocação</strong> (tanto no PDF gerado aqui quanto no Editor de Documentos) sempre que este edital for utilizado.
+              </p>
+              <textarea
+                rows={7}
+                value={rascunhoTextoPub}
+                onChange={(e) => setRascunhoTextoPub(e.target.value)}
+                className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 leading-relaxed"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setRascunhoTextoPub(gerarTextoPublicidadePadrao(paramsEdital))}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Restaurar texto padrão do edital</span>
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalTextoPubAberto(false)}
+                    className="px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSalvarTextoPublicidadeEdital}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Salvar texto para este edital</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: UNIR / MESCLAR LOTES DO MESMO EDITAL NA MESMA CONVOCAÇÃO DO DIA */}
+      {modalMesclarAberto && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setModalMesclarAberto(false)}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <GitMerge className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>Unir Lotes na Convocação de {formatarDataBR(dataComparecimentoIso)}</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Somente lotes do mesmo edital ({editalSelecionado}) podem compor a mesma convocação.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalMesclarAberto(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 max-h-[60vh] overflow-y-auto">
+              {outrosLotesDoMesmoEdital.map((ls) => {
+                const marcado = idsLotesMesclar.includes(ls.id);
+                const mesmoDia = ls.dataComparecimentoIso === dataComparecimentoIso;
+                return (
+                  <label
+                    key={ls.id}
+                    className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
+                      marcado
+                        ? 'bg-amber-50/70 border-amber-300'
+                        : 'bg-white border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={marcado}
+                      onChange={() =>
+                        setIdsLotesMesclar((prev) =>
+                          prev.includes(ls.id) ? prev.filter((x) => x !== ls.id) : [...prev, ls.id]
+                        )
+                      }
+                      className="mt-0.5 rounded border-slate-300 text-amber-700 focus:ring-amber-500"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-slate-900 truncate">{ls.titulo}</p>
+                        {mesmoDia && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 whitespace-nowrap">
+                            Mesmo dia
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+                        Data: {formatarDataBR(ls.dataComparecimentoIso)} · {ls.itens.length} candidato(s) ·{' '}
+                        {ls.status === 'efetivado' ? 'Efetivado' : 'Rascunho'}
+                      </p>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setModalMesclarAberto(false)}
+                className="px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-200/70 rounded-lg"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={idsLotesMesclar.length === 0}
+                onClick={() => void handleConfirmarMesclagemLotes()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-45 rounded-lg"
+              >
+                <GitMerge className="w-3.5 h-3.5" />
+                <span>Unificar {idsLotesMesclar.length} lote(s) sem conflito</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: SUGESTÃO AUTOMÁTICA / IA DE LOTE AO CADASTRAR PROCESSO */}
+      {sugestaoIaProcesso && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setSugestaoIaProcesso(null)}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 bg-gradient-to-r from-blue-950 to-indigo-900 text-white flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
+                  <span>Sugestão Inteligente de Lote — Processo {sugestaoIaProcesso.solicitacao.protocolo}</span>
+                </h3>
+                <p className="text-xs text-blue-100 mt-0.5">
+                  Edital: <strong>{sugestaoIaProcesso.editalCodigo || 'Não definido'}</strong> · Secretaria:{' '}
+                  <strong>{sugestaoIaProcesso.solicitacao.secretaria || '—'}</strong> · Comparecimento:{' '}
+                  <strong>{formatarDataBR(dataComparecimentoIso)}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSugestaoIaProcesso(null)}
+                className="p-1.5 text-blue-200 hover:text-white rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 flex-1">
+              {/* Parecer da IA */}
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-indigo-950">
+                  {carregandoSugestaoIa ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-700" />
+                  ) : (
+                    <Bot className="w-3.5 h-3.5 text-indigo-700" />
+                  )}
+                  <span>
+                    {sugestaoIaProcesso.usouIa
+                      ? 'Parecer da IA sobre o Lote Sugerido'
+                      : 'Análise Automática de Alternância & Cotas'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  {sugestaoIaProcesso.parecerIa}
+                </p>
+                {sugestaoIaProcesso.alertaIa && (
+                  <p className="text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5 flex items-start gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                    <span>{sugestaoIaProcesso.alertaIa}</span>
+                  </p>
+                )}
+              </div>
+
+              {/* Resumo por Cargo */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {sugestaoIaProcesso.resumoCargos.map((rc) => (
+                  <div
+                    key={rc.cargoNome}
+                    className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 truncate">{rc.cargoNome}</p>
+                      <p className="text-[11px] text-slate-600">{rc.listasResumo}</p>
+                    </div>
+                    <div className="text-right shrink-0 tabular-nums">
+                      <span className="font-bold text-blue-900">
+                        {rc.sugeridos}/{rc.solicitadas}
+                      </span>
+                      <p className="text-[10px] text-slate-500">vagas</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Lista de Candidatos Sugeridos para Aprovação */}
+              {sugestaoIaProcesso.itens.length === 0 ? (
+                <div className="p-5 rounded-lg border border-amber-200 bg-amber-50 text-center space-y-1">
+                  <p className="text-sm font-semibold text-amber-950">
+                    Nenhum candidato disponível foi encontrado automaticamente neste edital.
+                  </p>
+                  <p className="text-xs text-amber-800">
+                    Verifique se o edital informado no processo possui candidatos habilitados para os cargos cadastrados.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-800">
+                      Candidatos sugeridos ({idsSugestaoMarcados.length} de {sugestaoIaProcesso.itens.length} selecionados)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setIdsSugestaoMarcados(
+                            sugestaoIaProcesso.itens.map((i) => i.candidato.id || '').filter(Boolean)
+                          )
+                        }
+                        className="text-[11px] font-semibold text-blue-900 hover:underline"
+                      >
+                        Marcar todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIdsSugestaoMarcados([])}
+                        className="text-[11px] font-medium text-slate-500 hover:underline"
+                      >
+                        Desmarcar
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-60 overflow-y-auto">
+                    {sugestaoIaProcesso.itens.map((it) => {
+                      const cid = it.candidato.id || '';
+                      const checked = idsSugestaoMarcados.includes(cid);
+                      const pos =
+                        it.listaUsada === 'cota_racial'
+                          ? it.candidato.posicaoCotaRacial
+                          : it.listaUsada === 'pcd'
+                            ? it.candidato.posicaoPcd
+                            : it.candidato.posicaoAmpla;
+                      return (
+                        <label
+                          key={cid}
+                          className={`flex items-center gap-3 px-3 py-2.5 text-xs cursor-pointer transition-colors ${
+                            checked ? 'bg-blue-50/60' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setIdsSugestaoMarcados((prev) =>
+                                prev.includes(cid)
+                                  ? prev.filter((x) => x !== cid)
+                                  : [...prev, cid]
+                              )
+                            }
+                            className="rounded border-slate-300 text-blue-900 focus:ring-blue-500"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="font-bold text-slate-900 truncate">{it.candidato.nome}</p>
+                            <p className="text-[11px] text-slate-600 truncate">
+                              {it.candidato.cargoNome} · {SIGLA_LISTA_CONVOCACAO[it.listaUsada]}{' '}
+                              {pos ?? '-'}º
+                            </p>
+                          </div>
+                          <span className="font-mono text-[11px] font-semibold text-blue-900 tabular-nums shrink-0">
+                            {it.horaComparecimento}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {lote.length > 0 &&
+                editalSelecionado.trim().toLowerCase() ===
+                  sugestaoIaProcesso.editalCodigo.trim().toLowerCase() && (
+                  <label className="flex items-center gap-2.5 p-3 rounded-lg border border-amber-200 bg-amber-50/70 text-xs text-amber-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={mesclarComLoteAtualAoAprovar}
+                      onChange={(e) => setMesclarComLoteAtualAoAprovar(e.target.checked)}
+                      className="rounded border-amber-400 text-amber-700 focus:ring-amber-500"
+                    />
+                    <span>
+                      <strong>Somar ao lote atual do dia {formatarDataBR(dataComparecimentoIso)}</strong>{' '}
+                      (mesmo edital, mantendo os {lote.length} candidato(s) já no lote e evitando conflito de horário).
+                    </span>
+                  </label>
+                )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setSugestaoIaProcesso(null)}
+                className="px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-200/70 rounded-lg"
+              >
+                Decidir depois
+              </button>
+              {sugestaoIaProcesso.itens.length > 0 && (
+                <button
+                  type="button"
+                  disabled={idsSugestaoMarcados.length === 0}
+                  onClick={handleAprovarSugestaoIaLote}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 rounded-lg"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>
+                    Aprovar e Carregar {idsSugestaoMarcados.length} Candidato(s) no Lote
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

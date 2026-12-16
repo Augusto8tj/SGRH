@@ -60,6 +60,7 @@ import {
   KITS_ZIP_PMRC,
   type PmrcZipKitId,
 } from '../services/pmrcFormsCatalog.ts';
+import { carregarParametrosEdital } from '../services/convocacaoEngine.ts';
 import {
   converterObjectUrlParaDataUrl,
   criarCamposPadraoPmrc,
@@ -248,7 +249,14 @@ export function DocumentStudioPanel({
       }
     }
 
-    if (initialIntent.candidatoId) {
+    if (initialIntent.loteCandidatoIds && initialIntent.loteCandidatoIds.length > 0) {
+      setLoteCandidatoIds(initialIntent.loteCandidatoIds);
+      const idsAtuais = new Set(candidatos.map((c) => c.id).filter(Boolean));
+      const faltaCarregar = initialIntent.loteCandidatoIds.some((id) => !idsAtuais.has(id));
+      if (faltaCarregar) {
+        void handleCarregarBaseCompletaCandidatos();
+      }
+    } else if (initialIntent.candidatoId) {
       setCandidatoId(initialIntent.candidatoId);
       setLoteCandidatoIds((prev) =>
         prev.includes(initialIntent.candidatoId!) ? prev : [initialIntent.candidatoId!, ...prev]
@@ -283,7 +291,16 @@ export function DocumentStudioPanel({
       }));
     }
 
-    if (initialIntent.seiNup || initialIntent.secretaria || initialIntent.numeroDocumento) {
+    if (
+      initialIntent.seiNup ||
+      initialIntent.secretaria ||
+      initialIntent.numeroDocumento ||
+      initialIntent.dataComparecimentoIso ||
+      initialIntent.editalCodigo
+    ) {
+      const paramsEd = initialIntent.editalCodigo
+        ? carregarParametrosEdital(initialIntent.editalCodigo)
+        : null;
       setCustom((prev) => ({
         ...prev,
         seiNup: initialIntent.seiNup ?? prev.seiNup,
@@ -293,6 +310,18 @@ export function DocumentStudioPanel({
             ? initialIntent.secretaria
             : prev.filtroSecretariaEstagio,
         numeroDocumento: initialIntent.numeroDocumento ?? prev.numeroDocumento,
+        dataComparecimentoIso:
+          initialIntent.dataComparecimentoIso ?? prev.dataComparecimentoIso,
+        ...(paramsEd
+          ? {
+              decretoHomologacao: paramsEd.decretoHomologacao,
+              portariaPrazo: paramsEd.portariaPrazo,
+              prazoDiasTexto: paramsEd.prazoDiasTexto,
+              prefeitoNome: paramsEd.prefeitoNome,
+              prefeitoCargo: paramsEd.prefeitoCargo,
+              prefeitoMatricula: paramsEd.prefeitoMatricula,
+            }
+          : {}),
       }));
     }
 

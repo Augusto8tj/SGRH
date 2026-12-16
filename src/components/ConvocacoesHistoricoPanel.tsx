@@ -1193,6 +1193,7 @@ interface ProcessosSecretariaPanelProps {
     cargoNome: string;
   }) => void;
   onAbrirCargosVagas?: () => void;
+  onProcessoCriado?: (solicitacaoCriada: SolicitacaoComItens) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
 }
 
@@ -1310,6 +1311,7 @@ export function ProcessosSecretariaPanel({
   onReload,
   onAbrirProcessoParaConvocacao,
   onAbrirCargosVagas,
+  onProcessoCriado,
   onNotify,
 }: ProcessosSecretariaPanelProps) {
   // Localizador e filtros combináveis
@@ -1859,25 +1861,28 @@ export function ProcessosSecretariaPanel({
 
     setSalvandoNovo(true);
     try {
-      await salvarSolicitacaoComItens({
-        cabecalho: {
-          protocolo: novoProtocolo.trim(),
-          seiNup: novoSei.trim() || novoProtocolo.trim(),
-          memorando: memoTrim || undefined,
-          editalCodigo: editalTrim || undefined,
-          secretaria: novaSecretaria.trim(),
-          solicitante: novoSolicitante.trim() || undefined,
-          justificativa: justificativaComposta || undefined,
-          dataSolicitacao: hojeISO(),
-          status: novoStatusInicial,
-        },
-        itens: itensFinais.map((it) => ({
-          cargoId: it.cargoId,
-          cargoNome: it.cargoNome,
-          quantidadeSolicitada: it.quantidadeSolicitada,
-          quantidadeAtendida: 0,
-          tipoProvimento: it.tipoProvimento,
-        })),
+      const dataSolHoje = hojeISO();
+      const cabecalhoNovo = {
+        protocolo: novoProtocolo.trim(),
+        seiNup: novoSei.trim() || novoProtocolo.trim(),
+        memorando: memoTrim || undefined,
+        editalCodigo: editalTrim || undefined,
+        secretaria: novaSecretaria.trim(),
+        solicitante: novoSolicitante.trim() || undefined,
+        justificativa: justificativaComposta || undefined,
+        dataSolicitacao: dataSolHoje,
+        status: novoStatusInicial,
+      };
+      const itensNovosPayload = itensFinais.map((it) => ({
+        cargoId: it.cargoId,
+        cargoNome: it.cargoNome,
+        quantidadeSolicitada: it.quantidadeSolicitada,
+        quantidadeAtendida: 0,
+        tipoProvimento: it.tipoProvimento,
+      }));
+      const novoSolId = await salvarSolicitacaoComItens({
+        cabecalho: cabecalhoNovo,
+        itens: itensNovosPayload,
       });
       setNovoProtocolo('');
       setNovoSei('');
@@ -1894,9 +1899,29 @@ export function ProcessosSecretariaPanel({
       setMostrarFormNovo(false);
       onNotify(
         'sucesso',
-        `Processo/Pleito registrado com ${itensFinais.length} cargo(s) e pronto para convocações.`
+        `Processo/Pleito registrado com ${itensFinais.length} cargo(s). Gerando sugestão inteligente de lote...`
       );
       await onReload();
+      if (onProcessoCriado) {
+        const agoraFallback = new Date().toISOString();
+        const solCriadaFallback: SolicitacaoComItens = {
+          id: novoSolId,
+          ...cabecalhoNovo,
+          createdBy: '',
+          createdAt: agoraFallback,
+          updatedAt: agoraFallback,
+          totalSolicitado: itensNovosPayload.reduce((acc, i) => acc + i.quantidadeSolicitada, 0),
+          itens: itensNovosPayload.map((it, idx) => ({
+            ...it,
+            id: `temp_${idx}`,
+            solicitacaoId: novoSolId,
+            createdBy: '',
+            createdAt: agoraFallback,
+            updatedAt: agoraFallback,
+          })),
+        };
+        onProcessoCriado(solCriadaFallback);
+      }
     } catch (err) {
       onNotify(
         'erro',

@@ -75,6 +75,8 @@ export interface ParametrosEditalConvocacao {
   cepPrefeitura: string;
   enderecoPrefeituraCurto: string;
   regraAlternancia: RegraAlternanciaEdital;
+  /** Texto oficial de publicidade salvo por edital (personalizável com botão específico) */
+  textoPublicidadeOficial?: string;
 }
 
 export interface AgendaEventoConvocacao {
@@ -240,6 +242,15 @@ export function carregarParametrosEdital(editalCodigo: string): ParametrosEdital
   }
 }
 
+export function gerarTextoPublicidadePadrao(editalParams: ParametrosEditalConvocacao): string {
+  return `O Prefeito Municipal de Rio Claro, RJ, no uso de suas atribuições legais, torna público que, nesta data, estão sendo convocados os candidatos listados a seguir para comparecerem ao Departamento de Recursos Humanos, na sede da Prefeitura Municipal de Rio Claro, conforme dispõe o Edital ${editalParams.numeroEditalCurto}, obedecendo estritamente a ordem de classificação final do Concurso Público homologado através do Decreto ${editalParams.decretoHomologacao}. As convocações estão sendo realizadas através de publicação no Diário Oficial do Município, no site oficial da Prefeitura e também telegramas com aviso de recebimento, onde constam a data e o horário para comparecimento no prazo máximo de ${editalParams.prazoDiasTexto} dias, conforme Portaria ${editalParams.portariaPrazo}. O não comparecimento quando convocado implicará na exclusão e desclassificação do candidato, conforme ${editalParams.capituloItemDesclassificacao} do Edital.`;
+}
+
+export function obterTextoPublicidadeEfetivo(editalParams: ParametrosEditalConvocacao): string {
+  const custom = (editalParams.textoPublicidadeOficial || '').trim();
+  return custom || gerarTextoPublicidadePadrao(editalParams);
+}
+
 export function salvarParametrosEdital(
   editalCodigo: string,
   params: ParametrosEditalConvocacao
@@ -250,6 +261,7 @@ export function salvarParametrosEdital(
     const all = raw ? (JSON.parse(raw) as Record<string, ParametrosEditalConvocacao>) : {};
     all[editalCodigo] = params;
     window.localStorage.setItem(STORAGE_KEY_PARAMS, JSON.stringify(all));
+    window.dispatchEvent(new CustomEvent('sgrh:edital-params-updated', { detail: { editalCodigo } }));
   } catch {
     // falha silenciosa em armazenamento local
   }
@@ -2681,5 +2693,576 @@ export async function registrarConferenciaConsultasAdmissao(params: {
     resumo: `Conferência de consultas admissionais (${candidato.nome}): ${itens.join(', ') || obsExtra}`,
   });
 }
+
+// =============================================================================
+// 11. GESTÃO DE LOTES POR EDITAL, MESCLAGEM DO MESMO DIA & SUGESTÃO IA POR PROCESSO
+// =============================================================================
+
+const STORAGE_KEY_LOTES_EDITAL = 'sgrh_pmrc_lotes_convocacao_edital_v1';
+
+export interface ItemLoteSalvo {
+  candidatoId: string;
+  candidatoNome: string;
+  cargoNome: string;
+  editalCodigo: string;
+  listaUsada: ListaConvocacao;
+  posicaoAmpla?: number;
+  posicaoCotaRacial?: number;
+  posicaoPcd?: number;
+  dataComparecimentoIso: string;
+  horaComparecimento: string;
+  situacaoTexto: string;
+  secretariaDestino: string;
+  seiNup: string;
+  tipoConvocacao: Exclude<TipoConvocacao, 'nao_convocado'>;
+  solicitacaoId?: string;
+  itemSolicitacaoId?: string;
+}
+
+export interface LoteConvocacaoSalvo {
+  id: string;
+  editalCodigo: string;
+  titulo: string;
+  dataComparecimentoIso: string;
+  dataPublicacaoIso: string;
+  horaInicial: string;
+  intervaloMinutos: number;
+  numeroPublicacao: string;
+  secretariaPadrao: string;
+  seiPadrao: string;
+  tipoConvocacaoPadrao: Exclude<TipoConvocacao, 'nao_convocado'>;
+  status: 'rascunho' | 'efetivado';
+  origemSugestaoIa?: boolean;
+  resumoIa?: string;
+  mescladoDeIds?: string[];
+  itens: ItemLoteSalvo[];
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+export function serializarItemLote(item: ItemLoteConvocacao): ItemLoteSalvo {
+  return {
+    candidatoId: item.candidato.id || '',
+    candidatoNome: item.candidato.nome,
+    cargoNome: item.candidato.cargoNome,
+    editalCodigo: item.candidato.editalCodigo,
+    listaUsada: item.listaUsada,
+    posicaoAmpla: item.candidato.posicaoAmpla,
+    posicaoCotaRacial: item.candidato.posicaoCotaRacial,
+    posicaoPcd: item.candidato.posicaoPcd,
+    dataComparecimentoIso: item.dataComparecimentoIso,
+    horaComparecimento: item.horaComparecimento,
+    situacaoTexto: item.situacaoTexto,
+    secretariaDestino: item.secretariaDestino,
+    seiNup: item.seiNup,
+    tipoConvocacao: item.tipoConvocacao,
+    solicitacaoId: item.solicitacaoId,
+    itemSolicitacaoId: item.itemSolicitacaoId,
+  };
+}
+
+export function reconstruirItensLote(
+  loteSalvo: LoteConvocacaoSalvo,
+  candidatos: Candidato[]
+): ItemLoteConvocacao[] {
+  const byId = new Map<string, Candidato>();
+  for (const c of candidatos) {
+    if (c.id) byId.set(c.id, c);
+  }
+  const result: ItemLoteConvocacao[] = [];
+  for (const raw of loteSalvo.itens) {
+    const cand = byId.get(raw.candidatoId);
+    if (!cand) continue;
+    result.push({
+      candidato: cand,
+      listaUsada: raw.listaUsada,
+      dataComparecimentoIso: raw.dataComparecimentoIso || loteSalvo.dataComparecimentoIso,
+      horaComparecimento: raw.horaComparecimento || loteSalvo.horaInicial,
+      situacaoTexto:
+        raw.situacaoTexto ||
+        formatarSituacaoComparecimento(
+          raw.dataComparecimentoIso || loteSalvo.dataComparecimentoIso,
+          raw.horaComparecimento || loteSalvo.horaInicial
+        ),
+      secretariaDestino: raw.secretariaDestino || loteSalvo.secretariaPadrao,
+      seiNup: raw.seiNup || loteSalvo.seiPadrao,
+      tipoConvocacao: raw.tipoConvocacao || loteSalvo.tipoConvocacaoPadrao,
+      solicitacaoId: raw.solicitacaoId,
+      itemSolicitacaoId: raw.itemSolicitacaoId,
+    });
+  }
+  return result;
+}
+
+export function carregarTodosLotesSalvos(): LoteConvocacaoSalvo[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY_LOTES_EDITAL);
+    if (!raw) return [];
+    const arr = JSON.parse(raw) as LoteConvocacaoSalvo[];
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter((l) => l && typeof l.id === 'string' && typeof l.editalCodigo === 'string')
+      .sort((a, b) => (b.atualizadoEm || '').localeCompare(a.atualizadoEm || ''));
+  } catch {
+    return [];
+  }
+}
+
+export function carregarLotesSalvosPorEdital(editalCodigo: string): LoteConvocacaoSalvo[] {
+  if (!editalCodigo) return [];
+  const alvo = editalCodigo.trim().toLowerCase();
+  return carregarTodosLotesSalvos().filter((l) => l.editalCodigo.trim().toLowerCase() === alvo);
+}
+
+export function salvarLoteConvocacao(lote: LoteConvocacaoSalvo): LoteConvocacaoSalvo[] {
+  if (typeof window === 'undefined') return [];
+  const todos = carregarTodosLotesSalvos();
+  const atualizado: LoteConvocacaoSalvo = {
+    ...lote,
+    atualizadoEm: new Date().toISOString(),
+    criadoEm: lote.criadoEm || new Date().toISOString(),
+  };
+  const next = [atualizado, ...todos.filter((t) => t.id !== atualizado.id)].slice(0, 120);
+  try {
+    window.localStorage.setItem(STORAGE_KEY_LOTES_EDITAL, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent('sgrh:lotes-updated'));
+  } catch {
+    // falha silenciosa
+  }
+  return next;
+}
+
+export function excluirLoteSalvo(loteId: string): LoteConvocacaoSalvo[] {
+  if (typeof window === 'undefined') return [];
+  const next = carregarTodosLotesSalvos().filter((t) => t.id !== loteId);
+  try {
+    window.localStorage.setItem(STORAGE_KEY_LOTES_EDITAL, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent('sgrh:lotes-updated'));
+  } catch {
+    // falha silenciosa
+  }
+  return next;
+}
+
+export function mesclarLotesMesmoEdital(params: {
+  loteAtualItens: ItemLoteConvocacao[];
+  lotesAdicionar: LoteConvocacaoSalvo[];
+  candidatos: Candidato[];
+  dataComparecimentoIso: string;
+  horaInicial: string;
+  intervaloMinutos: number;
+  ocupadosBancoNaData: HorarioOcupadoSlot[];
+}): { itensUnificados: ItemLoteConvocacao[]; adicionados: number; idsMesclados: string[] } {
+  const {
+    loteAtualItens,
+    lotesAdicionar,
+    candidatos,
+    dataComparecimentoIso,
+    horaInicial,
+    intervaloMinutos,
+    ocupadosBancoNaData,
+  } = params;
+
+  const idsExistentes = new Set(loteAtualItens.map((i) => i.candidato.id).filter(Boolean));
+  const simulados: HorarioOcupadoSlot[] = [
+    ...ocupadosBancoNaData,
+    ...loteAtualItens.map((i) => ({
+      horaHHMM: i.horaComparecimento,
+      candidatoNome: i.candidato.nome,
+      cargoNome: i.candidato.cargoNome,
+      origem: 'lote' as const,
+    })),
+  ];
+
+  const extras: ItemLoteConvocacao[] = [];
+  const idsMesclados: string[] = [];
+
+  for (const loteOrigem of lotesAdicionar) {
+    idsMesclados.push(loteOrigem.id);
+    const itensReconst = reconstruirItensLote(loteOrigem, candidatos);
+    for (const item of itensReconst) {
+      if (!item.candidato.id || idsExistentes.has(item.candidato.id)) continue;
+      idsExistentes.add(item.candidato.id);
+      const horaLivre = calcularProximoHorarioLivre(horaInicial, intervaloMinutos, simulados);
+      simulados.push({
+        horaHHMM: horaLivre,
+        candidatoNome: item.candidato.nome,
+        cargoNome: item.candidato.cargoNome,
+        origem: 'lote',
+      });
+      extras.push({
+        ...item,
+        dataComparecimentoIso,
+        horaComparecimento: horaLivre,
+        situacaoTexto: formatarSituacaoComparecimento(dataComparecimentoIso, horaLivre),
+      });
+    }
+  }
+
+  return {
+    itensUnificados: [...loteAtualItens, ...extras],
+    adicionados: extras.length,
+    idsMesclados,
+  };
+}
+
+export interface SugestaoLoteProcessoCargoResumo {
+  cargoNome: string;
+  solicitadas: number;
+  sugeridos: number;
+  faltantes: number;
+  listasResumo: string;
+}
+
+export interface SugestaoLoteProcessoResultado {
+  solicitacao: SolicitacaoComItens;
+  editalCodigo: string;
+  itens: ItemLoteConvocacao[];
+  resumoCargos: SugestaoLoteProcessoCargoResumo[];
+  parecerIa: string;
+  alertaIa: string;
+  usouIa: boolean;
+}
+
+export function gerarSugestaoLoteParaProcesso(params: {
+  solicitacao: SolicitacaoComItens;
+  candidatos: Candidato[];
+  editalFallback: string;
+  dataComparecimentoIso: string;
+  horaInicial: string;
+  intervaloMinutos: number;
+  ocupadosBancoNaData: HorarioOcupadoSlot[];
+}): Omit<SugestaoLoteProcessoResultado, 'parecerIa' | 'alertaIa' | 'usouIa'> {
+  const {
+    solicitacao,
+    candidatos,
+    editalFallback,
+    dataComparecimentoIso,
+    horaInicial,
+    intervaloMinutos,
+    ocupadosBancoNaData,
+  } = params;
+
+  const editalBruto = (solicitacao.editalCodigo || '').trim();
+  const editaisDisponiveis = Array.from(
+    new Set(candidatos.map((c) => c.editalCodigo).filter(Boolean))
+  );
+  let editalCodigo = editalFallback || editaisDisponiveis[0] || '';
+  if (editalBruto) {
+    const matchExato = editaisDisponiveis.find(
+      (e) => e.trim().toLowerCase() === editalBruto.toLowerCase()
+    );
+    const matchParcial =
+      matchExato ||
+      editaisDisponiveis.find(
+        (e) =>
+          e.toLowerCase().includes(editalBruto.toLowerCase()) ||
+          editalBruto.toLowerCase().includes(extrairNumeroEdital(e).toLowerCase())
+      );
+    editalCodigo = matchParcial || editalBruto;
+  } else if (solicitacao.itens.length > 0) {
+    // Tenta inferir o edital com mais candidatos habilitados para os cargos do processo
+    const nomesCargosProc = new Set(
+      solicitacao.itens.map((it) => it.cargoNome.trim().toLowerCase())
+    );
+    const contagemPorEdital = new Map<string, number>();
+    for (const c of candidatos) {
+      if (
+        !c.convocado &&
+        (c.status === 'habilitado' || c.status === 'reclassificado') &&
+        nomesCargosProc.has(c.cargoNome.trim().toLowerCase())
+      ) {
+        contagemPorEdital.set(c.editalCodigo, (contagemPorEdital.get(c.editalCodigo) || 0) + 1);
+      }
+    }
+    const melhor = Array.from(contagemPorEdital.entries()).sort((a, b) => b[1] - a[1])[0];
+    if (melhor?.[0]) editalCodigo = melhor[0];
+  }
+
+  const editalParams = carregarParametrosEdital(editalCodigo);
+  const ocupadosSimulados: HorarioOcupadoSlot[] = [...ocupadosBancoNaData];
+  const itensGerados: ItemLoteConvocacao[] = [];
+  const resumoCargos: SugestaoLoteProcessoCargoResumo[] = [];
+
+  for (const itemSol of solicitacao.itens) {
+    const remanescente = Math.max(0, itemSol.quantidadeSolicitada - itemSol.quantidadeAtendida);
+    if (remanescente <= 0) continue;
+
+    const cargoNorm = itemSol.cargoNome.trim().toLowerCase();
+    const candidatosCargo = candidatos.filter(
+      (c) =>
+        c.editalCodigo.trim().toLowerCase() === editalCodigo.trim().toLowerCase() &&
+        c.cargoNome.trim().toLowerCase() === cargoNorm
+    );
+
+    const loteAtualCargo = itensGerados.filter(
+      (it) => it.candidato.cargoNome.trim().toLowerCase() === cargoNorm
+    );
+
+    const tipoConv: Exclude<TipoConvocacao, 'nao_convocado'> =
+      itemSol.tipoProvimento === 'temporario' || itemSol.tipoProvimento === 'processo_seletivo'
+        ? 'temporaria'
+        : 'efetiva';
+
+    const resCargo = montarLoteAutomaticoCargo({
+      candidatosCargo,
+      loteAtual: loteAtualCargo,
+      quantidade: remanescente,
+      regra: editalParams.regraAlternancia,
+      dataComparecimentoIso,
+      horaInicial,
+      intervaloMinutos,
+      ocupadosNoDia: ocupadosSimulados,
+      secretariaDestino: solicitacao.secretaria || '',
+      seiNup: solicitacao.seiNup || solicitacao.protocolo || '',
+      tipoConvocacao: tipoConv,
+      solicitacaoId: solicitacao.id,
+      itemSolicitacaoId: itemSol.id,
+    });
+
+    for (const novo of resCargo.itensGerados) {
+      itensGerados.push(novo);
+      ocupadosSimulados.push({
+        horaHHMM: novo.horaComparecimento,
+        candidatoNome: novo.candidato.nome,
+        cargoNome: novo.candidato.cargoNome,
+        origem: 'lote',
+      });
+    }
+
+    const partesLista = [
+      resCargo.resumoPorLista.ampla > 0 ? `${resCargo.resumoPorLista.ampla} A.C.` : '',
+      resCargo.resumoPorLista.cota_racial > 0 ? `${resCargo.resumoPorLista.cota_racial} Cota` : '',
+      resCargo.resumoPorLista.pcd > 0 ? `${resCargo.resumoPorLista.pcd} PcD` : '',
+    ].filter(Boolean);
+
+    resumoCargos.push({
+      cargoNome: itemSol.cargoNome,
+      solicitadas: remanescente,
+      sugeridos: resCargo.itensGerados.length,
+      faltantes: Math.max(0, remanescente - resCargo.itensGerados.length),
+      listasResumo: partesLista.join(' + ') || 'Sem candidatos disponíveis',
+    });
+  }
+
+  return {
+    solicitacao,
+    editalCodigo,
+    itens: itensGerados,
+    resumoCargos,
+  };
+}
+
+export async function consultarParecerIaLoteProcesso(params: {
+  solicitacao: SolicitacaoComItens;
+  editalCodigo: string;
+  resumoCargos: SugestaoLoteProcessoCargoResumo[];
+  totalSugeridos: number;
+  dataComparecimentoIso: string;
+}): Promise<{ parecerIa: string; alertaIa: string; usouIa: boolean }> {
+  const totalSolicitado = params.resumoCargos.reduce((acc, r) => acc + r.solicitadas, 0);
+  const totalFaltantes = params.resumoCargos.reduce((acc, r) => acc + r.faltantes, 0);
+  const fallbackParecer =
+    params.totalSugeridos > 0
+      ? `Lote montado automaticamente para o processo ${params.solicitacao.protocolo} (${params.solicitacao.secretaria}) no edital ${params.editalCodigo}: ${params.totalSugeridos} candidato(s) selecionado(s) respeitando estritamente a ordem de classificação e alternância de cotas (A.C., Cota Racial e PcD), com comparecimento sugerido para ${formatarDataBR(params.dataComparecimentoIso)}.`
+      : `Nenhum candidato habilitado disponível foi encontrado no edital ${params.editalCodigo} para os cargos solicitados neste processo.`;
+  const fallbackAlerta =
+    totalFaltantes > 0
+      ? `Atenção: faltaram ${totalFaltantes} candidato(s) em relação às ${totalSolicitado} vaga(s) solicitada(s) — verifique se há cadastro reserva em outro edital ou necessidade de novo PSS.`
+      : '';
+
+  const token = getSessionToken();
+  if (!token) {
+    return { parecerIa: fallbackParecer, alertaIa: fallbackAlerta, usouIa: false };
+  }
+
+  try {
+    const res = await fetch('/api/convocacoes/sugerir-lote', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        protocolo: params.solicitacao.protocolo,
+        secretaria: params.solicitacao.secretaria,
+        editalCodigo: params.editalCodigo,
+        dataComparecimentoIso: params.dataComparecimentoIso,
+        totalSugeridos: params.totalSugeridos,
+        resumoCargos: params.resumoCargos,
+      }),
+    });
+    if (!res.ok) {
+      return { parecerIa: fallbackParecer, alertaIa: fallbackAlerta, usouIa: false };
+    }
+    const data = (await res.json()) as { parecerIa?: string; alertaIa?: string; usouIa?: boolean };
+    return {
+      parecerIa: (data.parecerIa || '').trim() || fallbackParecer,
+      alertaIa: (data.alertaIa || '').trim() || fallbackAlerta,
+      usouIa: Boolean(data.usouIa),
+    };
+  } catch {
+    return { parecerIa: fallbackParecer, alertaIa: fallbackAlerta, usouIa: false };
+  }
+}
+
+export interface LotePublicacaoUnificado {
+  id: string;
+  origem: 'lote_salvo' | 'banco_convocacoes';
+  editalCodigo: string;
+  dataIso: string;
+  dataLabel: string;
+  titulo: string;
+  status: 'rascunho' | 'efetivado';
+  numeroPublicacao?: string;
+  secretaria?: string;
+  seiNup?: string;
+  candidatoIds: string[];
+  candidatosResumo: Array<{
+    id: string;
+    nome: string;
+    cargoNome: string;
+    lista?: ListaConvocacao;
+    posicaoTexto: string;
+    horarioTexto: string;
+    secretaria?: string;
+  }>;
+}
+
+export function listarLotesPublicacaoPorDia(candidatos: Candidato[]): LotePublicacaoUnificado[] {
+  const resultado: LotePublicacaoUnificado[] = [];
+  const candById = new Map<string, Candidato>();
+  for (const c of candidatos) {
+    if (c.id) candById.set(c.id, c);
+  }
+
+  // 1. Lotes salvos explícitos (por edital e dia)
+  const salvos = carregarTodosLotesSalvos();
+  for (const l of salvos) {
+    const idsValidos: string[] = [];
+    const resumos: LotePublicacaoUnificado['candidatosResumo'] = [];
+    for (const it of l.itens) {
+      const c = candById.get(it.candidatoId);
+      if (!c?.id) continue;
+      idsValidos.push(c.id);
+      const pos =
+        it.listaUsada === 'cota_racial'
+          ? `Cota ${c.posicaoCotaRacial ?? it.posicaoCotaRacial ?? '-'}º`
+          : it.listaUsada === 'pcd'
+            ? `PcD ${c.posicaoPcd ?? it.posicaoPcd ?? '-'}º`
+            : `A.C. ${c.posicaoAmpla ?? it.posicaoAmpla ?? '-'}º`;
+      resumos.push({
+        id: c.id,
+        nome: c.nome,
+        cargoNome: c.cargoNome,
+        lista: it.listaUsada,
+        posicaoTexto: pos,
+        horarioTexto: it.horaComparecimento || l.horaInicial || '',
+        secretaria: it.secretariaDestino || c.secretariaDestino,
+      });
+    }
+    if (idsValidos.length === 0) continue;
+    resultado.push({
+      id: `salvo::${l.id}`,
+      origem: 'lote_salvo',
+      editalCodigo: l.editalCodigo,
+      dataIso: l.dataComparecimentoIso,
+      dataLabel: formatarDataBR(l.dataComparecimentoIso),
+      titulo: l.titulo || `Lote ${formatarDataBR(l.dataComparecimentoIso)}`,
+      status: l.status,
+      numeroPublicacao: l.numeroPublicacao || undefined,
+      secretaria: l.secretariaPadrao || undefined,
+      seiNup: l.seiPadrao || undefined,
+      candidatoIds: idsValidos,
+      candidatosResumo: resumos,
+    });
+  }
+
+  // 2. Agrupamento automático dos convocados já efetivados no banco por Dia + Edital
+  const gruposBanco = new Map<
+    string,
+    {
+      dataIso: string;
+      editalCodigo: string;
+      numeracao?: string;
+      secretaria?: string;
+      seiNup?: string;
+      cands: Array<{ cand: Candidato; hora: string }>;
+    }
+  >();
+
+  for (const c of candidatos) {
+    if (!c.id || !c.convocado) continue;
+    const parsed = extrairDataHoraDeEventoTexto(c.eventoComparecimento);
+    const dataIso = parsed?.dataIso || '';
+    if (!dataIso) continue;
+    const edital = (c.editalCodigo || 'Sem edital').trim();
+    const chave = `${dataIso}||${edital.toLowerCase()}`;
+    const g = gruposBanco.get(chave) ?? {
+      dataIso,
+      editalCodigo: edital,
+      numeracao: c.numeracaoConvocacao || undefined,
+      secretaria: c.secretariaDestino || undefined,
+      seiNup: c.seiNup || c.processoSolicitacao || undefined,
+      cands: [],
+    };
+    g.cands.push({ cand: c, hora: parsed?.horaHHMM || '' });
+    gruposBanco.set(chave, g);
+  }
+
+  for (const [chave, g] of gruposBanco.entries()) {
+    g.cands.sort((a, b) => a.hora.localeCompare(b.hora) || a.cand.nome.localeCompare(b.cand.nome, 'pt-BR'));
+    const ids = g.cands.map((x) => x.cand.id!).filter(Boolean);
+    // Evita duplicar exatamente um lote salvo que já tenha os mesmos candidatos no mesmo dia/edital
+    const assinatura = ids.slice().sort().join(',');
+    const jaExisteIgual = resultado.some(
+      (r) =>
+        r.dataIso === g.dataIso &&
+        r.editalCodigo.toLowerCase() === g.editalCodigo.toLowerCase() &&
+        r.candidatoIds.slice().sort().join(',') === assinatura
+    );
+    if (jaExisteIgual) continue;
+
+    resultado.push({
+      id: `banco::${chave}`,
+      origem: 'banco_convocacoes',
+      editalCodigo: g.editalCodigo,
+      dataIso: g.dataIso,
+      dataLabel: formatarDataBR(g.dataIso),
+      titulo: g.numeracao
+        ? `Convocação ${g.numeracao} (${formatarDataBR(g.dataIso)})`
+        : `Convocados do dia ${formatarDataBR(g.dataIso)}`,
+      status: 'efetivado',
+      numeroPublicacao: g.numeracao,
+      secretaria: g.secretaria,
+      seiNup: g.seiNup,
+      candidatoIds: ids,
+      candidatosResumo: g.cands.map(({ cand, hora }) => {
+        const lista = inferirListaOrigemCandidato(cand);
+        const pos =
+          lista === 'cota_racial'
+            ? `Cota ${cand.posicaoCotaRacial ?? '-'}º`
+            : lista === 'pcd'
+              ? `PcD ${cand.posicaoPcd ?? '-'}º`
+              : `A.C. ${cand.posicaoAmpla ?? '-'}º`;
+        return {
+          id: cand.id!,
+          nome: cand.nome,
+          cargoNome: cand.cargoNome,
+          lista,
+          posicaoTexto: pos,
+          horarioTexto: hora,
+          secretaria: cand.secretariaDestino,
+        };
+      }),
+    });
+  }
+
+  return resultado.sort(
+    (a, b) => b.dataIso.localeCompare(a.dataIso) || a.editalCodigo.localeCompare(b.editalCodigo, 'pt-BR')
+  );
+}
+
 
 

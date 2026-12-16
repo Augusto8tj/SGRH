@@ -8,6 +8,10 @@ import {
   formatarMoedaBRL,
 } from './domainRules.ts';
 import {
+  carregarParametrosEdital,
+  obterTextoPublicidadeEfetivo,
+} from './convocacaoEngine.ts';
+import {
   aplicarRodapeInstitucional,
   criarCandidatoExemplo,
   desenharBlocoArt299,
@@ -120,7 +124,7 @@ const CHECKLIST_EFETIVO_ITENS: Array<[string, string]> = [
   ['w)', 'Questionário de Saúde preenchido e assinado para Exames Admissionais'],
   ['x)', 'Declaração de Parentesco / Antinepotismo (quando aplicável / contratação)'],
   ['y)', 'Autodeclaração Étnico-Racial e Parecer da Comissão de Heteroidentificação (se cota racial)'],
-  ['z)', 'Comprovante de Abertura de Conta Bancária (Banco Itaú S/A)'],
+  ['z)', 'Comprovante de Abertura de Conta Bancária (Banco do Brasil S/A)'],
 ];
 
 const CHECKLIST_CONTRATADOS_ITENS: string[] = [
@@ -157,7 +161,7 @@ export async function gerarPdfConcursoPmrc(
 
   switch (formId) {
     // -------------------------------------------------------------------------
-    // 1. SOLICITAÇÃO DE ABERTURA DE CONTA (BANCO ITAÚ S/A)
+    // 1. SOLICITAÇÃO DE ABERTURA DE CONTA (BANCO DO BRASIL S/A)
     // -------------------------------------------------------------------------
     case 'solicitacao_abertura_conta': {
       const doc = new jsPDF({ unit: 'mm', format: 'a4' });
@@ -598,7 +602,7 @@ export async function gerarPdfConcursoPmrc(
         styles: { fontSize: 7.4, cellPadding: 1.6, textColor: PMRC_COLORS.ink, lineColor: PMRC_COLORS.border },
         body: [
           [
-            `Banco Itaú — Agência: ______________`,
+            `Banco do Brasil S/A — Agência: ______________`,
             `Conta Corrente/Salário: ____________________`,
             `Data Conferência: ${formatarDataBR(dataIso)}`,
           ],
@@ -1467,7 +1471,10 @@ export async function gerarPdfConcursoPmrc(
         configs,
       });
 
-      const corpo = `O Prefeito Municipal de Rio Claro, RJ, no uso de suas atribuições legais, torna público que, nesta data, estão sendo convocados os candidatos listados a seguir para comparecerem ao Departamento de Recursos Humanos, na sede da Prefeitura Municipal de Rio Claro (Av. João Batista Portugal, nº 230 — Centro), conforme dispõe o Edital ${editalRef}, obedecendo estritamente a ordem de classificação final do Concurso Público homologado através do Decreto ${custom.decretoHomologacao}. As convocações estão sendo realizadas através de publicação no Diário Oficial do Município, no site oficial da Prefeitura e telegramas com aviso de recebimento, onde constam a data e o horário para comparecimento no prazo máximo de ${custom.prazoDiasTexto} dias, conforme Portaria ${custom.portariaPrazo}. O não comparecimento quando convocado implicará na exclusão e desclassificação do candidato, conforme Capítulo 14, Item 7.2 do Edital.`;
+      const paramsEditalSalvo = carregarParametrosEdital(editalRef);
+      const corpo = paramsEditalSalvo.textoPublicidadeOficial?.trim()
+        ? obterTextoPublicidadeEfetivo(paramsEditalSalvo)
+        : `O Prefeito Municipal de Rio Claro, RJ, no uso de suas atribuições legais, torna público que, nesta data, estão sendo convocados os candidatos listados a seguir para comparecerem ao Departamento de Recursos Humanos, na sede da Prefeitura Municipal de Rio Claro (Av. João Batista Portugal, nº 230 — Centro), conforme dispõe o Edital ${editalRef}, obedecendo estritamente a ordem de classificação final do Concurso Público homologado através do Decreto ${custom.decretoHomologacao}. As convocações estão sendo realizadas através de publicação no Diário Oficial do Município, no site oficial da Prefeitura e telegramas com aviso de recebimento, onde constam a data e o horário para comparecimento no prazo máximo de ${custom.prazoDiasTexto} dias, conforme Portaria ${custom.portariaPrazo}. O não comparecimento quando convocado implicará na exclusão e desclassificação do candidato, conforme Capítulo 14, Item 7.2 do Edital.`;
 
       y = desenharParagrafosJustificados(doc, y + 1, [corpo], { recuo: true, fontSize: 9.6, lineHeight: 5, gap: 4 });
 

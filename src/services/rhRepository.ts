@@ -1223,6 +1223,7 @@ export async function salvarCandidato(
 
 export interface AtualizacaoConvocacaoInput {
   nome?: string;
+  dataNascimento?: string;
   editalCodigo?: string;
   cargoNome?: string;
   inscricao?: string;
@@ -1318,6 +1319,10 @@ export async function atualizarDadosConvocacaoCandidato(params: {
   if (params.dados.inscricao !== undefined) {
     patch.inscricao = params.dados.inscricao.trim().slice(0, 40);
     payloadGas.inscricao = patch.inscricao;
+  }
+  if (params.dados.dataNascimento !== undefined) {
+    patch.dataNascimento = params.dados.dataNascimento.trim().slice(0, 20);
+    payloadGas.dataNascimento = patch.dataNascimento;
   }
   if (params.dados.fotoArquivo !== undefined) {
     patch.fotoArquivo = params.dados.fotoArquivo.trim().slice(0, 260);

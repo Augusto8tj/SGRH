@@ -26,25 +26,25 @@ export const DICAS_SGRH: DicaSgrhItem[] = [
     id: 'nav-convocacoes',
     modulo: 'global',
     titulo: 'Convocações e Processos / Pleitos',
-    texto: 'Gerencie processos/pleitos das secretarias, filas de convocação, alternância Ampla/Cota/PcD, comparecimentos e lotes oficiais.',
+    texto: 'Gerencie processos/pleitos das secretarias, sugestão IA de lotes por edital, alternância Ampla/Cota/PcD, desconvocações, Receita/TCE e lotes oficiais.',
   },
   {
     id: 'nav-concursos',
     modulo: 'global',
     titulo: 'Concursos e Posse',
-    texto: 'Consulte candidatos por edital, fotos 3x4 do Drive, dossiê admissional e registro de posse (ponte SGEP).',
+    texto: 'Consulte e edite candidatos por edital (incluindo data de nascimento), fotos 3x4 do Drive, consultas Receita/TCE e registro de posse (ponte SGEP).',
   },
   {
     id: 'nav-documentos',
     modulo: 'global',
     titulo: 'Central de Documentos',
-    texto: 'Gere 35 formulários e relatórios oficiais em PDF na tela, kits ZIP, HTML para SEI e envie ao Docs PMRC.',
+    texto: 'Gere 35 formulários oficiais (Banco do Brasil S/A, Publicidade por lote/dia, Declarações), kits ZIP, HTML para SEI e envie ao Docs PMRC.',
   },
   {
     id: 'nav-estagios',
     modulo: 'global',
     titulo: 'Estágios (CIEE)',
-    texto: 'Controle de frequência diária, lançamento em lote para folha, Memorando de Pagamento, teto 24 meses/PcD e Transparência.',
+    texto: 'Controle de frequência diária, folha em lote, Memorando de Pagamento, filtro clicável Sem Tutor, contratos/TCE, teto 24m/PcD e Transparência.',
   },
   {
     id: 'nav-apenados',
@@ -56,13 +56,13 @@ export const DICAS_SGRH: DicaSgrhItem[] = [
     id: 'nav-importador',
     modulo: 'global',
     titulo: 'Importar Planilhas / Access',
-    texto: 'Importe planilhas Excel/CSV ou bancos Microsoft Access (.accdb/.mdb) diretamente para o SGRH.',
+    texto: 'Importe planilhas Excel/CSV ou bancos Microsoft Access (.accdb/.mdb), incluindo estagiários completos e contratos/TCE sem duplicação.',
   },
   {
     id: 'nav-configuracoes',
     modulo: 'global',
-    titulo: 'Configurações, Calendário e LGPD',
-    texto: 'Gerencie usuários RBAC, feriados municipais, assinantes oficiais, temas e trilha de auditoria LGPD.',
+    titulo: 'Configurações, Higienização e LGPD',
+    texto: 'Gerencie usuários RBAC, Higienização/Unificação de Nomes em lote, Cargos & Vagas, feriados municipais, assinantes, temas e auditoria LGPD.',
   },
 
   // Cabeçalho global
@@ -132,7 +132,7 @@ export const DICAS_SGRH: DicaSgrhItem[] = [
     id: 'btn-registrar-central',
     modulo: 'documentos',
     titulo: 'Registrar na Central',
-    texto: 'Salva o documento emitido no histórico do Firestore e vincula automaticamente ao candidato quando aplicável.',
+    texto: 'Salva o documento emitido no histórico do sistema e vincula automaticamente ao candidato quando aplicável.',
   },
   {
     id: 'btn-enviar-docs-pmrc',
@@ -239,6 +239,26 @@ export const DICAS_SGRH: DicaSgrhItem[] = [
     modulo: 'estagios',
     titulo: 'Pacote 4 PDFs Transparência (.zip)',
     texto: 'Baixa em ZIP os 4 relatórios oficiais da competência (Memorando FoPag, Relação por Secretaria LGPD, Fora da FoPag e Supervisor).',
+  },
+
+  // Convocações & Pleitos (Etapa 1)
+  {
+    id: 'conv-edital',
+    modulo: 'convocacoes',
+    titulo: 'Edital / Concurso',
+    texto: 'Escolha o edital vigente para isolar os lotes, regras de alternância e texto de publicidade exclusivos desse concurso.',
+  },
+  {
+    id: 'conv-cargo',
+    modulo: 'convocacoes',
+    titulo: 'Cargo do Edital',
+    texto: 'Selecione o cargo do edital para ver o carrossel de vagas, a próxima lista (Ampla/Cota/PcD) e os candidatos disponíveis.',
+  },
+  {
+    id: 'conv-processo-principal',
+    modulo: 'convocacoes',
+    titulo: 'Processo / Pleito para o Lote',
+    texto: 'Escolha o processo da secretaria para preencher Edital, Cargo, Secretaria e SEI automaticamente e montar o lote em 1 clique.',
   },
 ];
 

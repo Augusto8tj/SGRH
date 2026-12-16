@@ -54,7 +54,7 @@ export const CATEGORIAS_PMRC_DOCS: Array<{
   {
     id: 'cartas_checklists',
     label: 'Cartas & Checklists (7)',
-    descricao: 'Cartas de apresentação, abertura de conta Itaú / Banco do Brasil e checklists com Foto 3x4',
+    descricao: 'Cartas de apresentação, abertura de conta Banco do Brasil S/A e checklists com Foto 3x4',
   },
   {
     id: 'declaracoes_termos',
@@ -88,13 +88,13 @@ export const CATALOGO_FORMULARIOS_PMRC: PmrcFormSpec[] = [
   {
     id: 'solicitacao_abertura_conta',
     categoria: 'cartas_checklists',
-    titulo: 'Solicitação de Abertura de Conta (Banco Itaú S/A)',
-    tituloCurto: 'Abertura de Conta Itaú',
-    descricao: 'Ofício bancário oficial solicitando abertura de conta para depósito de proventos do ingressante.',
+    titulo: 'Solicitação de Abertura de Conta (Banco do Brasil S/A)',
+    tituloCurto: 'Abertura de Conta BB',
+    descricao: 'Ofício bancário oficial solicitando abertura de conta no Banco do Brasil S/A para depósito de proventos do ingressante.',
     targetMode: 'candidato_unico',
     orientacao: 'retrato',
     paginasEstimadas: '1 pág',
-    tags: ['Bancário', 'Itaú', 'Individual'],
+    tags: ['Bancário', 'Banco do Brasil', 'Individual'],
     camposRelevantes: ['banco'],
   },
   {
@@ -659,7 +659,7 @@ export const KITS_ZIP_PMRC: PmrcZipKitSpec[] = [
   {
     id: 'kit_posse_efetivo',
     titulo: 'Kit Posse Efetivo (11 PDFs)',
-    descricao: 'Checklist a-z, Acumulação 2p, Bens, PAD, Residência, Enfermidade, Saúde 44, Conta BB & Itaú, Carta Efetivo (+ Cota se aplicável).',
+    descricao: 'Checklist a-z, Acumulação 2p, Bens, PAD, Residência, Enfermidade, Saúde 44, Conta Banco do Brasil S/A, Carta Efetivo (+ Cota se aplicável).',
     itens: [
       'checklist_processo_admissional',
       'declaracao_nao_acumulacao',
@@ -677,7 +677,7 @@ export const KITS_ZIP_PMRC: PmrcZipKitSpec[] = [
   {
     id: 'kit_contratacao_temporaria',
     titulo: 'Kit Contrato Temporário (10 PDFs)',
-    descricao: 'Checklist Contratados, Acumulação, Bens, Parentesco, Residência, Exames 15d, Termo Ciência, Conta BB & Itaú e Carta 15d.',
+    descricao: 'Checklist Contratados, Acumulação, Bens, Parentesco, Residência, Exames 15d, Termo Ciência, Conta Banco do Brasil S/A e Carta 15d.',
     itens: [
       'checklist_documentos_contratados',
       'declaracao_nao_acumulacao',

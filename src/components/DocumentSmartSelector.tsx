@@ -34,6 +34,11 @@ import {
   normalizarStatusEstagiario,
   resolverVinculoTutor,
 } from '../services/estagiosNormalizer.ts';
+import {
+  carregarParametrosEdital,
+  listarLotesPublicacaoPorDia,
+  type LotePublicacaoUnificado,
+} from '../services/convocacaoEngine.ts';
 
 type EscopoCandidato =
   | 'todos'
@@ -118,6 +123,49 @@ function norm(texto?: string | null): string {
 
 function onlyDigits(texto?: string | null): string {
   return (texto || '').replace(/\D/g, '');
+}
+
+/**
+ * Gera chave de ordenação cronológica/numérica para classificar convocações e eventos
+ * do mais recente para o mais antigo (decrescente).
+ */
+function chaveOrdenacaoRecente(texto: string): string {
+  const s = (texto || '').trim();
+  const mHora = s.match(/\b(\d{1,2})\s*[:hH]\s*(\d{2})\b/);
+  const hh = mHora ? mHora[1].padStart(2, '0') : '00';
+  const mm = mHora ? mHora[2].padStart(2, '0') : '00';
+
+  const mBr = s.match(/\b(\d{1,2})\/(\d{1,2})\/(20\d{2}|19\d{2})\b/);
+  if (mBr) {
+    const d = mBr[1].padStart(2, '0');
+    const m = mBr[2].padStart(2, '0');
+    const y = mBr[3];
+    return `3:${y}-${m}-${d}T${hh}:${mm}`;
+  }
+
+  const mIso = s.match(/\b(20\d{2}|19\d{2})-(\d{2})-(\d{2})\b/);
+  if (mIso) {
+    return `3:${mIso[1]}-${mIso[2]}-${mIso[3]}T${hh}:${mm}`;
+  }
+
+  const mNumAno = s.match(/\b(\d{1,5})\s*\/\s*(20\d{2}|19\d{2})\b/);
+  if (mNumAno) {
+    return `2:${mNumAno[2]}-${mNumAno[1].padStart(6, '0')}`;
+  }
+
+  const mAno = s.match(/\b(20\d{2}|19\d{2})\b/);
+  if (mAno) {
+    return `1:${mAno[1]}`;
+  }
+
+  return '0:';
+}
+
+function compararConvocacoesDecrescente(a: string, b: string): number {
+  const ka = chaveOrdenacaoRecente(a);
+  const kb = chaveOrdenacaoRecente(b);
+  if (kb !== ka) return kb.localeCompare(ka);
+  return b.localeCompare(a, 'pt-BR', { numeric: true });
 }
 
 const STATUS_CANDIDATO_LABEL: Record<string, string> = {
@@ -222,6 +270,94 @@ export function DocumentSmartSelector({
     specAtual.targetMode === 'estagiario_unico' || specAtual.targetMode === 'estagiarios_relatorio';
   const isModoApenado = specAtual.targetMode === 'apenado_unico';
 
+  // Lotes de Convocação para Publicação (agrupados por Dia e Edital)
+  const [lotesRefreshTick, setLotesRefreshTick] = useState(0);
+  const [filtroDiaLotePub, setFiltroDiaLotePub] = useState('');
+  const [lotePublicacaoSelecionadoId, setLotePublicacaoSelecionadoId] = useState('');
+
+  useEffect(() => {
+    function onLotesUpdated() {
+      setLotesRefreshTick((t) => t + 1);
+    }
+    window.addEventListener('sgrh:lotes-updated', onLotesUpdated);
+    return () => window.removeEventListener('sgrh:lotes-updated', onLotesUpdated);
+  }, []);
+
+  const lotesPublicacaoTodos = useMemo(() => {
+    if (!isModoCandidato) return [];
+    return listarLotesPublicacaoPorDia(candidatos).sort(
+      (a, b) =>
+        (b.dataIso || '').localeCompare(a.dataIso || '') ||
+        b.titulo.localeCompare(a.titulo, 'pt-BR', { numeric: true })
+    );
+  }, [candidatos, isModoCandidato, lotesRefreshTick]);
+
+  const diasDisponiveisLotes = useMemo(() => {
+    const mapa = new Map<string, { dataIso: string; dataLabel: string; qtdLotes: number }>();
+    for (const l of lotesPublicacaoTodos) {
+      const atual = mapa.get(l.dataIso) ?? {
+        dataIso: l.dataIso,
+        dataLabel: l.dataLabel,
+        qtdLotes: 0,
+      };
+      atual.qtdLotes += 1;
+      mapa.set(l.dataIso, atual);
+    }
+    return Array.from(mapa.values()).sort((a, b) => b.dataIso.localeCompare(a.dataIso));
+  }, [lotesPublicacaoTodos]);
+
+  const lotesPublicacaoFiltrados = useMemo(
+    () =>
+      filtroDiaLotePub
+        ? lotesPublicacaoTodos.filter((l) => l.dataIso === filtroDiaLotePub)
+        : lotesPublicacaoTodos,
+    [lotesPublicacaoTodos, filtroDiaLotePub]
+  );
+
+  const lotePublicacaoAtivo = useMemo(
+    () => lotesPublicacaoTodos.find((l) => l.id === lotePublicacaoSelecionadoId) || null,
+    [lotesPublicacaoTodos, lotePublicacaoSelecionadoId]
+  );
+
+  const outrosLotesMesmoDiaEdital = useMemo(() => {
+    if (!lotePublicacaoAtivo) return [];
+    const edAlvo = lotePublicacaoAtivo.editalCodigo.trim().toLowerCase();
+    return lotesPublicacaoTodos.filter(
+      (l) =>
+        l.id !== lotePublicacaoAtivo.id &&
+        l.dataIso === lotePublicacaoAtivo.dataIso &&
+        l.editalCodigo.trim().toLowerCase() === edAlvo
+    );
+  }, [lotesPublicacaoTodos, lotePublicacaoAtivo]);
+
+  function aplicarLotePublicacao(loteSel: LotePublicacaoUnificado, somarAoAtual = false) {
+    setLotePublicacaoSelecionadoId(loteSel.id);
+    const novosIds = somarAoAtual
+      ? Array.from(new Set([...loteCandidatoIds, ...loteSel.candidatoIds]))
+      : loteSel.candidatoIds;
+    onChangeLoteCandidatoIds(novosIds);
+
+    const paramsEd = carregarParametrosEdital(loteSel.editalCodigo);
+    onUpdateCustom({
+      dataComparecimentoIso: loteSel.dataIso || custom.dataComparecimentoIso,
+      seiNup: loteSel.seiNup || custom.seiNup,
+      secretariaDestino: loteSel.secretaria || custom.secretariaDestino,
+      numeroDocumento: loteSel.numeroPublicacao || custom.numeroDocumento,
+      decretoHomologacao: paramsEd.decretoHomologacao,
+      portariaPrazo: paramsEd.portariaPrazo,
+      prazoDiasTexto: paramsEd.prazoDiasTexto,
+      prefeitoNome: paramsEd.prefeitoNome,
+      prefeitoCargo: paramsEd.prefeitoCargo,
+      prefeitoMatricula: paramsEd.prefeitoMatricula,
+    });
+    onNotify(
+      'sucesso',
+      somarAoAtual
+        ? `Lote "${loteSel.titulo}" somado à publicação de ${loteSel.dataLabel} (${novosIds.length} convocado(s) no total).`
+        : `Lote "${loteSel.titulo}" (${loteSel.dataLabel}) carregado com ${loteSel.candidatoIds.length} convocado(s) e texto/regras do edital ${loteSel.editalCodigo}.`
+    );
+  }
+
   // Atalho de teclado Alt+F para focar rapidamente o localizador do compositor
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
@@ -310,7 +446,7 @@ export function DocumentSmartSelector({
       cargos: Array.from(cargos).sort((a, b) => a.localeCompare(b, 'pt-BR')),
       secretarias: Array.from(secretarias).sort((a, b) => a.localeCompare(b, 'pt-BR')),
       processos: Array.from(processos).sort((a, b) => a.localeCompare(b, 'pt-BR')),
-      convocacoes: Array.from(convocacoes).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      convocacoes: Array.from(convocacoes).sort(compararConvocacoesDecrescente),
     };
   }, [candidatos, solicitacoes]);
 
@@ -408,6 +544,9 @@ export function DocumentSmartSelector({
       }
 
       // Facetas individuais combináveis
+      if (lotePublicacaoAtivo && (!c.id || !lotePublicacaoAtivo.candidatoIds.includes(c.id))) {
+        return false;
+      }
       if (filtroProcessoSei && !norm(procText).includes(norm(filtroProcessoSei))) return false;
       if (filtroEdital && norm(c.editalCodigo) !== norm(filtroEdital)) return false;
       if (filtroCargo && norm(c.cargoNome) !== norm(filtroCargo)) return false;
@@ -474,6 +613,7 @@ export function DocumentSmartSelector({
     filtroCargo,
     filtroSecretariaCand,
     filtroConvocacao,
+    lotePublicacaoAtivo,
     tagsCand,
     pleitoById,
     pleitoPorCandidato,
@@ -709,6 +849,7 @@ export function DocumentSmartSelector({
       if (filtroCargo) n++;
       if (filtroSecretariaCand) n++;
       if (filtroConvocacao) n++;
+      if (lotePublicacaoSelecionadoId) n++;
       n += tagsCand.length;
     } else if (isModoEstagio) {
       if (custom.filtroSecretariaEstagio) n++;
@@ -734,6 +875,7 @@ export function DocumentSmartSelector({
     filtroCargo,
     filtroSecretariaCand,
     filtroConvocacao,
+    lotePublicacaoSelecionadoId,
     tagsCand.length,
     custom.filtroSecretariaEstagio,
     custom.filtroSupervisorEstagio,
@@ -756,6 +898,8 @@ export function DocumentSmartSelector({
       setFiltroCargo('');
       setFiltroSecretariaCand('');
       setFiltroConvocacao('');
+      setLotePublicacaoSelecionadoId('');
+      setFiltroDiaLotePub('');
       setTagsCand([]);
     } else if (isModoEstagio) {
       setEscopoEst('todos');
@@ -1351,10 +1495,55 @@ export function DocumentSmartSelector({
                       onChange={(e) => setFiltroConvocacao(e.target.value)}
                       className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
                     >
-                      <option value="">Todas as convocações</option>
+                      <option value="">Todas as convocações (mais recentes primeiro)</option>
                       {opcoesCandidatos.convocacoes.map((conv) => (
                         <option key={conv} value={conv}>
                           {conv}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10px] font-semibold text-blue-900 mb-0.5">
+                      Lotes ({lotesPublicacaoTodos.length})
+                    </label>
+                    <select
+                      aria-label="Selecionar Lote (mais recentes primeiro)"
+                      value={lotePublicacaoSelecionadoId}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        if (!id) {
+                          setLotePublicacaoSelecionadoId('');
+                          return;
+                        }
+                        const escolhido = lotesPublicacaoTodos.find((l) => l.id === id);
+                        if (!escolhido) return;
+                        if (specAtual.targetMode === 'candidatos_lote') {
+                          aplicarLotePublicacao(escolhido, false);
+                        } else {
+                          setLotePublicacaoSelecionadoId(escolhido.id);
+                          if (escolhido.candidatoIds[0]) {
+                            onSelectCandidato(escolhido.candidatoIds[0]);
+                          }
+                          onNotify(
+                            'info',
+                            `Filtro aplicado para o lote "${escolhido.titulo}" (${escolhido.dataLabel} · ${escolhido.candidatoIds.length} convocado(s)).`
+                          );
+                        }
+                      }}
+                      className={`w-full px-2 py-1.5 text-xs border rounded-md transition-colors ${
+                        lotePublicacaoSelecionadoId
+                          ? 'border-blue-300 bg-blue-50/50 text-blue-950 font-medium'
+                          : 'border-slate-300 bg-white text-slate-800'
+                      }`}
+                    >
+                      <option value="">Todos os lotes (mais recentes primeiro)</option>
+                      {lotesPublicacaoTodos.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.dataLabel} · {l.titulo} · {l.editalCodigo} ({l.candidatoIds.length}{' '}
+                          {l.candidatoIds.length === 1 ? 'convocado' : 'convocados'} ·{' '}
+                          {l.status === 'efetivado' ? 'Efetivado' : 'Rascunho'})
                         </option>
                       ))}
                     </select>
@@ -1681,7 +1870,141 @@ export function DocumentSmartSelector({
 
         {/* B. LOTE DE CANDIDATOS */}
         {specAtual.targetMode === 'candidatos_lote' && (
-          <div className="space-y-2">
+          <div className="space-y-3">
+            {/* Seletor de Lote para Publicação organizado por Dia e Edital */}
+            <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-blue-950">
+                  <Calendar className="w-3.5 h-3.5 text-blue-800 shrink-0" />
+                  <span>Escolher Lote para Publicação (por Dia)</span>
+                </div>
+                <span className="text-[11px] font-medium text-blue-900 tabular-nums">
+                  {lotesPublicacaoTodos.length} lote(s)
+                </span>
+              </div>
+
+              {lotesPublicacaoTodos.length === 0 ? (
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Nenhum lote salvo ou convocação agendada por data encontrada nos candidatos carregados.
+                  {!baseCompletaCarregada && onCarregarBaseCompletaCandidatos && (
+                    <>
+                      {' '}
+                      <button
+                        type="button"
+                        onClick={onCarregarBaseCompletaCandidatos}
+                        className="font-semibold text-blue-900 underline"
+                      >
+                        Carregar base completa
+                      </button>
+                    </>
+                  )}
+                </p>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <select
+                      aria-label="Filtrar lotes por dia"
+                      value={filtroDiaLotePub}
+                      onChange={(e) => setFiltroDiaLotePub(e.target.value)}
+                      className="min-h-[34px] px-2 text-xs border border-blue-200 rounded-md bg-white text-slate-800"
+                    >
+                      <option value="">Todos os dias ({diasDisponiveisLotes.length})</option>
+                      {diasDisponiveisLotes.map((d) => (
+                        <option key={d.dataIso} value={d.dataIso}>
+                          {d.dataLabel} ({d.qtdLotes} {d.qtdLotes === 1 ? 'lote' : 'lotes'})
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label="Selecionar lote para publicação"
+                      value={lotePublicacaoSelecionadoId}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        if (!id) {
+                          setLotePublicacaoSelecionadoId('');
+                          return;
+                        }
+                        const escolhido = lotesPublicacaoTodos.find((l) => l.id === id);
+                        if (escolhido) aplicarLotePublicacao(escolhido, false);
+                      }}
+                      className="sm:col-span-2 min-h-[34px] px-2 text-xs border border-blue-200 rounded-md bg-white text-slate-800 font-medium"
+                    >
+                      <option value="">Selecione um lote pelo dia...</option>
+                      {lotesPublicacaoFiltrados.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.dataLabel} · {l.titulo} · {l.editalCodigo} ({l.candidatoIds.length}{' '}
+                          {l.candidatoIds.length === 1 ? 'convocado' : 'convocados'} ·{' '}
+                          {l.status === 'efetivado' ? 'Efetivado' : 'Rascunho'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Exibição dos convocados do lote escolhido + opção de somar lote do mesmo dia/edital */}
+                  {lotePublicacaoAtivo && (
+                    <div className="bg-white rounded-md border border-blue-200/90 p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                        <div className="min-w-0">
+                          <span className="font-bold text-slate-900">
+                            {lotePublicacaoAtivo.titulo}
+                          </span>{' '}
+                          <span className="text-slate-500">
+                            ({lotePublicacaoAtivo.dataLabel} · {lotePublicacaoAtivo.editalCodigo})
+                          </span>
+                        </div>
+                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-900 font-semibold tabular-nums">
+                          {lotePublicacaoAtivo.candidatosResumo.length} convocado(s)
+                        </span>
+                      </div>
+
+                      {outrosLotesMesmoDiaEdital.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100">
+                          <span className="text-[10px] font-semibold text-amber-900">
+                            Outro(s) lote(s) no mesmo dia/edital:
+                          </span>
+                          {outrosLotesMesmoDiaEdital.map((outro) => (
+                            <button
+                              key={outro.id}
+                              type="button"
+                              onClick={() => aplicarLotePublicacao(outro, true)}
+                              className="px-2 py-0.5 text-[10px] font-semibold rounded bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100"
+                            >
+                              + Somar &ldquo;{outro.titulo}&rdquo; ({outro.candidatoIds.length})
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded">
+                        {lotePublicacaoAtivo.candidatosResumo.map((item, idx) => (
+                          <div
+                            key={`${item.id}-${idx}`}
+                            className="px-2 py-1.5 text-[11px] flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-800 truncate">
+                                {idx + 1}. {item.nome}
+                              </p>
+                              <p className="text-[10px] text-slate-500 truncate">
+                                {item.cargoNome} · {item.posicaoTexto}
+                                {item.secretaria ? ` · ${item.secretaria}` : ''}
+                              </p>
+                            </div>
+                            {item.horarioTexto && (
+                              <span className="font-mono text-[10px] font-semibold text-blue-900 shrink-0 tabular-nums">
+                                {item.horarioTexto}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
               <span className="text-slate-600 tabular-nums">
                 <strong className="text-slate-900">{loteCandidatoIds.length}</strong> no lote ·{' '}
@@ -1718,7 +2041,10 @@ export function DocumentSmartSelector({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onChangeLoteCandidatoIds([])}
+                  onClick={() => {
+                    setLotePublicacaoSelecionadoId('');
+                    onChangeLoteCandidatoIds([]);
+                  }}
                   className="px-2 py-1 text-[11px] font-medium bg-slate-100 text-slate-600 hover:bg-slate-200 rounded whitespace-nowrap"
                 >
                   Limpar lote

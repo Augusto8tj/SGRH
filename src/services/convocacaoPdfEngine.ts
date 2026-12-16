@@ -13,6 +13,7 @@ import {
   gerarTextoTelegramaConvocacao,
   inferirListaOrigemCandidato,
   LABEL_LISTA_CONVOCACAO,
+  obterTextoPublicidadeEfetivo,
   SIGLA_LISTA_CONVOCACAO,
   type ItemLoteConvocacao,
   type ListaConvocacao,
@@ -83,9 +84,8 @@ export async function gerarPdfPublicidadeConvocacao(params: {
   doc.text(editalParams.tituloPublicacao, pageWidth / 2, 56, { align: 'center' });
   doc.text('Publicidade de Convocação do Concurso Público', pageWidth / 2, 62, { align: 'center' });
 
-  // Texto legal oficial (idêntico ao modelo PMRC com variáveis do edital)
-  const corpoOficial =
-    `      O Prefeito Municipal de Rio Claro, RJ, no uso de suas atribuições legais, torna público que, nesta data, estão sendo convocados os candidatos listados a seguir para comparecerem ao Departamento de Recursos Humanos, na sede da Prefeitura Municipal de Rio Claro, conforme dispõe o Edital ${editalParams.numeroEditalCurto}, obedecendo estritamente a ordem de classificação final do Concurso Público homologado através do Decreto ${editalParams.decretoHomologacao}. As convocações estão sendo realizadas através de publicação no Diário Oficial do Município, no site oficial da Prefeitura e também telegramas com aviso de recebimento, onde constam a data e o horário para comparecimento no prazo máximo de ${editalParams.prazoDiasTexto} dias, conforme Portaria ${editalParams.portariaPrazo}. O não comparecimento quando convocado implicará na exclusão e desclassificação do candidato, conforme ${editalParams.capituloItemDesclassificacao} do Edital.`;
+  // Texto legal oficial (respeita personalização salva para este edital)
+  const corpoOficial = `      ${obterTextoPublicidadeEfetivo(editalParams)}`;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
