@@ -55,6 +55,32 @@ function calcularSaldoVagasTabela(totalVagas: number, vagasOcupadas: number, pen
   };
 }
 
+function parseSalarioSimples(raw: string): number {
+  const limpo = (raw || '').replace(/[^\d.,]/g, '').trim();
+  if (!limpo) return 0;
+  let normalizado = limpo;
+  if (limpo.includes(',')) {
+    normalizado = limpo.replace(/\./g, '').replace(',', '.');
+  } else if (limpo.includes('.')) {
+    const partes = limpo.split('.');
+    const ultima = partes[partes.length - 1];
+    if (partes.length === 2 && ultima.length <= 2) {
+      normalizado = limpo;
+    } else {
+      normalizado = limpo.replace(/\./g, '');
+    }
+  }
+  const num = Number(normalizado);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.round(num * 100) / 100;
+}
+
+function formatarSalarioEntrada(valor?: number): string {
+  const n = Number(valor) || 0;
+  if (n <= 0) return '';
+  return n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 const EMPTY_FORM_CARGO = {
   codigo: '',
   nome: '',
@@ -63,7 +89,7 @@ const EMPTY_FORM_CARGO = {
   nivelEscolaridade: 'Ensino Médio',
   regime: 'estatutario' as RegimeCargo,
   cargaHorariaSemanal: 40,
-  salarioBase: 0,
+  salarioTexto: '',
   exigeConselho: false,
   ativo: true,
 };
@@ -72,7 +98,7 @@ interface QuickEditRow {
   totalVagas: number;
   vagasOcupadas: number;
   cargaHorariaSemanal: number;
-  salarioBase: number;
+  salarioTexto: string;
   ativo: boolean;
 }
 
@@ -106,6 +132,11 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
   // Confirmação inline de exclusão
   const [confirmExcluirId, setConfirmExcluirId] = useState<string | null>(null);
   const [excluindoId, setExcluindoId] = useState<string | null>(null);
+
+  // Edição inline rápida de salário direto na tabela (sem precisar abrir modal ou modo planilha)
+  const [editSalarioInlineId, setEditSalarioInlineId] = useState<string | null>(null);
+  const [editSalarioInlineValor, setEditSalarioInlineValor] = useState('');
+  const [salvandoSalarioInlineId, setSalvandoSalarioInlineId] = useState<string | null>(null);
 
   const opcoesEscolaridadeCombo = useMemo<AutocompleteOption[]>(() => {
     const padroes = [
@@ -169,7 +200,7 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
           totalVagas: Number(c.totalVagas) || 0,
           vagasOcupadas: Number(c.vagasOcupadas) || 0,
           cargaHorariaSemanal: Number(c.cargaHorariaSemanal) || 40,
-          salarioBase: Number(c.salarioBase) || 0,
+          salarioTexto: formatarSalarioEntrada(c.salarioBase),
           ativo: c.ativo !== false,
         };
       }
@@ -239,11 +270,68 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
       nivelEscolaridade: c.nivelEscolaridade || '',
       regime: c.regime || 'estatutario',
       cargaHorariaSemanal: Number(c.cargaHorariaSemanal) || 40,
-      salarioBase: Number(c.salarioBase) || 0,
+      salarioTexto: formatarSalarioEntrada(c.salarioBase),
       exigeConselho: Boolean(c.exigeConselho),
       ativo: c.ativo !== false,
     });
     setModalAberto(true);
+  }
+
+  async function handleSalvarSalarioInline(c: CargoVaga) {
+    if (!c.id) return;
+    const novoSalario = parseSalarioSimples(editSalarioInlineValor);
+    const salarioAtual = Number(c.salarioBase) || 0;
+    if (novoSalario === salarioAtual) {
+      setEditSalarioInlineId(null);
+      return;
+    }
+    setSalvandoSalarioInlineId(c.id);
+    try {
+      await salvarCargoVaga(
+        {
+          codigo: c.codigo,
+          nome: c.nome,
+          totalVagas: Number(c.totalVagas) || 0,
+          vagasOcupadas: Number(c.vagasOcupadas) || 0,
+          nivelEscolaridade: c.nivelEscolaridade,
+          regime: c.regime,
+          cargaHorariaSemanal: Number(c.cargaHorariaSemanal) || undefined,
+          salarioBase: novoSalario > 0 ? novoSalario : undefined,
+          exigeConselho: c.exigeConselho,
+          ativo: c.ativo !== false,
+        },
+        c.id
+      );
+      setCargos((prev) =>
+        prev.map((item) =>
+          item.id === c.id
+            ? { ...item, salarioBase: novoSalario > 0 ? novoSalario : undefined }
+            : item
+        )
+      );
+      setRascunhoPlanilha((prev) =>
+        prev[c.id!]
+          ? {
+              ...prev,
+              [c.id!]: {
+                ...prev[c.id!],
+                salarioTexto: formatarSalarioEntrada(novoSalario),
+              },
+            }
+          : prev
+      );
+      setEditSalarioInlineId(null);
+      onNotify(
+        'sucesso',
+        novoSalario > 0
+          ? `Salário de "${c.nome}" atualizado para ${formatarMoedaBRL(novoSalario)}.`
+          : `Salário de "${c.nome}" limpo.`
+      );
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao atualizar salário.');
+    } finally {
+      setSalvandoSalarioInlineId(null);
+    }
   }
 
   async function handleSalvarModal(e: React.FormEvent) {
@@ -252,6 +340,7 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
       onNotify('erro', 'Informe o nome do cargo.');
       return;
     }
+    const salarioNum = parseSalarioSimples(form.salarioTexto);
     setSalvando(true);
     try {
       await salvarCargoVaga(
@@ -263,7 +352,7 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
           nivelEscolaridade: form.nivelEscolaridade.trim() || undefined,
           regime: form.regime,
           cargaHorariaSemanal: Number(form.cargaHorariaSemanal) || undefined,
-          salarioBase: Number(form.salarioBase) || undefined,
+          salarioBase: salarioNum > 0 ? salarioNum : undefined,
           exigeConselho: form.exigeConselho,
           ativo: form.ativo,
         },
@@ -301,6 +390,7 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
         const orig = cargos.find((c) => c.id === id);
         const edit = rascunhoPlanilha[id];
         if (!orig || !edit) continue;
+        const salarioNum = parseSalarioSimples(edit.salarioTexto);
         await salvarCargoVaga(
           {
             codigo: orig.codigo,
@@ -310,7 +400,7 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
             nivelEscolaridade: orig.nivelEscolaridade,
             regime: orig.regime,
             cargaHorariaSemanal: Math.max(0, Number(edit.cargaHorariaSemanal) || 0) || undefined,
-            salarioBase: Math.max(0, Number(edit.salarioBase) || 0) || undefined,
+            salarioBase: salarioNum > 0 ? salarioNum : undefined,
             exigeConselho: orig.exigeConselho,
             ativo: edit.ativo,
           },
@@ -619,18 +709,86 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
                       <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
                         {modoPlanilha && c.id && rasc ? (
                           <input
-                            type="number"
-                            min={0}
-                            step="0.01"
-                            value={rasc.salarioBase}
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="Ex: 3500,00"
+                            value={rasc.salarioTexto}
                             onChange={(e) =>
                               atualizarCelulaPlanilha(c.id!, {
-                                salarioBase: Number(e.target.value) || 0,
+                                salarioTexto: e.target.value,
                               })
                             }
+                            onBlur={(e) => {
+                              const num = parseSalarioSimples(e.target.value);
+                              atualizarCelulaPlanilha(c.id!, {
+                                salarioTexto: formatarSalarioEntrada(num),
+                              });
+                            }}
                             aria-label={`Salário base de ${c.nome}`}
-                            className="w-24 px-2 py-1 text-right text-xs border border-slate-300 rounded bg-white"
+                            className="w-28 px-2 py-1 text-right text-xs border border-slate-300 rounded bg-white focus:border-blue-900 focus:outline-none"
                           />
+                        ) : podeEditar && c.id && editSalarioInlineId === c.id ? (
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              autoFocus
+                              placeholder="Ex: 3500,00"
+                              value={editSalarioInlineValor}
+                              disabled={salvandoSalarioInlineId === c.id}
+                              onChange={(e) => setEditSalarioInlineValor(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void handleSalvarSalarioInline(c);
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setEditSalarioInlineId(null);
+                                }
+                              }}
+                              aria-label={`Editar salário de ${c.nome}`}
+                              className="w-28 px-2 py-1 text-right text-xs border border-blue-400 rounded bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-900/20"
+                            />
+                            <button
+                              type="button"
+                              disabled={salvandoSalarioInlineId === c.id}
+                              onClick={() => void handleSalvarSalarioInline(c)}
+                              title="Salvar salário (Enter)"
+                              aria-label="Salvar salário"
+                              className="p-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              {salvandoSalarioInlineId === c.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={salvandoSalarioInlineId === c.id}
+                              onClick={() => setEditSalarioInlineId(null)}
+                              title="Cancelar (Esc)"
+                              aria-label="Cancelar edição de salário"
+                              className="p-1 rounded bg-slate-100 text-slate-600 hover:bg-slate-200"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : podeEditar && c.id ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditSalarioInlineId(c.id!);
+                              setEditSalarioInlineValor(formatarSalarioEntrada(c.salarioBase));
+                            }}
+                            title="Clique para editar o salário rapidamente"
+                            className="group inline-flex items-center justify-end gap-1.5 px-2 py-1 -my-1 rounded border border-transparent hover:border-blue-300 hover:bg-blue-50/70 transition-colors cursor-text"
+                          >
+                            <span className={c.salarioBase ? 'text-slate-900' : 'text-slate-400 italic text-[11px]'}>
+                              {c.salarioBase ? formatarMoedaBRL(c.salarioBase) : 'Informar valor'}
+                            </span>
+                            <Edit3 className="w-3 h-3 text-slate-400 group-hover:text-blue-900 shrink-0" />
+                          </button>
                         ) : c.salarioBase ? (
                           formatarMoedaBRL(c.salarioBase)
                         ) : (
@@ -868,11 +1026,17 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Salário Base (R$)</label>
                   <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={form.salarioBase}
-                    onChange={(e) => setForm({ ...form, salarioBase: Number(e.target.value) || 0 })}
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex: 3500,00"
+                    value={form.salarioTexto}
+                    onChange={(e) => setForm({ ...form, salarioTexto: e.target.value })}
+                    onBlur={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        salarioTexto: formatarSalarioEntrada(parseSalarioSimples(e.target.value)),
+                      }))
+                    }
                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
                   />
                 </div>

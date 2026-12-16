@@ -129,7 +129,9 @@ export function DocumentStudioPanel({
   const { buscarFotosCandidato, obterUrlFoto, conectado: driveConectado } = useDrivePhotos();
 
   // Catálogo e seleção de modelo
-  const [categoria, setCategoria] = useState<PmrcFormCategory | 'todos' | 'meus_formularios'>('todos');
+  const [categoria, setCategoria] = useState<
+    PmrcFormCategory | 'todos' | 'documentos_convocados' | 'meus_formularios'
+  >('todos');
   const [buscaModelo, setBuscaModelo] = useState('');
   const [formId, setFormId] = useState<PmrcFormId>('checklist_processo_admissional');
   const [origemBanner, setOrigemBanner] = useState<string | null>(null);
@@ -616,11 +618,25 @@ export function DocumentStudioPanel({
   ]);
 
   // Modelos filtrados pela categoria e busca
+  const qtdDocumentosConvocados = useMemo(
+    () =>
+      CATALOGO_FORMULARIOS_PMRC.filter(
+        (m) => m.targetMode === 'candidato_unico' || m.targetMode === 'candidatos_lote'
+      ).length,
+    []
+  );
+
   const modelosFiltrados = useMemo(() => {
     if (categoria === 'meus_formularios') return [];
     const termo = buscaModelo.trim().toLowerCase();
     return CATALOGO_FORMULARIOS_PMRC.filter((m) => {
-      if (categoria !== 'todos' && m.categoria !== categoria) return false;
+      if (categoria === 'documentos_convocados') {
+        if (m.targetMode !== 'candidato_unico' && m.targetMode !== 'candidatos_lote') {
+          return false;
+        }
+      } else if (categoria !== 'todos' && m.categoria !== categoria) {
+        return false;
+      }
       if (!termo) return true;
       return (
         m.titulo.toLowerCase().includes(termo) ||
@@ -749,6 +765,16 @@ export function DocumentStudioPanel({
       setTextoOriginalOficial(docAtual.textoSei);
     }
     setEditorMode(usandoFormularioBlocos ? 'blocos' : 'oficial');
+    setEditorAberto(true);
+  }
+
+  function handleEditarFormularioOficial(novoFormId: PmrcFormId) {
+    if (novoFormId !== formId || usandoFormularioBlocos) {
+      handleSelecionarFormularioOficial(novoFormId);
+    } else if (docAtual && !textoOriginalOficial) {
+      setTextoOriginalOficial(docAtual.textoSei);
+    }
+    setEditorMode('oficial');
     setEditorAberto(true);
   }
 
@@ -1341,28 +1367,58 @@ export function DocumentStudioPanel({
       <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div className="flex flex-wrap items-center gap-1.5">
-            {CATEGORIAS_PMRC_DOCS.map((cat) => {
+            {CATEGORIAS_PMRC_DOCS.map((cat, idx) => {
               const active = categoria === cat.id;
               return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => {
-                    setCategoria(cat.id);
-                    setEditorAberto(false);
-                    if (cat.id !== 'todos') {
-                      const primeiro = CATALOGO_FORMULARIOS_PMRC.find((m) => m.categoria === cat.id);
-                      if (primeiro) handleSelecionarFormularioOficial(primeiro.id);
-                    }
-                  }}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-blue-900 text-white'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {cat.label}
-                </button>
+                <React.Fragment key={cat.id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCategoria(cat.id);
+                      setEditorAberto(false);
+                      if (cat.id !== 'todos') {
+                        const primeiro = CATALOGO_FORMULARIOS_PMRC.find(
+                          (m) => m.categoria === cat.id
+                        );
+                        if (primeiro) handleSelecionarFormularioOficial(primeiro.id);
+                      }
+                    }}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-blue-900 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                  {idx === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategoria('documentos_convocados');
+                        setEditorAberto(false);
+                        const atualEhConvocado =
+                          specAtual.targetMode === 'candidato_unico' ||
+                          specAtual.targetMode === 'candidatos_lote';
+                        if (!atualEhConvocado) {
+                          const primeiro = CATALOGO_FORMULARIOS_PMRC.find(
+                            (m) =>
+                              m.targetMode === 'candidato_unico' ||
+                              m.targetMode === 'candidatos_lote'
+                          );
+                          if (primeiro) handleSelecionarFormularioOficial(primeiro.id);
+                        }
+                      }}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                        categoria === 'documentos_convocados'
+                          ? 'bg-blue-900 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      Documentos Convocados ({qtdDocumentosConvocados})
+                    </button>
+                  )}
+                </React.Fragment>
               );
             })}
             <button
@@ -1585,17 +1641,19 @@ export function DocumentStudioPanel({
                   {modelosFiltrados.map((m) => {
                     const selected = !usandoFormularioBlocos && m.id === formId;
                     return (
-                      <button
+                      <div
                         key={m.id}
-                        type="button"
-                        onClick={() => handleSelecionarFormularioOficial(m.id)}
-                        className={`w-full text-left px-3.5 py-2.5 transition-colors flex items-start justify-between gap-2 ${
+                        className={`px-3.5 py-2.5 transition-colors flex items-center justify-between gap-2 ${
                           selected
                             ? 'bg-blue-50/90 border-l-4 border-l-blue-900'
                             : 'hover:bg-slate-50 border-l-4 border-l-transparent'
                         }`}
                       >
-                        <div className="min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => handleSelecionarFormularioOficial(m.id)}
+                          className="text-left min-w-0 flex-1"
+                        >
                           <p
                             className={`text-xs font-semibold truncate ${
                               selected ? 'text-blue-950' : 'text-slate-900'
@@ -1606,11 +1664,22 @@ export function DocumentStudioPanel({
                           <p className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">
                             {m.descricao}
                           </p>
+                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[10px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                            {m.paginasEstimadas}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleEditarFormularioOficial(m.id)}
+                            title="Abrir este documento no Editor Avançado para alterar textos, cabeçalho ou clonar em blocos"
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-900 bg-white border border-blue-200 hover:bg-blue-100 rounded-md transition-colors"
+                          >
+                            <PenLine className="w-3 h-3" />
+                            <span>Editar</span>
+                          </button>
                         </div>
-                        <span className="text-[10px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded shrink-0">
-                          {m.paginasEstimadas}
-                        </span>
-                      </button>
+                      </div>
                     );
                   })}
                   {modelosFiltrados.length === 0 && (
