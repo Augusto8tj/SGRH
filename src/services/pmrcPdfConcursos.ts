@@ -159,6 +159,31 @@ export async function gerarPdfConcursoPmrc(
   const qualificacao = montarQualificacaoCandidato(c, custom.orgaoExpedidorRg, false);
   const dataIso = custom.dataEmissaoIso;
 
+  const normalizarCargo = (s?: string) =>
+    (s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+  const cargoEncontradoGlobal = (() => {
+    const lista = ctx.cargos || [];
+    if (c.cargoId) {
+      const porId = lista.find((cg) => cg.id === c.cargoId);
+      if (porId) return porId;
+    }
+    const alvo = normalizarCargo(c.cargoNome);
+    if (!alvo) return undefined;
+    return lista.find((cg) => normalizarCargo(cg.nome) === alvo);
+  })();
+
+  const salarioCargoTexto =
+    custom.valorSalarioTexto?.trim() ||
+    (cargoEncontradoGlobal?.salarioBase
+      ? formatarMoedaBRL(cargoEncontradoGlobal.salarioBase)
+      : 'A informar');
+
   switch (formId) {
     // -------------------------------------------------------------------------
     // 1. SOLICITAÇÃO DE ABERTURA DE CONTA (BANCO DO BRASIL S/A)
@@ -188,12 +213,39 @@ export async function gerarPdfConcursoPmrc(
 
       const p1 =
         'Declaramos, para os devidos fins, que a pessoa abaixo identificada encontra-se em processo regular de contratação/admissão para ingresso nos quadros desta Prefeitura Municipal de Rio Claro/RJ. Assim, solicitamos a abertura de conta bancária nessa Instituição Financeira para depósito dos proventos mensais do(a) Sr.(ª):';
-      const p2 = `${qualificacao}, havendo entregue a documentação pertinente a fim de atuar na função supramencionada.`;
+      const chInfo = cargoEncontradoGlobal?.cargaHorariaSemanal
+        ? ` (carga horária semanal de ${cargoEncontradoGlobal.cargaHorariaSemanal}h)`
+        : '';
+      const p2 = `${qualificacao}, com vencimento-base mensal do cargo de ${salarioCargoTexto}${chInfo}, havendo entregue a documentação pertinente a fim de atuar na função supramencionada.`;
 
       y = desenharParagrafosJustificados(doc, y, [p1], { recuo: true, fontSize: 10.5, lineHeight: 5.8 });
       y += 2;
       y = desenharCartaoDadosCandidato(doc, y, c, custom);
-      y += 3;
+      y += 2;
+
+      // Quadro destaque: Salário / Vencimento-Base do Cargo
+      doc.setFillColor(...PMRC_COLORS.navyLight);
+      doc.setDrawColor(...PMRC_COLORS.navyBorder);
+      doc.setLineWidth(0.35);
+      doc.roundedRect(15, y, 180, 13, 1.8, 1.8, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(...PMRC_COLORS.navyDark);
+      doc.text('REMUNERAÇÃO / VENCIMENTO-BASE DO CARGO:', 20, y + 5.2);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      doc.setTextColor(...PMRC_COLORS.navy);
+      doc.text(salarioCargoTexto, 190, y + 8.5, { align: 'right' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.2);
+      doc.setTextColor(...PMRC_COLORS.slate);
+      doc.text(
+        `${c.cargoNome}${cargoEncontradoGlobal?.cargaHorariaSemanal ? ` • ${cargoEncontradoGlobal.cargaHorariaSemanal}h semanais` : ''}`,
+        20,
+        y + 10.2
+      );
+      y += 18;
+
       y = desenharParagrafosJustificados(doc, y, [p2], { recuo: true, fontSize: 10.2, lineHeight: 5.6 });
       y += 14;
 
@@ -211,8 +263,8 @@ export async function gerarPdfConcursoPmrc(
         blob: doc.output('blob'),
         nomeArquivo: nomeArquivoCandidato(c, 'SolicitacaoAberturaConta'),
         titulo: 'Solicitação de Abertura de Conta Bancária',
-        subtitulo: `${custom.bancoNome} — ${c.nome}`,
-        textoSei: `SOLICITAÇÃO DE ABERTURA DE CONTA\n\nIlmo(a). Sr(a). Gerente do ${custom.bancoNome}\n${custom.bancoEndereco}\n\n${p1}\n\n${p2}\n\n${formatarDataExtensoPTBR(dataIso, 'Rio Claro, RJ')}\n\n${custom.chefeRhNome}\n${custom.chefeRhCargo}`,
+        subtitulo: `${custom.bancoNome} — ${c.nome} (${salarioCargoTexto})`,
+        textoSei: `SOLICITAÇÃO DE ABERTURA DE CONTA\n\nIlmo(a). Sr(a). Gerente do ${custom.bancoNome}\n${custom.bancoEndereco}\n\n${p1}\n\nCARGO: ${c.cargoNome}\nSALÁRIO / VENCIMENTO-BASE DO CARGO: ${salarioCargoTexto}\n\n${p2}\n\n${formatarDataExtensoPTBR(dataIso, 'Rio Claro, RJ')}\n\n${custom.chefeRhNome}\n${custom.chefeRhCargo}`,
         paginas: doc.getNumberOfPages(),
       };
     }
@@ -224,14 +276,7 @@ export async function gerarPdfConcursoPmrc(
       const doc = new jsPDF({ unit: 'mm', format: 'a4' });
       const bancoNome = custom.bancoSalarioNome?.trim() || 'Banco do Brasil';
       const agencia = custom.bancoSalarioAgencia?.trim() || '';
-      const cargoEncontrado = (ctx.cargos || []).find(
-        (cg) =>
-          (c.cargoId && cg.id === c.cargoId) ||
-          cg.nome.trim().toLowerCase() === c.cargoNome.trim().toLowerCase()
-      );
-      const salarioTexto =
-        custom.valorSalarioTexto?.trim() ||
-        (cargoEncontrado?.salarioBase ? formatarMoedaBRL(cargoEncontrado.salarioBase) : 'A informar');
+      const salarioTexto = salarioCargoTexto;
       const enderecoInst =
         configs?.institucional_prefeitura?.enderecoInstitucional ||
         'Av. João Batista Portugal, 230 — Centro, Rio Claro - RJ, 27460-000';

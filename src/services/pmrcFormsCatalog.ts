@@ -90,7 +90,7 @@ export const CATALOGO_FORMULARIOS_PMRC: PmrcFormSpec[] = [
     categoria: 'cartas_checklists',
     titulo: 'Solicitação de Abertura de Conta (Banco do Brasil S/A)',
     tituloCurto: 'Abertura de Conta BB',
-    descricao: 'Ofício bancário oficial solicitando abertura de conta no Banco do Brasil S/A para depósito de proventos do ingressante.',
+    descricao: 'Ofício bancário oficial solicitando abertura de conta no Banco do Brasil S/A para depósito de proventos do ingressante, com valor do salário-base do cargo.',
     targetMode: 'candidato_unico',
     orientacao: 'retrato',
     paginasEstimadas: '1 pág',

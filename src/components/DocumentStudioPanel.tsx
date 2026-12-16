@@ -657,13 +657,21 @@ export function DocumentStudioPanel({
     );
   }, [modelosSalvos, buscaModelo]);
 
-  // Salário automático do cargo do candidato (sugestão para Conta-Salário Servidor)
+  // Salário automático do cargo do candidato (sugestão para Abertura de Conta / Conta-Salário Servidor)
   const salarioSugeridoCandidato = useMemo(() => {
     if (!candidatoSelecionado) return '';
+    const normCargo = (s?: string) =>
+      (s || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    const alvoNome = normCargo(candidatoSelecionado.cargoNome);
     const cg = cargos.find(
       (item) =>
         (candidatoSelecionado.cargoId && item.id === candidatoSelecionado.cargoId) ||
-        item.nome.trim().toLowerCase() === candidatoSelecionado.cargoNome.trim().toLowerCase()
+        normCargo(item.nome) === alvoNome
     );
     return cg?.salarioBase ? formatarMoedaBRL(cg.salarioBase) : '';
   }, [candidatoSelecionado, cargos]);
@@ -1989,6 +1997,50 @@ export function DocumentStudioPanel({
                     >
                       Tabela Resumo (Paisagem)
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {specAtual.camposRelevantes.includes('banco') && (
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <p className="text-[11px] font-semibold text-blue-900">
+                    Dados Bancários &amp; Salário do Cargo
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">
+                        Instituição Bancária
+                      </label>
+                      <input
+                        value={custom.bancoNome}
+                        onChange={(e) => setCustom((p) => ({ ...p, bancoNome: e.target.value }))}
+                        placeholder="Banco do Brasil S/A"
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">
+                        Salário do Cargo (vazio = automático)
+                      </label>
+                      <input
+                        value={custom.valorSalarioTexto}
+                        onChange={(e) =>
+                          setCustom((p) => ({ ...p, valorSalarioTexto: e.target.value }))
+                        }
+                        placeholder={salarioSugeridoCandidato || 'Ex: R$ 3.709,31'}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-500 mb-0.5">
+                      Endereço da Agência
+                    </label>
+                    <input
+                      value={custom.bancoEndereco}
+                      onChange={(e) => setCustom((p) => ({ ...p, bancoEndereco: e.target.value }))}
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                    />
                   </div>
                 </div>
               )}
