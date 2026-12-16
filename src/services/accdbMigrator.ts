@@ -276,19 +276,47 @@ function getFotoPathExato(
   return '';
 }
 
+function parseMoedaAccdb(val: string | number | boolean | null | undefined): number | null {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val !== 'string') return null;
+  const raw = val.replace(/\u00A0/g, ' ').trim();
+  if (!raw) return null;
+  const aposMoeda = raw.match(/(?:r\$\.?|brl)\s*(.+)$/i);
+  const alvo = aposMoeda ? aposMoeda[1].trim() : raw;
+  const match = alvo.match(
+    /\d{1,3}(?:\.\d{3})+,\d+|\d+,\d+|\d{1,3}(?:,\d{3})+\.\d+|\d{4,}\.\d+|\d+\.\d{1,2}(?!\d)|\d{1,3}(?:\.\d{3})+(?!\d)|\d+/
+  );
+  if (!match) return null;
+  const token = match[0];
+  let normalized: string;
+  const hasDot = token.includes('.');
+  const hasComma = token.includes(',');
+  if (hasDot && hasComma) {
+    normalized =
+      token.lastIndexOf(',') > token.lastIndexOf('.')
+        ? token.replace(/\./g, '').replace(',', '.')
+        : token.replace(/,/g, '');
+  } else if (hasComma) {
+    normalized = /^\d{1,3}(?:,\d{3})+$/.test(token)
+      ? token.replace(/,/g, '')
+      : token.replace(',', '.');
+  } else if (hasDot) {
+    normalized = /^\d{1,3}(?:\.\d{3})+$/.test(token) ? token.replace(/\./g, '') : token;
+  } else {
+    normalized = token;
+  }
+  const n = Number(normalized);
+  return Number.isFinite(n) ? n : null;
+}
+
 function getNum(
   rowNorm: Record<string, string | number | boolean | null>,
   aliases: string[],
   padrao = 0
 ): number {
   for (const a of aliases) {
-    const val = rowNorm[a];
-    if (typeof val === 'number' && Number.isFinite(val)) return val;
-    if (typeof val === 'string' && val.trim() !== '') {
-      const cleaned = val.replace(/[R$\s]/g, '').replace(/\.(?=\d{3}(?:[,.]|$))/g, '').replace(',', '.');
-      const n = Number(cleaned);
-      if (Number.isFinite(n)) return n;
-    }
+    const parsed = parseMoedaAccdb(rowNorm[a]);
+    if (parsed !== null) return parsed;
   }
   return padrao;
 }
@@ -802,8 +830,43 @@ export function mapearTabelaAccdb(
       const codigo = getStr(r, ['codigo', 'cod', 'lei', 'sigla']) || `CG-${slugSeguro(nome, 16).toUpperCase()}`;
       const totalVagas = Math.max(0, Math.min(100000, Math.round(getNum(r, ['total', 'total_vagas', 'vagas', 'qtd_vagas', 'vagas_criadas'], 0))));
       const vagasOcupadas = Math.max(0, Math.min(100000, Math.round(getNum(r, ['ocupados', 'vagas_ocupadas', 'ocupadas', 'providos'], 0))));
-      const salario = getNum(r, ['salario', 'salario_base', 'vencimento'], -1);
-      const ch = Math.round(getNum(r, ['carga_horaria', 'ch', 'horas_semanais'], 0));
+      let salario = getNum(
+        r,
+        [
+          'salario_base',
+          'salariobase',
+          'salario',
+          'sal_base',
+          'sal_estat',
+          'vencimento_base',
+          'vencimentobase',
+          'vencimento',
+          'vencimentos',
+          'remuneracao',
+          'remuneracao_base',
+          'valor_salario',
+          'piso_salarial',
+          'sal',
+        ],
+        -1
+      );
+      if (salario < 0) {
+        for (const [k, v] of Object.entries(r)) {
+          if (
+            (k.includes('salario') || k.includes('vencimento') || k.includes('remunerac') || k.startsWith('sal_')) &&
+            !k.includes('data') &&
+            !k.startsWith('dt_') &&
+            !k.includes('obs')
+          ) {
+            const parsed = parseMoedaAccdb(v);
+            if (parsed !== null && parsed > 0) {
+              salario = parsed;
+              break;
+            }
+          }
+        }
+      }
+      const ch = Math.round(getNum(r, ['carga_horaria', 'cargahoraria', 'carga_horaria_semanal', 'ch', 'horas_semanais'], 0));
 
       const id = idDeterministico('cargo', nome);
       adicionarUnico({
@@ -817,7 +880,7 @@ export function mapearTabelaAccdb(
           nivelEscolaridade: getStr(r, ['escolaridade', 'nivel', 'formacao']).slice(0, 80) || undefined,
           regime: 'estatutario',
           cargaHorariaSemanal: ch >= 1 && ch <= 60 ? ch : undefined,
-          salarioBase: salario >= 0 && salario <= 1000000 ? arredondar2(salario) : undefined,
+          salarioBase: salario > 0 && salario <= 1000000 ? arredondar2(salario) : undefined,
           ativo: true,
         }),
       });

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { SGRH_ACCESS_2010_VBA_EXTRATOR } from '../codeSnippets.ts';
 import { DatabaseSanitizerPanel } from '../components/DatabaseSanitizerPanel.tsx';
+import { formatarMoedaBRL } from '../services/domainRules.ts';
 import type { PerfilUsuario, UsuarioPerfil } from '../types/database.ts';
 import {
   analisarSincronizacaoPlanilha,
@@ -82,8 +83,8 @@ const DESTINOS_PLANILHA: DestinoMeta[] = [
     id: 'cargos_vagas',
     titulo: 'Quadro de Cargos e Vagas',
     descricao:
-      'Compatível com 03_Cargos_Vagas.xlsx. Atualiza totais, vagas ocupadas, carga horária e escolaridade sem duplicar cargos.',
-    colunasExemplo: 'Codigo, Cargo, TotalVagas, VagasOcupadas, CargaHoraria, Escolaridade',
+      'Compatível com 03_Cargos_Vagas.xlsx ou planilhas de cargos/salários. Atualiza totais, vagas ocupadas, carga horária, escolaridade e salário base sem duplicar cargos.',
+    colunasExemplo: 'Codigo, Cargo, TotalVagas, VagasOcupadas, CargaHoraria, Escolaridade, SalarioBase',
     roles: ['admin_rh', 'operador_concursos'],
   },
   {
@@ -1009,6 +1010,15 @@ export function ImportadorPage({ perfil, onNotify, onContextSummary }: Importado
                                 : ''}
                               {item.dadosMapeados.processoJudicial
                                 ? ` · Proc. ${String(item.dadosMapeados.processoJudicial)}`
+                                : ''}
+                              {previaPlanilha.destino === 'cargos_vagas' &&
+                              typeof item.dadosMapeados.salarioBase === 'number' &&
+                              item.dadosMapeados.salarioBase > 0
+                                ? `Salário: ${formatarMoedaBRL(item.dadosMapeados.salarioBase)}`
+                                : ''}
+                              {previaPlanilha.destino === 'cargos_vagas' &&
+                              typeof item.dadosMapeados.cargaHorariaSemanal === 'number'
+                                ? `${typeof item.dadosMapeados.salarioBase === 'number' && item.dadosMapeados.salarioBase > 0 ? ' · ' : ''}${item.dadosMapeados.cargaHorariaSemanal}h/sem`
                                 : ''}
                             </p>
                           </td>

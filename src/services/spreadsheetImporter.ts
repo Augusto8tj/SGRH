@@ -20,6 +20,7 @@ import {
   calcularDataFinalPena,
   calcularPrazoMesesContrato,
   formatarDataBR,
+  formatarMoedaBRL,
   hojeISO,
   inferirSituacaoPorObservacoesApenado,
   limparDocumento,
@@ -27,7 +28,7 @@ import {
   PARAMETROS_ESTAGIO_PADRAO,
   validarCPF,
 } from './domainRules.ts';
-import { registrarAuditoriaLGPD } from './rhRepository.ts';
+import { invalidateRepoCache, registrarAuditoriaLGPD } from './rhRepository.ts';
 import { diagnosticarAnoCandidato } from './databaseSanitizer.ts';
 import {
   normalizarNivelEstagio,
@@ -215,20 +216,130 @@ function pareceCaminhoImagem(valor: unknown): boolean {
   return /[\\/]/.test(s) || /\.(png|jpe?g|webp|bmp|gif|jfif)$/i.test(s);
 }
 
+function parseValorMonetario(val: unknown): number | null {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : null;
+  }
+  if (val === undefined || val === null) return null;
+  const raw = String(val).replace(/\u00A0/g, ' ').trim();
+  if (!raw) return null;
+
+  // Se houver prefixo monetário (R$, r$, BRL), prioriza o número imediatamente após ele
+  const aposMoeda = raw.match(/(?:r\$\.?|brl)\s*(.+)$/i);
+  const alvo = aposMoeda ? aposMoeda[1].trim() : raw;
+
+  const match = alvo.match(
+    /\d{1,3}(?:\.\d{3})+,\d+|\d+,\d+|\d{1,3}(?:,\d{3})+\.\d+|\d{4,}\.\d+|\d+\.\d{1,2}(?!\d)|\d{1,3}(?:\.\d{3})+(?!\d)|\d+/
+  );
+  if (!match) return null;
+  const token = match[0];
+
+  let normalized: string;
+  const hasDot = token.includes('.');
+  const hasComma = token.includes(',');
+  if (hasDot && hasComma) {
+    normalized =
+      token.lastIndexOf(',') > token.lastIndexOf('.')
+        ? token.replace(/\./g, '').replace(',', '.')
+        : token.replace(/,/g, '');
+  } else if (hasComma) {
+    normalized = /^\d{1,3}(?:,\d{3})+$/.test(token)
+      ? token.replace(/,/g, '')
+      : token.replace(',', '.');
+  } else if (hasDot) {
+    normalized = /^\d{1,3}(?:\.\d{3})+$/.test(token) ? token.replace(/\./g, '') : token;
+  } else {
+    normalized = token;
+  }
+
+  const num = Number(normalized);
+  return Number.isFinite(num) ? num : null;
+}
+
 function pegarNumero(rowNorm: Record<string, unknown>, aliases: string[], padrao = 0): number {
   for (const alias of aliases) {
     const val = rowNorm[alias];
-    if (typeof val === 'number' && Number.isFinite(val)) return val;
-    if (val !== undefined && val !== null && String(val).trim() !== '') {
-      const cleaned = String(val)
-        .replace(/[R$\s]/g, '')
-        .replace(/\.(?=\d{3}(?:[,.]|$))/g, '')
-        .replace(',', '.');
-      const num = Number(cleaned);
-      if (Number.isFinite(num)) return num;
-    }
+    const parsed = parseValorMonetario(val);
+    if (parsed !== null) return parsed;
   }
   return padrao;
+}
+
+const ALIASES_SALARIO_CARGO = [
+  'salario_base',
+  'salariobase',
+  'salario',
+  'sal_base',
+  'sal_estat',
+  'salario_estatutario',
+  'salario_efetivo',
+  'salario_mensal',
+  'salario_inicial',
+  'salario_bruto',
+  'salario_atual',
+  'salario_r',
+  'salario_rs',
+  'salario_base_r',
+  'salario_base_rs',
+  'vencimento_base',
+  'vencimentobase',
+  'vencimento',
+  'vencimentos',
+  'venc_base',
+  'vencimento_inicial',
+  'vencimento_r',
+  'vencimento_rs',
+  'remuneracao_base',
+  'remuneracaobase',
+  'remuneracao',
+  'remuneracao_mensal',
+  'remuneracao_inicial',
+  'remuneracao_r',
+  'remuneracao_rs',
+  'valor_salario',
+  'valor_do_salario',
+  'vl_salario',
+  'vlr_salario',
+  'piso_salarial',
+  'piso',
+  'proventos',
+  'sal',
+  'valor',
+];
+
+function pegarSalarioCargo(rowNorm: Record<string, unknown>): number {
+  // 1. Tenta aliases exatos em ordem de prioridade
+  for (const alias of ALIASES_SALARIO_CARGO) {
+    if (!(alias in rowNorm)) continue;
+    const parsed = parseValorMonetario(rowNorm[alias]);
+    if (parsed !== null && parsed >= 0) return parsed;
+  }
+
+  // 2. Fallback inteligente por palavra-chave no cabeçalho (ex.: "Salário 2025 (R$)", "Vencimento Padrão")
+  for (const [chave, val] of Object.entries(rowNorm)) {
+    const pareceSalario =
+      chave.includes('salario') ||
+      chave.includes('vencimento') ||
+      chave.includes('remunerac') ||
+      chave.includes('piso_sal') ||
+      chave.includes('provento') ||
+      chave.startsWith('sal_');
+    if (!pareceSalario) continue;
+    if (
+      chave.includes('data') ||
+      chave.startsWith('dt_') ||
+      chave.includes('obs') ||
+      chave.includes('tipo') ||
+      chave.includes('lei') ||
+      chave.includes('ref')
+    ) {
+      continue;
+    }
+    const parsed = parseValorMonetario(val);
+    if (parsed !== null && parsed >= 0) return parsed;
+  }
+
+  return -1;
 }
 
 function pegarBool(
@@ -408,9 +519,14 @@ const LABELS_CAMPOS: Record<string, string> = {
   atividades3: 'Atividade 3',
 };
 
-function formatarValorCurto(v: unknown): string {
+function formatarValorCurto(v: unknown, campo?: string): string {
   if (v === undefined || v === null || v === '') return 'vazio';
   if (typeof v === 'boolean') return v ? 'Sim' : 'Não';
+  if (campo === 'salarioBase') {
+    const num = parseValorMonetario(v);
+    if (num !== null && num > 0) return formatarMoedaBRL(num);
+    if (num === 0) return 'vazio';
+  }
   const s = String(v);
   return s.length > 36 ? `${s.slice(0, 33)}...` : s;
 }
@@ -616,9 +732,18 @@ export function detectarDestinoPlanilhaAutomatico(
     nArq.includes('cargo') ||
     cols.has('totalvagas') ||
     cols.has('total_vagas') ||
+    cols.has('vagas_lei') ||
     cols.has('vagasocupadas') ||
     cols.has('vagas_ocupadas') ||
-    cols.has('cargos_efetivos')
+    cols.has('cargos_efetivos') ||
+    (!cols.has('cpf') &&
+      (cols.has('cargo') || cols.has('denominacao')) &&
+      (cols.has('salario') ||
+        cols.has('salario_base') ||
+        cols.has('salariobase') ||
+        cols.has('vencimento') ||
+        cols.has('vencimento_base') ||
+        cols.has('remuneracao')))
   ) {
     sugerido = 'cargos_vagas';
   } else if (
@@ -1304,8 +1429,8 @@ function mesclarRegistroGenerico(
         patch[campo] = valNovo;
         alteracoes.push({
           campo: LABELS_CAMPOS[campo] || campo,
-          antes: formatarValorCurto(valAtual),
-          depois: formatarValorCurto(valNovo),
+          antes: formatarValorCurto(valAtual, campo),
+          depois: formatarValorCurto(valNovo, campo),
         });
       }
     } else if (
@@ -1316,8 +1441,8 @@ function mesclarRegistroGenerico(
       patch[campo] = valNovo;
       alteracoes.push({
         campo: LABELS_CAMPOS[campo] || campo,
-        antes: formatarValorCurto(valAtual),
-        depois: formatarValorCurto(valNovo),
+        antes: formatarValorCurto(valAtual, campo),
+        depois: formatarValorCurto(valNovo, campo),
       });
     }
   }
@@ -1567,17 +1692,40 @@ export async function analisarSincronizacaoPlanilha(params: {
         `CG-${slugSeguro(nome, 16).toUpperCase()}`;
       const totalVagas = Math.max(
         0,
-        Math.min(100000, Math.round(pegarNumero(norm, ['totalvagas', 'total_vagas', 'total', 'vagas'], 0)))
+        Math.min(
+          100000,
+          Math.round(
+            pegarNumero(
+              norm,
+              ['totalvagas', 'total_vagas', 'vagas_lei', 'vagaslei', 'vagas_criadas', 'qtd_vagas', 'total', 'vagas'],
+              0
+            )
+          )
+        )
       );
       const vagasOcupadas = Math.max(
         0,
         Math.min(
           100000,
-          Math.round(pegarNumero(norm, ['vagasocupadas', 'vagas_ocupadas', 'ocupados', 'ocupadas'], 0))
+          Math.round(pegarNumero(norm, ['vagasocupadas', 'vagas_ocupadas', 'ocupados', 'ocupadas', 'providos'], 0))
         )
       );
-      const ch = Math.round(pegarNumero(norm, ['cargahoraria', 'carga_horaria', 'carga_horaria_semanal', 'ch'], 0));
-      const salario = pegarNumero(norm, ['salario', 'salario_base', 'sal_estat'], -1);
+      const ch = Math.round(
+        pegarNumero(
+          norm,
+          ['cargahoraria', 'carga_horaria', 'carga_horaria_semanal', 'cargahorariasemanal', 'horas_semanais', 'ch'],
+          0
+        )
+      );
+      const salario = pegarSalarioCargo(norm);
+      const regimeRaw = normalizarChave(pegarCampo(norm, ['regime', 'regime_juridico', 'vinculo']));
+      const regimeMapeado = regimeRaw.includes('celet') || regimeRaw.includes('clt')
+        ? 'celetista'
+        : regimeRaw.includes('comiss')
+          ? 'comissionado'
+          : regimeRaw.includes('temp') || regimeRaw.includes('pss') || regimeRaw.includes('contrat')
+            ? 'temporario'
+            : 'estatutario';
 
       const chaveNatural = normalizarChave(nome);
       const docIdPadrao = idDeterministico('cargo', nome);
@@ -1594,9 +1742,9 @@ export async function analisarSincronizacaoPlanilha(params: {
           vagasOcupadas,
           nivelEscolaridade:
             pegarCampo(norm, ['escolaridade', 'nivel', 'nivel_escolaridade']).slice(0, 80) || undefined,
-          regime: 'estatutario',
+          regime: regimeMapeado,
           cargaHorariaSemanal: ch >= 1 && ch <= 60 ? ch : undefined,
-          salarioBase: salario >= 0 && salario <= 1000000 ? arredondar2(salario) : undefined,
+          salarioBase: salario > 0 && salario <= 1000000 ? arredondar2(salario) : undefined,
           ativo: true,
         }),
       });
@@ -3283,6 +3431,15 @@ export async function executarSincronizacaoPlanilha(params: {
   if (limparIds.length > 0) {
     params.onProgress?.(`Removendo ${limparIds.length} registro(s) duplicado(s) antigo(s)...`);
     duplicatasRemovidas = await gasBatchDelete(previa.destino as ColecaoGas, limparIds);
+  }
+
+  // Invalida o cache local da coleção sincronizada para refletir imediatamente nas telas
+  if (previa.destino === 'solicitacoes') {
+    invalidateRepoCache('solicitacoes', 'solicitacoes_itens');
+  } else if (previa.destino === 'contratos_estagio') {
+    invalidateRepoCache('contratos_estagio', 'estagiarios');
+  } else {
+    invalidateRepoCache(previa.destino);
   }
 
   await registrarAuditoriaLGPD({
