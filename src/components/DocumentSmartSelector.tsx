@@ -6,11 +6,14 @@ import {
   ChevronDown,
   ChevronUp,
   Filter,
+  Mail,
+  MessageSquare,
   RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
   Square,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -36,9 +39,11 @@ import {
 } from '../services/estagiosNormalizer.ts';
 import {
   carregarParametrosEdital,
+  excluirLoteSalvo,
   listarLotesPublicacaoPorDia,
   type LotePublicacaoUnificado,
 } from '../services/convocacaoEngine.ts';
+import { ComunicacaoCandidatoModal } from './ComunicacaoCandidatoModal.tsx';
 
 type EscopoCandidato =
   | 'todos'
@@ -274,6 +279,16 @@ export function DocumentSmartSelector({
   const [lotesRefreshTick, setLotesRefreshTick] = useState(0);
   const [filtroDiaLotePub, setFiltroDiaLotePub] = useState('');
   const [lotePublicacaoSelecionadoId, setLotePublicacaoSelecionadoId] = useState('');
+  const [confirmandoExclusaoLoteId, setConfirmandoExclusaoLoteId] = useState<string | null>(null);
+  const [comunicacaoAlvo, setComunicacaoAlvo] = useState<{
+    candidato: Candidato;
+    abaInicial: 'whatsapp' | 'email';
+    dataComparecimentoIso?: string;
+    horaComparecimento?: string;
+    situacaoTexto?: string;
+    secretariaDestino?: string;
+    seiNup?: string;
+  } | null>(null);
 
   useEffect(() => {
     function onLotesUpdated() {
@@ -355,6 +370,65 @@ export function DocumentSmartSelector({
       somarAoAtual
         ? `Lote "${loteSel.titulo}" somado à publicação de ${loteSel.dataLabel} (${novosIds.length} convocado(s) no total).`
         : `Lote "${loteSel.titulo}" (${loteSel.dataLabel}) carregado com ${loteSel.candidatoIds.length} convocado(s) e texto/regras do edital ${loteSel.editalCodigo}.`
+    );
+  }
+
+  function handleAbrirComunicacaoResumo(
+    item: LotePublicacaoUnificado['candidatosResumo'][number],
+    loteRef: LotePublicacaoUnificado,
+    abaInicial: 'whatsapp' | 'email'
+  ) {
+    const encontrado = candidatos.find((c) => c.id === item.id);
+    if (!encontrado && !baseCompletaCarregada) {
+      onCarregarBaseCompletaCandidatos?.();
+    }
+    const cand: Candidato = encontrado ?? {
+      id: item.id,
+      editalCodigo: item.editalCodigo || loteRef.editalCodigo,
+      cargoNome: item.cargoNome,
+      nome: item.nome,
+      cpf: '',
+      cpfMascarado: '***.***.***-**',
+      telefone: item.telefone,
+      email: item.email,
+      status: 'convocado',
+      convocado: true,
+      compareceu: false,
+      naoCompareceu: false,
+      documentacaoOk: false,
+      tipoConvocacao: 'efetiva',
+      secretariaDestino: item.secretaria || loteRef.secretaria,
+      seiNup: item.seiNup || loteRef.seiNup,
+      eventoComparecimento: item.situacaoTexto,
+      createdBy: '',
+      createdAt: '',
+      updatedAt: '',
+    };
+    setComunicacaoAlvo({
+      candidato: cand,
+      abaInicial,
+      dataComparecimentoIso: item.dataComparecimentoIso || loteRef.dataIso,
+      horaComparecimento: item.horarioTexto,
+      situacaoTexto: item.situacaoTexto,
+      secretariaDestino: item.secretaria || loteRef.secretaria,
+      seiNup: item.seiNup || loteRef.seiNup,
+    });
+  }
+
+  function handleConfirmarExcluirLoteSalvo(loteAlvo: LotePublicacaoUnificado) {
+    if (loteAlvo.origem !== 'lote_salvo' || !loteAlvo.rawLoteId) return;
+    excluirLoteSalvo(loteAlvo.rawLoteId);
+    setConfirmandoExclusaoLoteId(null);
+    if (lotePublicacaoSelecionadoId === loteAlvo.id) {
+      setLotePublicacaoSelecionadoId('');
+      if (specAtual.targetMode === 'candidatos_lote') {
+        onChangeLoteCandidatoIds([]);
+      }
+    }
+    setLotesRefreshTick((t) => t + 1);
+    onNotify(
+      'info',
+      `${loteAlvo.status === 'rascunho' ? 'Rascunho' : 'Lote salvo'} "${loteAlvo.titulo}" excluído.`
     );
   }
 
@@ -1505,14 +1579,51 @@ export function DocumentSmartSelector({
                   </div>
 
                   <div className="sm:col-span-2">
-                    <label className="block text-[10px] font-semibold text-blue-900 mb-0.5">
-                      Lotes ({lotesPublicacaoTodos.length})
-                    </label>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-0.5">
+                      <label className="block text-[10px] font-semibold text-blue-900">
+                        Lotes ({lotesPublicacaoTodos.length})
+                      </label>
+                      {lotePublicacaoAtivo?.origem === 'lote_salvo' && (
+                        confirmandoExclusaoLoteId === lotePublicacaoAtivo.id ? (
+                          <div className="inline-flex items-center gap-1.5 text-[10px]">
+                            <span className="text-red-700 font-semibold">Excluir este lote?</span>
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmarExcluirLoteSalvo(lotePublicacaoAtivo)}
+                              className="px-1.5 py-0.5 rounded bg-red-600 text-white font-semibold hover:bg-red-700"
+                            >
+                              Sim, excluir
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmandoExclusaoLoteId(null)}
+                              className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-medium hover:bg-slate-300"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmandoExclusaoLoteId(lotePublicacaoAtivo.id)}
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-red-700 hover:underline"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>
+                              {lotePublicacaoAtivo.status === 'rascunho'
+                                ? 'Excluir rascunho'
+                                : 'Excluir lote salvo'}
+                            </span>
+                          </button>
+                        )
+                      )}
+                    </div>
                     <select
                       aria-label="Selecionar Lote (mais recentes primeiro)"
                       value={lotePublicacaoSelecionadoId}
                       onChange={(e) => {
                         const id = e.target.value;
+                        setConfirmandoExclusaoLoteId(null);
                         if (!id) {
                           setLotePublicacaoSelecionadoId('');
                           return;
@@ -1849,19 +1960,57 @@ export function DocumentSmartSelector({
                     </label>
                   )}
                 </div>
-                <div className="flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <span className="text-slate-500 font-mono truncate">
                     CPF {candidatoSelecionado.cpfMascarado}
                     {candidatoSelecionado.seiNup ? ` · ${candidatoSelecionado.seiNup}` : ''}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => aplicarMetadadosCandidato(candidatoSelecionado)}
-                    className="font-semibold text-blue-900 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                  >
-                    <SlidersHorizontal className="w-3 h-3" />
-                    Sincronizar SEI/Secretaria
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setComunicacaoAlvo({
+                          candidato: candidatoSelecionado,
+                          abaInicial: 'whatsapp',
+                        })
+                      }
+                      title={
+                        candidatoSelecionado.telefone
+                          ? `WhatsApp (${candidatoSelecionado.telefone})`
+                          : 'Abrir mensagem de WhatsApp (telefone não cadastrado)'
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 font-semibold whitespace-nowrap"
+                    >
+                      <MessageSquare className="w-3 h-3" />
+                      <span>WhatsApp</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setComunicacaoAlvo({
+                          candidato: candidatoSelecionado,
+                          abaInicial: 'email',
+                        })
+                      }
+                      title={
+                        candidatoSelecionado.email
+                          ? `E-mail (${candidatoSelecionado.email})`
+                          : 'Abrir modelo de E-mail (e-mail não cadastrado)'
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-blue-900 border border-blue-200 hover:bg-blue-100 font-semibold whitespace-nowrap"
+                    >
+                      <Mail className="w-3 h-3" />
+                      <span>E-mail</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => aplicarMetadadosCandidato(candidatoSelecionado)}
+                      className="font-semibold text-blue-900 hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <SlidersHorizontal className="w-3 h-3" />
+                      Sincronizar SEI/Secretaria
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1941,7 +2090,7 @@ export function DocumentSmartSelector({
                     </select>
                   </div>
 
-                  {/* Exibição dos convocados do lote escolhido + opção de somar lote do mesmo dia/edital */}
+                  {/* Exibição dos convocados do lote escolhido + WhatsApp/E-mail + excluir lote/rascunho */}
                   {lotePublicacaoAtivo && (
                     <div className="bg-white rounded-md border border-blue-200/90 p-2.5 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
@@ -1953,9 +2102,46 @@ export function DocumentSmartSelector({
                             ({lotePublicacaoAtivo.dataLabel} · {lotePublicacaoAtivo.editalCodigo})
                           </span>
                         </div>
-                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-900 font-semibold tabular-nums">
-                          {lotePublicacaoAtivo.candidatosResumo.length} convocado(s)
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-900 font-semibold tabular-nums">
+                            {lotePublicacaoAtivo.candidatosResumo.length} convocado(s)
+                          </span>
+                          {lotePublicacaoAtivo.origem === 'lote_salvo' && (
+                            confirmandoExclusaoLoteId === lotePublicacaoAtivo.id ? (
+                              <div className="inline-flex items-center gap-1 text-[10px]">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleConfirmarExcluirLoteSalvo(lotePublicacaoAtivo)
+                                  }
+                                  className="px-2 py-0.5 rounded bg-red-600 text-white font-semibold hover:bg-red-700"
+                                >
+                                  Confirmar exclusão
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmandoExclusaoLoteId(null)}
+                                  className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-medium hover:bg-slate-300"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmandoExclusaoLoteId(lotePublicacaoAtivo.id)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 text-[10px] font-semibold"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>
+                                  {lotePublicacaoAtivo.status === 'rascunho'
+                                    ? 'Excluir rascunho'
+                                    : 'Excluir lote'}
+                                </span>
+                              </button>
+                            )
+                          )}
+                        </div>
                       </div>
 
                       {outrosLotesMesmoDiaEdital.length > 0 && (
@@ -1976,13 +2162,13 @@ export function DocumentSmartSelector({
                         </div>
                       )}
 
-                      <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded">
+                      <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded">
                         {lotePublicacaoAtivo.candidatosResumo.map((item, idx) => (
                           <div
                             key={`${item.id}-${idx}`}
-                            className="px-2 py-1.5 text-[11px] flex items-center justify-between gap-2"
+                            className="px-2 py-1.5 text-[11px] flex items-center justify-between gap-2 hover:bg-slate-50/70"
                           >
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                               <p className="font-semibold text-slate-800 truncate">
                                 {idx + 1}. {item.nome}
                               </p>
@@ -1991,11 +2177,47 @@ export function DocumentSmartSelector({
                                 {item.secretaria ? ` · ${item.secretaria}` : ''}
                               </p>
                             </div>
-                            {item.horarioTexto && (
-                              <span className="font-mono text-[10px] font-semibold text-blue-900 shrink-0 tabular-nums">
-                                {item.horarioTexto}
-                              </span>
-                            )}
+                            <div className="flex items-center gap-1 shrink-0">
+                              {item.horarioTexto && (
+                                <span className="font-mono text-[10px] font-semibold text-blue-900 tabular-nums mr-1">
+                                  {item.horarioTexto}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAbrirComunicacaoResumo(
+                                    item,
+                                    lotePublicacaoAtivo,
+                                    'whatsapp'
+                                  )
+                                }
+                                title={
+                                  item.telefone
+                                    ? `Enviar WhatsApp (${item.telefone})`
+                                    : 'Visualizar mensagem de WhatsApp'
+                                }
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-[10px] font-semibold"
+                              >
+                                <MessageSquare className="w-3 h-3" />
+                                <span className="hidden sm:inline">WhatsApp</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAbrirComunicacaoResumo(item, lotePublicacaoAtivo, 'email')
+                                }
+                                title={
+                                  item.email
+                                    ? `Enviar E-mail (${item.email})`
+                                    : 'Visualizar texto de E-mail'
+                                }
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 text-blue-900 border border-blue-200 hover:bg-blue-100 text-[10px] font-semibold"
+                              >
+                                <Mail className="w-3 h-3" />
+                                <span className="hidden sm:inline">E-mail</span>
+                              </button>
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -2321,6 +2543,20 @@ export function DocumentSmartSelector({
           </div>
         )}
       </div>
+
+      {comunicacaoAlvo && (
+        <ComunicacaoCandidatoModal
+          candidato={comunicacaoAlvo.candidato}
+          abaInicial={comunicacaoAlvo.abaInicial}
+          dataComparecimentoIso={comunicacaoAlvo.dataComparecimentoIso}
+          horaComparecimento={comunicacaoAlvo.horaComparecimento}
+          situacaoTexto={comunicacaoAlvo.situacaoTexto}
+          secretariaDestino={comunicacaoAlvo.secretariaDestino}
+          seiNup={comunicacaoAlvo.seiNup}
+          onClose={() => setComunicacaoAlvo(null)}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 }

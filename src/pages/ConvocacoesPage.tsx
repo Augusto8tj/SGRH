@@ -72,7 +72,9 @@ import {
   gerarSugestaoLoteParaProcesso,
   gerarTextoPublicidadePadrao,
   gerarTextoTelegramaConvocacao,
+  inferirListaOrigemCandidato,
   LABEL_LISTA_CONVOCACAO,
+  listarLotesPublicacaoPorDia,
   listarSolicitacoesComItens,
   mapearHorariosOcupadosPorData,
   mesclarLotesMesmoEdital,
@@ -86,11 +88,13 @@ import {
   salvarParametrosEdital,
   serializarItemLote,
   SIGLA_LISTA_CONVOCACAO,
+  sincronizarLotesSalvosDaNuvem,
   somarDiasISO,
   type AgendaEventoConvocacao,
   type ItemLoteConvocacao,
   type ListaConvocacao,
   type LoteConvocacaoSalvo,
+  type LotePublicacaoUnificado,
   type ParametrosEditalConvocacao,
   type ParecerIAConvocacao,
   type SolicitacaoComItens,
@@ -324,6 +328,8 @@ export function ConvocacoesPage({
   );
   const [tituloLoteAtivo, setTituloLoteAtivo] = useState<string>('');
   const [loteAlteracoesPendentes, setLoteAlteracoesPendentes] = useState<boolean>(false);
+  const [confirmandoExclusaoLote, setConfirmandoExclusaoLote] = useState<boolean>(false);
+  const [loteBancoAtivoId, setLoteBancoAtivoId] = useState<string>('');
   const editalLoteAnteriorRef = useRef<string>('');
   const pularResetEditalRef = useRef<boolean>(false);
 
@@ -429,6 +435,22 @@ export function ConvocacoesPage({
   useEffect(() => {
     void carregarDados(false);
   }, [carregarDados]);
+
+  // Hidrata lotes salvos da nuvem (configuracoes_rh) e mantém sincronizado com alterações na Central de Documentos
+  useEffect(() => {
+    let ativo = true;
+    void sincronizarLotesSalvosDaNuvem().then((sincronizados) => {
+      if (ativo) setLotesSalvosTodos(sincronizados);
+    });
+    function onLotesUpdated() {
+      setLotesSalvosTodos(carregarTodosLotesSalvos());
+    }
+    window.addEventListener('sgrh:lotes-updated', onLotesUpdated);
+    return () => {
+      ativo = false;
+      window.removeEventListener('sgrh:lotes-updated', onLotesUpdated);
+    };
+  }, []);
 
   // Candidatos válidos segundo o corte de ano (impede contaminação por concursos antigos)
   const candidatosNoEscopoAno = useMemo(() => {
@@ -772,12 +794,27 @@ export function ConvocacoesPage({
     }
   }, [editalSelecionado]);
 
-  // Lotes salvos estritamente do Edital selecionado + opções de mesclagem no mesmo dia/edital
+  // Lotes salvos estritamente do Edital selecionado + lotes efetivados no banco + opções de mesclagem
   const lotesSalvosDoEdital = useMemo(() => {
     if (!editalSelecionado) return [];
     const alvo = editalSelecionado.trim().toLowerCase();
-    return lotesSalvosTodos.filter((l) => l.editalCodigo.trim().toLowerCase() === alvo);
+    return lotesSalvosTodos
+      .filter((l) => l.editalCodigo.trim().toLowerCase() === alvo)
+      .sort(
+        (a, b) =>
+          (b.dataComparecimentoIso || '').localeCompare(a.dataComparecimentoIso || '') ||
+          (b.atualizadoEm || '').localeCompare(a.atualizadoEm || '')
+      );
   }, [lotesSalvosTodos, editalSelecionado]);
+
+  const lotesBancoDoEdital = useMemo<LotePublicacaoUnificado[]>(() => {
+    if (!editalSelecionado) return [];
+    const alvo = editalSelecionado.trim().toLowerCase();
+    return listarLotesPublicacaoPorDia(candidatosNoEscopoAno).filter(
+      (l) =>
+        l.origem === 'banco_convocacoes' && l.editalCodigo.trim().toLowerCase() === alvo
+    );
+  }, [candidatosNoEscopoAno, editalSelecionado]);
 
   const outrosLotesDoMesmoEdital = useMemo(() => {
     return lotesSalvosDoEdital
@@ -1821,15 +1858,19 @@ export function ConvocacoesPage({
     }
   }
 
-  function handleNovoLote() {
+  function handleNovoLote(silencioso = false) {
     setLoteAtivoId(`lote_${Date.now().toString(36)}`);
+    setLoteBancoAtivoId('');
+    setConfirmandoExclusaoLote(false);
     setTituloLoteAtivo('');
     setLote([]);
     setItemFocadoId(null);
     setItemLoteEditandoId(null);
     setLoteEfetivadoInfo(null);
     setLoteAlteracoesPendentes(false);
-    onNotify('info', `Novo lote em branco iniciado para o edital ${editalSelecionado || 'atual'}.`);
+    if (!silencioso) {
+      onNotify('info', `Novo lote em branco iniciado para o edital ${editalSelecionado || 'atual'}.`);
+    }
   }
 
   async function garantirCandidatosEditalCarregados(editalCod: string): Promise<Candidato[]> {
@@ -1856,6 +1897,8 @@ export function ConvocacoesPage({
 
   async function handleSelecionarLoteSalvo(id: string) {
     if (!id) return;
+    setConfirmandoExclusaoLote(false);
+    setLoteBancoAtivoId('');
     const alvo = lotesSalvosTodos.find((l) => l.id === id);
     if (!alvo) return;
     const idsNecessarios = alvo.itens.map((i) => i.candidatoId);
@@ -1886,13 +1929,68 @@ export function ConvocacoesPage({
     );
   }
 
-  function handleExcluirLoteSalvoAtivo() {
-    const existe = lotesSalvosTodos.some((l) => l.id === loteAtivoId);
-    if (!existe) return;
-    const next = excluirLoteSalvo(loteAtivoId);
-    setLotesSalvosTodos(next);
-    handleNovoLote();
-    onNotify('info', 'Lote salvo removido.');
+  function handleSelecionarLoteBanco(bancoId: string) {
+    const alvo = lotesBancoDoEdital.find((l) => l.id === bancoId);
+    if (!alvo) return;
+    setConfirmandoExclusaoLote(false);
+    const candMap = new Map<string, Candidato>();
+    for (const c of candidatos) {
+      if (c.id) candMap.set(c.id, c);
+    }
+    const itensMontados: ItemLoteConvocacao[] = [];
+    for (const r of alvo.candidatosResumo) {
+      const c = candMap.get(r.id);
+      if (!c) continue;
+      const dataIso =
+        r.dataComparecimentoIso ||
+        (alvo.dataIso && alvo.dataIso !== '0000-00-00' ? alvo.dataIso : dataComparecimentoIso);
+      const hora = r.horarioTexto || horaInicial;
+      itensMontados.push({
+        candidato: c,
+        listaUsada: r.lista || inferirListaOrigemCandidato(c),
+        dataComparecimentoIso: dataIso,
+        horaComparecimento: hora,
+        situacaoTexto:
+          r.situacaoTexto ||
+          c.eventoComparecimento ||
+          formatarSituacaoComparecimento(dataIso, hora),
+        secretariaDestino: r.secretaria || c.secretariaDestino || secretariaPadrao,
+        seiNup: r.seiNup || c.seiNup || c.processoSolicitacao || seiPadrao,
+        tipoConvocacao: c.tipoConvocacao === 'temporaria' ? 'temporaria' : 'efetiva',
+      });
+    }
+    setLoteAtivoId(`lote_${Date.now().toString(36)}`);
+    setLoteBancoAtivoId(alvo.id);
+    setTituloLoteAtivo(alvo.titulo);
+    if (alvo.dataIso && alvo.dataIso !== '0000-00-00') {
+      setDataComparecimentoIso(alvo.dataIso);
+    }
+    if (alvo.numeroPublicacao) setNumeroPublicacao(alvo.numeroPublicacao);
+    if (alvo.secretaria) setSecretariaPadrao(alvo.secretaria);
+    if (alvo.seiNup) setSeiPadrao(alvo.seiNup);
+    setLote(itensMontados);
+    setItemFocadoId(itensMontados[0]?.candidato.id ?? null);
+    setLoteEfetivadoInfo(null);
+    setLoteAlteracoesPendentes(false);
+    onNotify(
+      'info',
+      `Convocação efetivada "${alvo.titulo}" aberta no painel (${itensMontados.length} convocado(s)). Você pode visualizar WhatsApp, E-mail, Telegrama e Publicidade.`
+    );
+  }
+
+  function handleExcluirLoteOuRascunho() {
+    const existeSalvo = lotesSalvosTodos.some((l) => l.id === loteAtivoId);
+    if (existeSalvo) {
+      const next = excluirLoteSalvo(loteAtivoId);
+      setLotesSalvosTodos(next);
+      handleNovoLote(true);
+      onNotify('info', 'Lote salvo excluído com sucesso.');
+      return;
+    }
+    if (lote.length > 0 || tituloLoteAtivo.trim()) {
+      handleNovoLote(true);
+      onNotify('info', 'Rascunho atual excluído.');
+    }
   }
 
   function handleAbrirModalMesclarLotes() {
@@ -4348,40 +4446,56 @@ export function ConvocacoesPage({
                         </button>
                       </div>
 
-                      {/* Gestão de Lotes por Edital: Seleção, Salvar Alterações, Novo Lote, Mesclar e Texto de Publicidade */}
+                      {/* Gestão de Lotes por Edital: Seleção (Salvos + Efetivados no Banco), Salvar, Novo, Excluir e Publicidade */}
                       <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 space-y-2">
                         <div className="flex items-center gap-1.5">
                           <select
-                            aria-label="Lotes salvos deste edital"
-                            value={lotesSalvosDoEdital.some((l) => l.id === loteAtivoId) ? loteAtivoId : ''}
+                            aria-label="Lotes deste edital (salvos e efetivados)"
+                            value={
+                              lotesSalvosDoEdital.some((l) => l.id === loteAtivoId)
+                                ? `salvo::${loteAtivoId}`
+                                : loteBancoAtivoId || ''
+                            }
                             onChange={(e) => {
-                              if (e.target.value) void handleSelecionarLoteSalvo(e.target.value);
+                              const val = e.target.value;
+                              if (!val) {
+                                handleNovoLote(true);
+                                return;
+                              }
+                              if (val.startsWith('salvo::')) {
+                                void handleSelecionarLoteSalvo(val.slice('salvo::'.length));
+                              } else {
+                                handleSelecionarLoteBanco(val);
+                              }
                             }}
                             className="flex-1 min-w-0 min-h-[34px] px-2 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
                           >
                             <option value="">
-                              {lotesSalvosDoEdital.length > 0
-                                ? `Lote atual (não salvo) — ${lotesSalvosDoEdital.length} salvo(s) neste edital`
+                              {lotesSalvosDoEdital.length + lotesBancoDoEdital.length > 0
+                                ? `Lote atual (novo rascunho) — ${lotesSalvosDoEdital.length} salvo(s) · ${lotesBancoDoEdital.length} efetivado(s)`
                                 : 'Lote atual (novo rascunho neste edital)'}
                             </option>
-                            {lotesSalvosDoEdital.map((ls) => (
-                              <option key={ls.id} value={ls.id}>
-                                [{ls.status === 'efetivado' ? 'Efetivado' : 'Rascunho'}]{' '}
-                                {formatarDataBR(ls.dataComparecimentoIso)} — {ls.titulo} ({ls.itens.length})
-                              </option>
-                            ))}
+                            {lotesSalvosDoEdital.length > 0 && (
+                              <optgroup label="Lotes salvos / rascunhos deste edital">
+                                {lotesSalvosDoEdital.map((ls) => (
+                                  <option key={ls.id} value={`salvo::${ls.id}`}>
+                                    [{ls.status === 'efetivado' ? 'Efetivado' : 'Rascunho'}]{' '}
+                                    {formatarDataBR(ls.dataComparecimentoIso)} — {ls.titulo} (
+                                    {ls.itens.length})
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {lotesBancoDoEdital.length > 0 && (
+                              <optgroup label="Convocações efetivadas no banco (histórico)">
+                                {lotesBancoDoEdital.map((lb) => (
+                                  <option key={lb.id} value={lb.id}>
+                                    [Banco] {lb.dataLabel} — {lb.titulo} ({lb.candidatoIds.length})
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
                           </select>
-                          {lotesSalvosDoEdital.some((l) => l.id === loteAtivoId) && (
-                            <button
-                              type="button"
-                              onClick={handleExcluirLoteSalvoAtivo}
-                              title="Excluir este lote salvo"
-                              aria-label="Excluir lote salvo"
-                              className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:text-red-700 hover:border-red-200"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
                         </div>
 
                         <input
@@ -4414,12 +4528,53 @@ export function ConvocacoesPage({
 
                           <button
                             type="button"
-                            onClick={handleNovoLote}
+                            onClick={() => handleNovoLote()}
                             className="min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-md transition-colors whitespace-nowrap"
                           >
                             <FolderPlus className="w-3.5 h-3.5 text-slate-600 shrink-0" />
                             <span className="truncate">Novo lote</span>
                           </button>
+
+                          {(lotesSalvosDoEdital.some((l) => l.id === loteAtivoId) ||
+                            lote.length > 0) &&
+                            (confirmandoExclusaoLote ? (
+                              <div className="col-span-2 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-red-200 bg-red-50 text-[11px]">
+                                <span className="font-semibold text-red-800 truncate">
+                                  {lotesSalvosDoEdital.some((l) => l.id === loteAtivoId)
+                                    ? 'Excluir este lote salvo?'
+                                    : 'Descartar este rascunho?'}
+                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={handleExcluirLoteOuRascunho}
+                                    className="px-2 py-0.5 rounded bg-red-600 text-white font-semibold hover:bg-red-700"
+                                  >
+                                    Sim, excluir
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmandoExclusaoLote(false)}
+                                    className="px-2 py-0.5 rounded bg-white text-slate-700 border border-slate-300 hover:bg-slate-100"
+                                  >
+                                    Cancelar
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmandoExclusaoLote(true)}
+                                className="col-span-2 min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-red-700 bg-red-50/70 border border-red-200 hover:bg-red-100 rounded-md transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <span className="truncate">
+                                  {lotesSalvosDoEdital.some((l) => l.id === loteAtivoId)
+                                    ? 'Excluir lote salvo'
+                                    : 'Excluir rascunho atual'}
+                                </span>
+                              </button>
+                            ))}
 
                           <button
                             type="button"

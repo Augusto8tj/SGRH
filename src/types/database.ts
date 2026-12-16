@@ -565,7 +565,8 @@ export type ChaveConfiguracaoRH =
   | 'comissao_heteroidentificacao'
   | 'assinantes_oficiais'
   | 'lembretes_mural'
-  | 'indice_concursos';
+  | 'indice_concursos'
+  | 'lotes_convocacao';
 
 export interface ConfiguracaoRH {
   id?: string;

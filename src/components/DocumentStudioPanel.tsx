@@ -354,6 +354,16 @@ export function DocumentStudioPanel({
     });
   }, [candidatosIniciais]);
 
+  // Se um lote salvo (rascunho) contiver candidatos ainda não efetivados ausentes na carga inicial, busca a base completa automaticamente
+  useEffect(() => {
+    if (baseCompletaCarregada || carregandoTodosCandidatos || loteCandidatoIds.length === 0) return;
+    const idsPresentes = new Set(candidatos.map((c) => c.id).filter(Boolean));
+    const faltaAlgum = loteCandidatoIds.some((id) => !idsPresentes.has(id));
+    if (faltaAlgum) {
+      void handleCarregarBaseCompletaCandidatos();
+    }
+  }, [loteCandidatoIds, candidatos, baseCompletaCarregada, carregandoTodosCandidatos]);
+
   // Atualiza assinantes padrão quando configs carregam
   useEffect(() => {
     const padrao = criarCamposPadraoPmrc(configs);

@@ -13,7 +13,9 @@ import {
   Edit3,
   History,
   Loader2,
+  Mail,
   MailCheck,
+  MessageSquare,
   PackageCheck,
   Plus,
   RotateCcw,
@@ -41,6 +43,7 @@ import {
 import {
   calcularPrazo10DiasCandidato,
   extrairDadosAR,
+  extrairDataHoraDeEventoTexto,
   extrairHistoricoDesconvocacoes,
   extrairProvasNotificacao,
   inferirListaOrigemCandidato,
@@ -65,6 +68,7 @@ import {
   SECRETARIAS_CANONICAS_PMRC,
 } from '../services/estagiosNormalizer.ts';
 import { ConsultasOficiaisAdmissaoModal } from './ConsultasOficiaisAdmissaoModal.tsx';
+import { ComunicacaoCandidatoModal } from './ComunicacaoCandidatoModal.tsx';
 
 const STATUS_CAND_LABELS: Record<StatusCandidato, string> = {
   habilitado: 'Aguardando',
@@ -117,13 +121,22 @@ export function HistoricoRetornoPanel({
     'todos' | 'pendentes' | 'ausentes_desistentes' | 'em_posse' | 'desconvocados'
   >('todos');
   const [filtroSecretaria, setFiltroSecretaria] = useState('');
+  const [filtroDataConvocacao, setFiltroDataConvocacao] = useState('');
   const [filtroAR, setFiltroAR] = useState<'todos' | StatusARCorreios>('todos');
+  const [ordemColuna, setOrdemColuna] = useState<
+    'candidato' | 'cargo' | 'evento' | 'ar' | 'status' | 'acao' | null
+  >(null);
+  const [ordemDirecao, setOrdemDirecao] = useState<'asc' | 'desc'>('asc');
   const [salvandoId, setSalvandoId] = useState<string | null>(null);
   const [obsNota, setObsNota] = useState<Record<string, string>>({});
 
   // Modal de Desconvocação (arquiva convocação atual no histórico e retorna candidato para Apto)
   const [candDesconvocar, setCandDesconvocar] = useState<Candidato | null>(null);
   const [candConsultasModal, setCandConsultasModal] = useState<Candidato | null>(null);
+  const [candComunicacaoModal, setCandComunicacaoModal] = useState<{
+    candidato: Candidato;
+    abaInicial: 'whatsapp' | 'email';
+  } | null>(null);
   const [desconvMotivo, setDesconvMotivo] = useState('');
   const [desconvDevolverVaga, setDesconvDevolverVaga] = useState(true);
   const [salvandoDesconv, setSalvandoDesconv] = useState(false);
@@ -159,6 +172,48 @@ export function HistoricoRetornoPanel({
       });
   }, [candidatos]);
 
+  function extrairDataHoraConvocacaoCand(c: Candidato): { dataIso: string; hora: string } {
+    const parsedAtual = extrairDataHoraDeEventoTexto(c.eventoComparecimento);
+    if (parsedAtual?.dataIso) {
+      return { dataIso: parsedAtual.dataIso, hora: parsedAtual.horaHHMM || '' };
+    }
+    const hist = extrairHistoricoDesconvocacoes(c.observacoes);
+    const ultimo = hist[hist.length - 1];
+    const parsedHist = extrairDataHoraDeEventoTexto(ultimo?.eventoComparecimento);
+    if (parsedHist?.dataIso) {
+      return { dataIso: parsedHist.dataIso, hora: parsedHist.horaHHMM || '' };
+    }
+    if (typeof c.updatedAt === 'string') {
+      const m = c.updatedAt.match(/^(\d{4}-\d{2}-\d{2})/);
+      if (m) return { dataIso: m[1], hora: '' };
+    }
+    return { dataIso: '', hora: '' };
+  }
+
+  function handleAlternarOrdenacaoHistorico(
+    coluna: 'candidato' | 'cargo' | 'evento' | 'ar' | 'status' | 'acao'
+  ) {
+    if (ordemColuna === coluna) {
+      setOrdemDirecao((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+      return;
+    }
+    setOrdemColuna(coluna);
+    setOrdemDirecao(coluna === 'evento' ? 'desc' : 'asc');
+  }
+
+  function renderIconeOrdenacaoHistorico(
+    coluna: 'candidato' | 'cargo' | 'evento' | 'ar' | 'status' | 'acao'
+  ) {
+    if (ordemColuna !== coluna) {
+      return <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />;
+    }
+    return ordemDirecao === 'asc' ? (
+      <ArrowUp className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+    ) : (
+      <ArrowDown className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+    );
+  }
+
   const secretariasUnicas = useMemo(() => {
     const set = new Set<string>();
     for (const c of convocadosHistorico) {
@@ -170,9 +225,26 @@ export function HistoricoRetornoPanel({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [convocadosHistorico]);
 
+  const datasConvocacaoUnicas = useMemo(() => {
+    const mapa = new Map<string, number>();
+    let semData = 0;
+    for (const c of convocadosHistorico) {
+      const { dataIso } = extrairDataHoraConvocacaoCand(c);
+      if (dataIso) {
+        mapa.set(dataIso, (mapa.get(dataIso) ?? 0) + 1);
+      } else {
+        semData++;
+      }
+    }
+    const lista = Array.from(mapa.entries())
+      .map(([dataIso, qtd]) => ({ dataIso, qtd }))
+      .sort((a, b) => b.dataIso.localeCompare(a.dataIso));
+    return { lista, semData };
+  }, [convocadosHistorico]);
+
   const filtrados = useMemo(() => {
     const termo = busca.trim().toLowerCase();
-    return convocadosHistorico.filter((c) => {
+    const base = convocadosHistorico.filter((c) => {
       const histDesconv = extrairHistoricoDesconvocacoes(c.observacoes);
       if (filtroSecretaria) {
         const matchAtual = (c.secretariaDestino || '').trim() === filtroSecretaria;
@@ -180,6 +252,14 @@ export function HistoricoRetornoPanel({
           (h) => (h.secretariaDestino || '').trim() === filtroSecretaria
         );
         if (!matchAtual && !matchHist) return false;
+      }
+      if (filtroDataConvocacao) {
+        const { dataIso } = extrairDataHoraConvocacaoCand(c);
+        if (filtroDataConvocacao === '__sem_data__') {
+          if (dataIso) return false;
+        } else if (dataIso !== filtroDataConvocacao) {
+          return false;
+        }
       }
       if (
         filtroStatus === 'pendentes' &&
@@ -222,7 +302,78 @@ export function HistoricoRetornoPanel({
         (c.observacoes || '').toLowerCase().includes(termo)
       );
     });
-  }, [convocadosHistorico, busca, filtroStatus, filtroSecretaria, filtroAR]);
+
+    if (!ordemColuna) return base;
+
+    const fator = ordemDirecao === 'asc' ? 1 : -1;
+    const pesoAR: Record<StatusARCorreios, number> = {
+      devolvido: 0,
+      pendente: 1,
+      postado: 2,
+      entregue: 3,
+    };
+    const pesoStatus: Record<StatusCandidato, number> = {
+      convocado: 0,
+      documentacao_pendente: 1,
+      compareceu: 2,
+      apto_posse: 3,
+      empossado: 4,
+      habilitado: 5,
+      nao_compareceu: 6,
+      desistente: 7,
+      eliminado: 8,
+      reclassificado: 9,
+    };
+    const pesoAcao = (c: Candidato) => {
+      if (c.status === 'nao_compareceu' || c.status === 'desistente') return 0;
+      if (c.status === 'convocado' || c.status === 'documentacao_pendente') return 1;
+      if (c.status === 'compareceu' || c.status === 'apto_posse') return 2;
+      if (c.status === 'habilitado') return 3;
+      return 4;
+    };
+
+    return [...base].sort((a, b) => {
+      let cmp = 0;
+      if (ordemColuna === 'candidato') {
+        cmp = a.nome.localeCompare(b.nome, 'pt-BR');
+      } else if (ordemColuna === 'cargo') {
+        cmp =
+          a.cargoNome.localeCompare(b.cargoNome, 'pt-BR') ||
+          a.nome.localeCompare(b.nome, 'pt-BR');
+      } else if (ordemColuna === 'evento') {
+        const da = extrairDataHoraConvocacaoCand(a);
+        const db = extrairDataHoraConvocacaoCand(b);
+        const ka = da.dataIso ? `${da.dataIso} ${da.hora || '00:00'}` : '';
+        const kb = db.dataIso ? `${db.dataIso} ${db.hora || '00:00'}` : '';
+        cmp = ka.localeCompare(kb);
+      } else if (ordemColuna === 'ar') {
+        const arA = extrairDadosAR(a.observacoes)?.status ?? 'pendente';
+        const arB = extrairDadosAR(b.observacoes)?.status ?? 'pendente';
+        const provasA = extrairProvasNotificacao(a.observacoes).length;
+        const provasB = extrairProvasNotificacao(b.observacoes).length;
+        cmp = pesoAR[arA] - pesoAR[arB] || provasA - provasB;
+      } else if (ordemColuna === 'status') {
+        const histA = extrairHistoricoDesconvocacoes(a.observacoes).length;
+        const histB = extrairHistoricoDesconvocacoes(b.observacoes).length;
+        cmp =
+          (pesoStatus[a.status] ?? 99) - (pesoStatus[b.status] ?? 99) ||
+          histB - histA;
+      } else if (ordemColuna === 'acao') {
+        cmp = pesoAcao(a) - pesoAcao(b);
+      }
+      if (cmp !== 0) return cmp * fator;
+      return a.nome.localeCompare(b.nome, 'pt-BR');
+    });
+  }, [
+    convocadosHistorico,
+    busca,
+    filtroStatus,
+    filtroSecretaria,
+    filtroDataConvocacao,
+    filtroAR,
+    ordemColuna,
+    ordemDirecao,
+  ]);
 
   const contadores = useMemo(() => {
     let aguardandoRetorno = 0;
@@ -480,6 +631,29 @@ export function HistoricoRetornoPanel({
             </select>
 
             <select
+              aria-label="Filtrar por data de convocação"
+              value={filtroDataConvocacao}
+              onChange={(e) => setFiltroDataConvocacao(e.target.value)}
+              className={`min-h-[40px] px-3 py-2 text-sm border rounded-lg bg-white tabular-nums ${
+                filtroDataConvocacao
+                  ? 'border-blue-400 text-blue-950 font-medium'
+                  : 'border-slate-300 text-slate-900'
+              }`}
+            >
+              <option value="">Todas as datas de convocação</option>
+              {datasConvocacaoUnicas.lista.map((d) => (
+                <option key={d.dataIso} value={d.dataIso}>
+                  {formatarDataBR(d.dataIso)} ({d.qtd})
+                </option>
+              ))}
+              {datasConvocacaoUnicas.semData > 0 && (
+                <option value="__sem_data__">
+                  Sem data informada ({datasConvocacaoUnicas.semData})
+                </option>
+              )}
+            </select>
+
+            <select
               aria-label="Filtrar por situação do AR Correios"
               value={filtroAR}
               onChange={(e) => setFiltroAR(e.target.value as 'todos' | StatusARCorreios)}
@@ -523,11 +697,124 @@ export function HistoricoRetornoPanel({
           <table className="w-full text-left border-collapse text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                <th className="py-2.5 px-3">Candidato / Cargo</th>
-                <th className="py-2.5 px-3">Evento &amp; Prazo 10d</th>
-                <th className="py-2.5 px-3">AR Correios &amp; Provas</th>
-                <th className="py-2.5 px-3">Status &amp; Histórico</th>
-                <th className="py-2.5 px-3 text-right">Registrar Retorno / Reposição</th>
+                <th
+                  className="py-2.5 px-3"
+                  aria-sort={
+                    ordemColuna === 'candidato' || ordemColuna === 'cargo'
+                      ? ordemDirecao === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleAlternarOrdenacaoHistorico('candidato')}
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 transition-colors cursor-pointer ${
+                        ordemColuna === 'candidato' ? 'text-blue-900' : ''
+                      }`}
+                    >
+                      <span>Candidato</span>
+                      {renderIconeOrdenacaoHistorico('candidato')}
+                    </button>
+                    <span className="text-slate-300">/</span>
+                    <button
+                      type="button"
+                      onClick={() => handleAlternarOrdenacaoHistorico('cargo')}
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 transition-colors cursor-pointer ${
+                        ordemColuna === 'cargo' ? 'text-blue-900' : ''
+                      }`}
+                    >
+                      <span>Cargo</span>
+                      {renderIconeOrdenacaoHistorico('cargo')}
+                    </button>
+                  </div>
+                </th>
+                <th
+                  className="py-2.5 px-3"
+                  aria-sort={
+                    ordemColuna === 'evento'
+                      ? ordemDirecao === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleAlternarOrdenacaoHistorico('evento')}
+                    className={`inline-flex items-center gap-1 hover:text-slate-900 transition-colors cursor-pointer ${
+                      ordemColuna === 'evento' ? 'text-blue-900' : ''
+                    }`}
+                  >
+                    <span>Evento &amp; Prazo 10d</span>
+                    {renderIconeOrdenacaoHistorico('evento')}
+                  </button>
+                </th>
+                <th
+                  className="py-2.5 px-3"
+                  aria-sort={
+                    ordemColuna === 'ar'
+                      ? ordemDirecao === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleAlternarOrdenacaoHistorico('ar')}
+                    className={`inline-flex items-center gap-1 hover:text-slate-900 transition-colors cursor-pointer ${
+                      ordemColuna === 'ar' ? 'text-blue-900' : ''
+                    }`}
+                  >
+                    <span>AR Correios &amp; Provas</span>
+                    {renderIconeOrdenacaoHistorico('ar')}
+                  </button>
+                </th>
+                <th
+                  className="py-2.5 px-3"
+                  aria-sort={
+                    ordemColuna === 'status'
+                      ? ordemDirecao === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleAlternarOrdenacaoHistorico('status')}
+                    className={`inline-flex items-center gap-1 hover:text-slate-900 transition-colors cursor-pointer ${
+                      ordemColuna === 'status' ? 'text-blue-900' : ''
+                    }`}
+                  >
+                    <span>Status &amp; Histórico</span>
+                    {renderIconeOrdenacaoHistorico('status')}
+                  </button>
+                </th>
+                <th
+                  className="py-2.5 px-3 text-right"
+                  aria-sort={
+                    ordemColuna === 'acao'
+                      ? ordemDirecao === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleAlternarOrdenacaoHistorico('acao')}
+                    className={`inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 transition-colors cursor-pointer ${
+                      ordemColuna === 'acao' ? 'text-blue-900' : ''
+                    }`}
+                  >
+                    <span>Registrar Retorno / Reposição</span>
+                    {renderIconeOrdenacaoHistorico('acao')}
+                  </button>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
@@ -674,7 +961,43 @@ export function HistoricoRetornoPanel({
                                 .join(' · ')}
                             </p>
                           )}
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-0.5">
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 mt-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCandComunicacaoModal({
+                                  candidato: cand,
+                                  abaInicial: 'whatsapp',
+                                })
+                              }
+                              title={
+                                cand.telefone
+                                  ? `Abrir WhatsApp (${cand.telefone})`
+                                  : 'Visualizar/copiar mensagem de WhatsApp'
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-[11px] font-semibold"
+                            >
+                              <MessageSquare className="w-3 h-3" />
+                              <span>WhatsApp</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCandComunicacaoModal({
+                                  candidato: cand,
+                                  abaInicial: 'email',
+                                })
+                              }
+                              title={
+                                cand.email
+                                  ? `Abrir E-mail (${cand.email})`
+                                  : 'Visualizar/copiar modelo de E-mail'
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-blue-900 border border-blue-200 hover:bg-blue-100 text-[11px] font-semibold"
+                            >
+                              <Mail className="w-3 h-3" />
+                              <span>E-mail</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleAbrirEditorAR(cand)}
@@ -1173,6 +1496,34 @@ export function HistoricoRetornoPanel({
         onNotify={onNotify}
         onSaved={onReload}
       />
+
+      {candComunicacaoModal && (
+        <ComunicacaoCandidatoModal
+          candidato={candComunicacaoModal.candidato}
+          abaInicial={candComunicacaoModal.abaInicial}
+          onClose={() => setCandComunicacaoModal(null)}
+          onNotify={onNotify}
+          onRegistrarProvaCanal={async (canal) => {
+            try {
+              await registrarProvaNotificacaoCandidato(
+                candComunicacaoModal.candidato,
+                canal,
+                `Envio via ${LABEL_CANAL_PROVA[canal]} pelo painel Histórico e AR`
+              );
+              onNotify(
+                'sucesso',
+                `Prova de notificação via ${LABEL_CANAL_PROVA[canal]} registrada para ${candComunicacaoModal.candidato.nome}.`
+              );
+              await onReload();
+            } catch (err) {
+              onNotify(
+                'erro',
+                err instanceof Error ? err.message : 'Erro ao registrar prova de notificação.'
+              );
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -27,6 +27,7 @@ import {
   registrarAuditoriaLGPD,
   vincularProtocoloDocsPmrcDocumento,
 } from '../services/rhRepository.ts';
+import { sincronizarLotesSalvosDaNuvem } from '../services/convocacaoEngine.ts';
 import {
   ehTipoDocumentoConvocacao,
   formatarDataBR,
@@ -133,6 +134,7 @@ export function CentralDocumentosPage({
       setDocumentos(docs);
       setCandidatos(resCands.itens);
       setConfigs(cfgs);
+      void sincronizarLotesSalvosDaNuvem(cfgs);
       onContextSummary(
         `Central de Documentos PMRC com 39 formulários e relatórios oficiais, visualizador de PDF na tela, 5 pacotes ZIP e ${docs.length} expedientes registrados.`
       );
