@@ -116,6 +116,8 @@ interface DocumentSmartSelectorProps {
   onCarregarBaseCompletaCandidatos?: () => void;
   carregandoTodosCandidatos?: boolean;
   baseCompletaCarregada?: boolean;
+  stepNumber?: number;
+  collapsible?: boolean;
 }
 
 function norm(texto?: string | null): string {
@@ -237,8 +239,11 @@ export function DocumentSmartSelector({
   onCarregarBaseCompletaCandidatos,
   carregandoTodosCandidatos = false,
   baseCompletaCarregada = false,
+  stepNumber = 1,
+  collapsible = true,
 }: DocumentSmartSelectorProps) {
   const inputBuscaRef = useRef<HTMLInputElement | null>(null);
+  const [expandido, setExpandido] = useState(true);
   const [mostrarFiltrosCombinaveis, setMostrarFiltrosCombinaveis] = useState(true);
 
   // Busca unificada (adaptada ao tipo de documento)
@@ -432,13 +437,16 @@ export function DocumentSmartSelector({
     );
   }
 
-  // Atalho de teclado Alt+F para focar rapidamente o localizador do compositor
+  // Atalho de teclado Alt+F para expandir e focar rapidamente o localizador do compositor
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.altKey && (e.key === 'f' || e.key === 'F')) {
         e.preventDefault();
-        inputBuscaRef.current?.focus();
-        inputBuscaRef.current?.select();
+        setExpandido(true);
+        window.setTimeout(() => {
+          inputBuscaRef.current?.focus();
+          inputBuscaRef.current?.select();
+        }, 20);
       }
     }
     window.addEventListener('keydown', handleKeyDown);
@@ -1118,17 +1126,52 @@ export function DocumentSmartSelector({
   }, [isModoCandidato, isModoEstagio, escopoCand, escopoEst, escopoAp]);
 
   const tituloModo = useMemo(() => {
-    if (specAtual.targetMode === 'candidato_unico') return '2. Compositor · Candidato / Servidor';
-    if (specAtual.targetMode === 'candidatos_lote') return '2. Compositor · Lote de Convocação';
-    if (specAtual.targetMode === 'estagiario_unico') return '2. Compositor · Estagiário (CIEE)';
+    const prefixo = `${stepNumber}. Compositor`;
+    if (specAtual.targetMode === 'candidato_unico') return `${prefixo} · Candidato / Servidor`;
+    if (specAtual.targetMode === 'candidatos_lote') return `${prefixo} · Lote de Convocação`;
+    if (specAtual.targetMode === 'estagiario_unico') return `${prefixo} · Estagiário (CIEE)`;
     if (specAtual.targetMode === 'estagiarios_relatorio') {
-      return '2. Compositor · Escopo do Relatório de Estágios';
+      return `${prefixo} · Escopo do Relatório de Estágios`;
     }
     if (specAtual.targetMode === 'calendario_anual') {
-      return '2. Compositor · Calendário Oficial Anual';
+      return `${prefixo} · Calendário Oficial Anual`;
     }
-    return '2. Compositor · Serviços Comunitários (TJ-RJ)';
-  }, [specAtual.targetMode]);
+    return `${prefixo} · Serviços Comunitários (TJ-RJ)`;
+  }, [specAtual.targetMode, stepNumber]);
+
+  const resumoNomeRecolhido = useMemo(() => {
+    if (specAtual.targetMode === 'candidato_unico') {
+      return candidatoSelecionado?.nome || 'Nenhum candidato selecionado';
+    }
+    if (specAtual.targetMode === 'candidatos_lote') {
+      if (lotePublicacaoAtivo) {
+        return `${lotePublicacaoAtivo.titulo} (${loteCandidatoIds.length} conv.)`;
+      }
+      if (loteCandidatoIds.length > 0) {
+        return `${loteCandidatoIds.length} convocado(s) no lote`;
+      }
+      return candidatoSelecionado?.nome || 'Nenhum lote selecionado';
+    }
+    if (specAtual.targetMode === 'estagiario_unico') {
+      return estagiarioSelecionado?.nome || 'Nenhum estagiário selecionado';
+    }
+    if (specAtual.targetMode === 'estagiarios_relatorio') {
+      return `${custom.filtroSecretariaEstagio || 'Todas as secretarias'} · ${estagiariosFiltrados.length} estagiário(s)`;
+    }
+    if (specAtual.targetMode === 'apenado_unico') {
+      return apenadoSelecionado?.nome || 'Nenhum prestador selecionado';
+    }
+    return '';
+  }, [
+    specAtual.targetMode,
+    candidatoSelecionado?.nome,
+    lotePublicacaoAtivo,
+    loteCandidatoIds.length,
+    estagiarioSelecionado?.nome,
+    custom.filtroSecretariaEstagio,
+    estagiariosFiltrados.length,
+    apenadoSelecionado?.nome,
+  ]);
 
   if (specAtual.targetMode === 'calendario_anual') {
     const anoSel =
@@ -1152,14 +1195,37 @@ export function DocumentSmartSelector({
     const qtdFacultativos = fonteCalendario.filter((f) => f.tipo === 'ponto_facultativo').length;
 
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
-            <Calendar className="w-3.5 h-3.5 text-blue-900 shrink-0" />
-            {tituloModo}
-          </span>
-          <span className="text-[11px] font-mono text-slate-500">A4 Paisagem</span>
-        </div>
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <button
+          type="button"
+          onClick={() => collapsible && setExpandido((v) => !v)}
+          aria-expanded={expandido}
+          className="w-full px-4 py-3 bg-slate-50 hover:bg-slate-100/80 transition-colors flex items-center justify-between gap-2 text-left"
+        >
+          <div className="min-w-0">
+            <span className="text-xs font-semibold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+              {tituloModo}
+            </span>
+            {!expandido && (
+              <p className="text-sm font-semibold text-slate-900 truncate mt-0.5 tabular-nums">
+                Calendário Oficial {anoSel}
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0 text-[11px] text-slate-500">
+            <span className="font-mono">A4 Paisagem</span>
+            {collapsible &&
+              (expandido ? (
+                <ChevronUp className="w-4 h-4 text-slate-500" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-500" />
+              ))}
+          </div>
+        </button>
+
+        {expandido && (
+          <div className="p-4 space-y-3 border-t border-slate-200">
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
           <div>
@@ -1254,6 +1320,8 @@ export function DocumentSmartSelector({
             </div>
           )}
         </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -1270,23 +1338,53 @@ export function DocumentSmartSelector({
       : apenadosFiltrados.length;
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-      {/* Cabeçalho do Compositor Adaptativo */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
-          <Users className="w-3.5 h-3.5 text-blue-900 shrink-0" />
-          {tituloModo}
-        </span>
-        <div className="flex items-center gap-2 text-[11px] text-slate-500 tabular-nums">
-          <span>
-            <strong className="text-slate-800">{totalFiltrado}</strong> de {totalBase}
+    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      {/* Cabeçalho Accordion do Compositor Adaptativo */}
+      <button
+        type="button"
+        onClick={() => collapsible && setExpandido((v) => !v)}
+        aria-expanded={expandido}
+        className="w-full px-4 py-3 bg-slate-50 hover:bg-slate-100/80 transition-colors flex items-center justify-between gap-3 text-left"
+      >
+        <div className="min-w-0 flex-1">
+          <span className="text-xs font-semibold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+            <Users className="w-3.5 h-3.5 text-blue-900 shrink-0" />
+            <span className="truncate">{tituloModo}</span>
           </span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono">
-            {specAtual.orientacao === 'paisagem' ? 'A4 Paisagem' : 'A4 Retrato'}
-          </span>
+          {!expandido && (
+            <p
+              className="text-sm font-semibold text-slate-900 truncate mt-0.5"
+              title={resumoNomeRecolhido}
+            >
+              {resumoNomeRecolhido}
+            </p>
+          )}
         </div>
-      </div>
+        <div className="flex items-center gap-2 shrink-0 text-[11px] text-slate-500 tabular-nums">
+          {expandido ? (
+            <>
+              <span>
+                <strong className="text-slate-800">{totalFiltrado}</strong> de {totalBase}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono hidden sm:inline">
+                {specAtual.orientacao === 'paisagem' ? 'A4 Paisagem' : 'A4 Retrato'}
+              </span>
+            </>
+          ) : (
+            <span className="text-xs font-medium text-blue-900">Trocar</span>
+          )}
+          {collapsible &&
+            (expandido ? (
+              <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+            ))}
+        </div>
+      </button>
+
+      {expandido && (
+        <div className="p-4 space-y-3 border-t border-slate-200">
 
       {/* Omnibox Unificado + Seletor de Escopo + Toggle de Filtros Combináveis */}
       <div className="space-y-2.5">
@@ -2543,6 +2641,8 @@ export function DocumentSmartSelector({
           </div>
         )}
       </div>
+        </div>
+      )}
 
       {comunicacaoAlvo && (
         <ComunicacaoCandidatoModal

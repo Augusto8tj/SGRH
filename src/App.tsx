@@ -111,6 +111,21 @@ function SgrhApplication() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  // Avisa o operador se a gravação de lotes de convocação na nuvem falhar após retry
+  useEffect(() => {
+    const onLoteSyncError = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ message?: string }>).detail;
+      handleNotify(
+        'erro',
+        detail?.message
+          ? `Lote salvo apenas neste navegador (falha ao gravar na nuvem: ${detail.message}). Clique em Sincronizar ou salve novamente.`
+          : 'Lote salvo apenas neste navegador. Verifique a conexão e salve novamente para sincronizar com outros computadores.'
+      );
+    };
+    window.addEventListener('sgrh:lotes-sync-error', onLoteSyncError);
+    return () => window.removeEventListener('sgrh:lotes-sync-error', onLoteSyncError);
+  }, [handleNotify]);
+
   // Assina mudanças da sessão em memória (GAS)
   useEffect(() => {
     return subscribeSession((novoEstado) => {

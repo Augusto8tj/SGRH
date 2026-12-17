@@ -160,12 +160,168 @@ function limparSessoesExpiradasAccdb() {
   }
 }
 
-function extrairOwnerHashBearer(req: Request): string | null {
+const DEFAULT_GAS_WEBAPP_URL =
+  'https://script.google.com/macros/s/AKfycbyM9rlHTbW30NmbztUAVc7bXidog1JKb08LJsZgRY115cwAso-mNx4FSu9UKqIy2Mmj/exec';
+const GAS_SESSION_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutos
+const GAS_SESSION_CACHE_MAX_ENTRIES = 200;
+
+interface CachedGasSession {
+  ownerHash: string;
+  userId: string;
+  matricula: string;
+  nome: string;
+  nivel: 'ADMIN' | 'RH' | 'PADRAO';
+  expiresAt: number;
+}
+
+const gasSessionCache = new Map<string, CachedGasSession>();
+
+function getServerGasWebAppUrl(): string {
+  const raw = process.env.GAS_WEBAPP_URL?.trim() || DEFAULT_GAS_WEBAPP_URL;
+  try {
+    const parsed = new URL(raw);
+    if (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'script.google.com' ||
+        parsed.hostname === 'script.googleusercontent.com')
+    ) {
+      return parsed.toString();
+    }
+  } catch {
+    // fallback para URL oficial fixa
+  }
+  return DEFAULT_GAS_WEBAPP_URL;
+}
+
+function extrairBearerToken(req: Request): string | null {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice(7).trim();
-  if (token.length < 20) return null;
-  return crypto.createHash('sha256').update(token).digest('hex');
+  if (token.length < 20 || token.length > 160 || !token.startsWith('sess_')) return null;
+  return token;
+}
+
+function limparCacheSessaoGasExpirado() {
+  const agora = Date.now();
+  for (const [hash, entry] of gasSessionCache.entries()) {
+    if (entry.expiresAt <= agora) {
+      gasSessionCache.delete(hash);
+    }
+  }
+  if (gasSessionCache.size > GAS_SESSION_CACHE_MAX_ENTRIES) {
+    const excesso = gasSessionCache.size - GAS_SESSION_CACHE_MAX_ENTRIES;
+    let removidos = 0;
+    for (const key of gasSessionCache.keys()) {
+      gasSessionCache.delete(key);
+      removidos++;
+      if (removidos >= excesso) break;
+    }
+  }
+}
+
+async function exigirSessaoGasServidor(
+  req: Request,
+  res: Response,
+  options?: { mensagemErro?: string; exigirEscrita?: boolean; jsonSuccessField?: boolean }
+): Promise<CachedGasSession | null> {
+  const mensagemNaoAuth =
+    options?.mensagemErro || 'Autenticação necessária. Faça login novamente no SGRH.';
+  const responderErro = (status: number, error: string) => {
+    if (options?.jsonSuccessField) {
+      res.status(status).json({ success: false, error });
+    } else {
+      res.status(status).json({ error });
+    }
+  };
+
+  const token = extrairBearerToken(req);
+  if (!token) {
+    responderErro(401, mensagemNaoAuth);
+    return null;
+  }
+
+  const ownerHash = crypto.createHash('sha256').update(token).digest('hex');
+  const agora = Date.now();
+  const cached = gasSessionCache.get(ownerHash);
+  if (cached && cached.expiresAt > agora) {
+    if (options?.exigirEscrita && cached.nivel === 'PADRAO') {
+      responderErro(
+        403,
+        'Permissão insuficiente: seu perfil possui acesso somente leitura para esta operação.'
+      );
+      return null;
+    }
+    return cached;
+  }
+
+  try {
+    const upstream = await fetch(getServerGasWebAppUrl(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'VALIDAR_SESSAO', token }),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    const rawText = await upstream.text();
+    let parsed: {
+      success?: boolean;
+      code?: string;
+      error?: string;
+      user?: { id?: unknown; matricula?: unknown; nome?: unknown; nivel?: unknown; ativo?: unknown };
+    };
+    try {
+      parsed = JSON.parse(rawText) as typeof parsed;
+    } catch {
+      responderErro(
+        503,
+        'Não foi possível validar sua sessão junto à planilha no momento. Tente novamente.'
+      );
+      return null;
+    }
+
+    if (!upstream.ok || !parsed.success || !parsed.user) {
+      gasSessionCache.delete(ownerHash);
+      responderErro(401, parsed.error || mensagemNaoAuth);
+      return null;
+    }
+
+    const nivelRaw = String(parsed.user.nivel || 'PADRAO').trim().toUpperCase();
+    const nivel: 'ADMIN' | 'RH' | 'PADRAO' =
+      nivelRaw === 'ADMIN' || nivelRaw === 'RH' ? nivelRaw : 'PADRAO';
+
+    const sess: CachedGasSession = {
+      ownerHash,
+      userId: String(parsed.user.id || ''),
+      matricula: String(parsed.user.matricula || ''),
+      nome: String(parsed.user.nome || 'Servidor PMRC'),
+      nivel,
+      expiresAt: Date.now() + GAS_SESSION_CACHE_TTL_MS,
+    };
+
+    limparCacheSessaoGasExpirado();
+    gasSessionCache.set(ownerHash, sess);
+
+    if (options?.exigirEscrita && sess.nivel === 'PADRAO') {
+      responderErro(
+        403,
+        'Permissão insuficiente: seu perfil possui acesso somente leitura para esta operação.'
+      );
+      return null;
+    }
+
+    return sess;
+  } catch (err) {
+    console.error(
+      '[Auth GAS] falha ao validar sessão no Apps Script:',
+      err instanceof Error ? err.message : err
+    );
+    responderErro(
+      503,
+      'Serviço de validação de sessão temporariamente indisponível. Tente novamente em instantes.'
+    );
+    return null;
+  }
 }
 
 function sanitizarValorAccess(val: unknown): string | number | boolean | null {
@@ -258,12 +414,12 @@ app.post(
     type: ['application/octet-stream', 'application/x-msaccess', 'application/vnd.ms-access'],
     limit: '20mb',
   }),
-  (req: Request, res: Response) => {
-    const ownerHash = extrairOwnerHashBearer(req);
-    if (!ownerHash) {
-      res.status(401).json({ error: 'Autenticação necessária para ler arquivos Access (.accdb).' });
-      return;
-    }
+  async (req: Request, res: Response) => {
+    const sess = await exigirSessaoGasServidor(req, res, {
+      mensagemErro: 'Autenticação necessária para ler arquivos Access (.accdb).',
+      exigirEscrita: true,
+    });
+    if (!sess) return;
 
     const bodyBuf = req.body;
     if (!Buffer.isBuffer(bodyBuf) || bodyBuf.length < 1024) {
@@ -295,12 +451,13 @@ app.post(
 );
 
 // 2. Inicia sessão de envio em partes (suporta bancos Access de até 200 MB)
-app.post('/api/import/accdb/init', (req: Request, res: Response) => {
-  const ownerHash = extrairOwnerHashBearer(req);
-  if (!ownerHash) {
-    res.status(401).json({ error: 'Autenticação necessária para iniciar o envio do arquivo Access.' });
-    return;
-  }
+app.post('/api/import/accdb/init', async (req: Request, res: Response) => {
+  const sess = await exigirSessaoGasServidor(req, res, {
+    mensagemErro: 'Autenticação necessária para iniciar o envio do arquivo Access.',
+    exigirEscrita: true,
+  });
+  if (!sess) return;
+  const ownerHash = sess.ownerHash;
 
   limparSessoesExpiradasAccdb();
   if (accdbUploadSessions.size >= ACCDB_MAX_SESSIONS) {
@@ -348,12 +505,13 @@ app.post(
     type: ['application/octet-stream', 'application/x-msaccess', 'application/vnd.ms-access'],
     limit: '6mb',
   }),
-  (req: Request, res: Response) => {
-    const ownerHash = extrairOwnerHashBearer(req);
-    if (!ownerHash) {
-      res.status(401).json({ error: 'Autenticação necessária.' });
-      return;
-    }
+  async (req: Request, res: Response) => {
+    const sess = await exigirSessaoGasServidor(req, res, {
+      mensagemErro: 'Autenticação necessária.',
+      exigirEscrita: true,
+    });
+    if (!sess) return;
+    const ownerHash = sess.ownerHash;
 
     const uploadId = String(req.params.uploadId || '');
     const chunkIndex = Number(req.params.chunkIndex);
@@ -398,12 +556,13 @@ app.post(
 );
 
 // 4. Monta o buffer completo em memória, lê com MDBReader e libera imediatamente a RAM
-app.post('/api/import/accdb/finalize/:uploadId', (req: Request, res: Response) => {
-  const ownerHash = extrairOwnerHashBearer(req);
-  if (!ownerHash) {
-    res.status(401).json({ error: 'Autenticação necessária.' });
-    return;
-  }
+app.post('/api/import/accdb/finalize/:uploadId', async (req: Request, res: Response) => {
+  const sess = await exigirSessaoGasServidor(req, res, {
+    mensagemErro: 'Autenticação necessária.',
+    exigirEscrita: true,
+  });
+  if (!sess) return;
+  const ownerHash = sess.ownerHash;
 
   const uploadId = String(req.params.uploadId || '');
   if (!UUID_REGEX.test(uploadId)) {
@@ -489,11 +648,10 @@ interface AssistantMessageInput {
 }
 
 app.post('/api/assistant', async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ') || authHeader.slice(7).trim().length < 20) {
-    res.status(401).json({ error: 'Autenticação necessária para utilizar o Assistente do RH.' });
-    return;
-  }
+  const sess = await exigirSessaoGasServidor(req, res, {
+    mensagemErro: 'Autenticação necessária para utilizar o Assistente do RH.',
+  });
+  if (!sess) return;
 
   const body = req.body as {
     message?: unknown;
@@ -603,14 +761,11 @@ app.post(
   '/api/ask-ai',
   express.json({ limit: '5mb' }),
   async (req: Request, res: Response) => {
-    const ownerHash = extrairOwnerHashBearer(req);
-    if (!ownerHash) {
-      res.status(401).json({
-        success: false,
-        error: 'Autenticação necessária para utilizar o Assistente de IA do RH.',
-      });
-      return;
-    }
+    const sess = await exigirSessaoGasServidor(req, res, {
+      mensagemErro: 'Autenticação necessária para utilizar o Assistente de IA do RH.',
+      jsonSuccessField: true,
+    });
+    if (!sess) return;
 
     const body = (req.body ?? {}) as Record<string, unknown>;
 
@@ -952,14 +1107,12 @@ Quando — e SOMENTE quando — a resposta exigir que o usuário clique em botõ
 LISTA DE IDs VÁLIDOS DO CATÁLOGO DICAS_SGRH:
 ${CATALOGO_ALVOS_PROMPT}`;
 
-app.get('/api/ai/modelo-ativo', (req: Request, res: Response) => {
-  if (!extrairOwnerHashBearer(req)) {
-    res.status(401).json({
-      success: false,
-      error: 'Autenticação necessária para consultar o motor de IA ativo.',
-    });
-    return;
-  }
+app.get('/api/ai/modelo-ativo', async (req: Request, res: Response) => {
+  const sess = await exigirSessaoGasServidor(req, res, {
+    mensagemErro: 'Autenticação necessária para consultar o motor de IA ativo.',
+    jsonSuccessField: true,
+  });
+  if (!sess) return;
 
   const nvidiaOk = isNvidiaConfigured();
   const geminiOk = Boolean(getGeminiClient());
@@ -993,13 +1146,11 @@ app.get('/api/ai/modelo-ativo', (req: Request, res: Response) => {
 });
 
 app.post('/api/ai/ajuda-sistema', async (req: Request, res: Response) => {
-  if (!extrairOwnerHashBearer(req)) {
-    res.status(401).json({
-      success: false,
-      error: 'Autenticação necessária para utilizar a Ajuda IA do SGRH.',
-    });
-    return;
-  }
+  const sess = await exigirSessaoGasServidor(req, res, {
+    mensagemErro: 'Autenticação necessária para utilizar a Ajuda IA do SGRH.',
+    jsonSuccessField: true,
+  });
+  if (!sess) return;
 
   const body = (req.body ?? {}) as Record<string, unknown>;
   const imageBase64Raw = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
@@ -1269,10 +1420,10 @@ app.post('/api/ai/ajuda-sistema', async (req: Request, res: Response) => {
 
 // Análise inteligente da ordem de convocação (Ampla / Cota Racial / PcD)
 app.post('/api/convocacoes/analisar-lista', async (req: Request, res: Response) => {
-  if (!extrairOwnerHashBearer(req)) {
-    res.status(401).json({ error: 'Autenticação necessária para consultar a análise de convocação.' });
-    return;
-  }
+  const sess = await exigirSessaoGasServidor(req, res, {
+    mensagemErro: 'Autenticação necessária para consultar a análise de convocação.',
+  });
+  if (!sess) return;
 
   const body = req.body as Record<string, unknown>;
   const editalCodigo = typeof body.editalCodigo === 'string' ? body.editalCodigo.trim().slice(0, 160) : '';
@@ -1413,10 +1564,10 @@ app.post('/api/convocacoes/analisar-lista', async (req: Request, res: Response) 
 
 // Sugestão inteligente de lote de convocação ao cadastrar um novo Processo / Pleito
 app.post('/api/convocacoes/sugerir-lote', async (req: Request, res: Response) => {
-  if (!extrairOwnerHashBearer(req)) {
-    res.status(401).json({ error: 'Autenticação necessária.' });
-    return;
-  }
+  const sess = await exigirSessaoGasServidor(req, res, {
+    mensagemErro: 'Autenticação necessária.',
+  });
+  if (!sess) return;
 
   const body = req.body as Record<string, unknown>;
   const protocolo = typeof body.protocolo === 'string' ? body.protocolo.trim().slice(0, 80) : '';
@@ -1583,12 +1734,10 @@ function sanitizarDadosEstruturados(input: unknown): Record<string, string | num
 }
 
 app.get('/api/integracao/docs-pmrc-status', async (req: Request, res: Response) => {
-  if (!extrairOwnerHashBearer(req)) {
-    res.status(401).json({
-      error: 'Autenticação necessária para verificar status da integração Docs PMRC.',
-    });
-    return;
-  }
+  const sess = await exigirSessaoGasServidor(req, res, {
+    mensagemErro: 'Autenticação necessária para verificar status da integração Docs PMRC.',
+  });
+  if (!sess) return;
 
   const apiKey = process.env.INTEGRACAO_API_KEY?.trim();
   const configurado = Boolean(apiKey && apiKey !== 'MY_DOCS_PMRC_INTEGRACAO_API_KEY');
@@ -1652,12 +1801,11 @@ app.post(
   '/api/integracao/enviar-docs-pmrc',
   express.json({ limit: '15mb' }),
   async (req: Request, res: Response) => {
-    if (!extrairOwnerHashBearer(req)) {
-      res.status(401).json({
-        error: 'Autenticação necessária para enviar documentos ao Docs PMRC.',
-      });
-      return;
-    }
+    const sess = await exigirSessaoGasServidor(req, res, {
+      mensagemErro: 'Autenticação necessária para enviar documentos ao Docs PMRC.',
+      exigirEscrita: true,
+    });
+    if (!sess) return;
 
     const apiKey = process.env.INTEGRACAO_API_KEY?.trim();
     if (!apiKey || apiKey === 'MY_DOCS_PMRC_INTEGRACAO_API_KEY') {

@@ -760,7 +760,7 @@ export function DocumentStudioPanel({
 
   async function handleConfirmarDocOkCandidato(marcarAptoPosse: boolean) {
     if (!candidatoSelecionado?.id) {
-      onNotify('erro', 'Selecione um candidato no passo 2 antes de confirmar a documentação.');
+      onNotify('erro', 'Selecione um candidato no passo 1 antes de confirmar a documentação.');
       return;
     }
     if (docsMarcadosCandidatoAtual.length === 0) {
@@ -847,7 +847,7 @@ export function DocumentStudioPanel({
 
   async function handleImprimirSelecionadosEmLote() {
     if (!candidatoSelecionado?.id) {
-      onNotify('erro', 'Selecione um candidato no passo 2 antes de imprimir os documentos.');
+      onNotify('erro', 'Selecione um candidato no passo 1 antes de imprimir os documentos.');
       return;
     }
     if (docsMarcadosCandidatoAtual.length === 0) {
@@ -857,11 +857,44 @@ export function DocumentStudioPanel({
 
     setImprimindoLoteDocs(true);
     try {
+      // Se algum documento marcado no lote usa foto 3x4 (ex.: Checklists) e ela ainda não foi
+      // baixada porque o modelo atualmente aberto na prévia não usa foto, busca sob demanda no Drive.
+      let fotoParaLote = fotoCandDataUrl;
+      const lotePrecisaFoto = docsMarcadosCandidatoAtual.some((idDoc) => {
+        const spec = CATALOGO_FORMULARIOS_PMRC.find((m) => m.id === idDoc);
+        return Boolean(
+          spec?.camposRelevantes.includes('foto_3x4') ||
+            visualOverrides.foto3x4Modo === 'forcar'
+        );
+      });
+      if (lotePrecisaFoto && !fotoParaLote && custom.incluirFotoDrive && driveConectado) {
+        try {
+          const resFoto = await buscarFotosCandidato(candidatoSelecionado);
+          const objUrl = resFoto?.retrato ? await obterUrlFoto(resFoto.retrato) : null;
+          const dataUrl = objUrl ? await converterObjectUrlParaDataUrl(objUrl) : null;
+          if (dataUrl) {
+            fotoParaLote = dataUrl;
+            setFotoCandDataUrl(dataUrl);
+          }
+        } catch {
+          // prossegue sem travar a impressão do lote se a foto não existir no Drive
+        }
+      }
+
+      const ctxLote: PmrcFormContext = {
+        ...contextoAtual,
+        fotoCandidatoDataUrl: fotoParaLote,
+        candidatosLote:
+          (contextoAtual.candidatosLote?.length ?? 0) > 0
+            ? contextoAtual.candidatosLote
+            : [candidatoSelecionado],
+      };
+
       const pdfUnificado = await PDFDocument.create();
       let totalGerados = 0;
 
       for (const idDoc of docsMarcadosCandidatoAtual) {
-        const gerado = await gerarDocumentoPmrc(idDoc, contextoAtual);
+        const gerado = await gerarDocumentoPmrc(idDoc, ctxLote);
         const bytes = await gerado.blob.arrayBuffer();
         const docOrigem = await PDFDocument.load(bytes);
         const paginas = await pdfUnificado.copyPages(docOrigem, docOrigem.getPageIndices());
@@ -1835,16 +1868,44 @@ export function DocumentStudioPanel({
             />
           ) : (
             <>
-          {/* 1. Catálogo de Modelos (Oficiais ou Meus Formulários Salvos) */}
+          {/* 1. Seletor Adaptativo Inteligente (Candidato / Convocação / Lote / Estagiário / Apenado) — com Accordion */}
+          <DocumentSmartSelector
+            specAtual={specParaSeletor}
+            candidatos={candidatos}
+            solicitacoes={solicitacoes}
+            candidatoId={candidatoId}
+            onSelectCandidato={setCandidatoId}
+            loteCandidatoIds={loteCandidatoIds}
+            onChangeLoteCandidatoIds={setLoteCandidatoIds}
+            estagiarios={estagiarios}
+            tutores={tutores}
+            folhas={folhas}
+            estagiarioId={estagiarioId}
+            onSelectEstagiario={setEstagiarioId}
+            apenados={apenados}
+            apenadoId={apenadoId}
+            onSelectApenado={setApenadoId}
+            feriadosCalendario={feriadosCalendario}
+            custom={custom}
+            onUpdateCustom={(patch) => setCustom((prev) => ({ ...prev, ...patch }))}
+            onNotify={onNotify}
+            onCarregarBaseCompletaCandidatos={() => void handleCarregarBaseCompletaCandidatos()}
+            carregandoTodosCandidatos={carregandoTodosCandidatos}
+            baseCompletaCarregada={baseCompletaCarregada}
+            stepNumber={1}
+            collapsible
+          />
+
+          {/* 2. Catálogo de Modelos (Oficiais ou Meus Formulários Salvos) */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-800 tracking-wide">
                   {categoria === 'meus_formularios'
-                    ? `1. Meus Formulários Salvos (${modelosSalvosFiltrados.length})`
+                    ? `2. Meus Formulários Salvos (${modelosSalvosFiltrados.length})`
                     : categoria === 'documentos_convocados'
-                      ? `1. Modelo Oficial — Convocados (${modelosFiltrados.length})`
-                      : `1. Modelo Oficial (${modelosFiltrados.length})`}
+                      ? `2. Modelo Oficial — Convocados (${modelosFiltrados.length})`
+                      : `2. Modelo Oficial (${modelosFiltrados.length})`}
                 </span>
                 <div className="relative w-44 sm:w-48">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -2126,7 +2187,7 @@ export function DocumentStudioPanel({
                 <div className="px-4 py-3">
                   {docsMarcadosCandidatoAtual.length === 0 ? (
                     <p className="text-xs text-slate-500 leading-relaxed">
-                      Clique nos modelos em <strong>1. Modelo Oficial</strong> ou ao imprimir/baixar o
+                      Clique nos modelos em <strong>2. Modelo Oficial</strong> ou ao imprimir/baixar o
                       PDF para alistar automaticamente os documentos produzidos para este candidato e
                       confirmar <strong>Doc OK</strong> no cadastro.
                     </p>
@@ -2243,32 +2304,6 @@ export function DocumentStudioPanel({
                 </div>
               </div>
             )}
-
-          {/* 2. Seletor Adaptativo Inteligente (Candidato / Convocação / Lote / Estagiário / Apenado) */}
-          <DocumentSmartSelector
-            specAtual={specParaSeletor}
-            candidatos={candidatos}
-            solicitacoes={solicitacoes}
-            candidatoId={candidatoId}
-            onSelectCandidato={setCandidatoId}
-            loteCandidatoIds={loteCandidatoIds}
-            onChangeLoteCandidatoIds={setLoteCandidatoIds}
-            estagiarios={estagiarios}
-            tutores={tutores}
-            folhas={folhas}
-            estagiarioId={estagiarioId}
-            onSelectEstagiario={setEstagiarioId}
-            apenados={apenados}
-            apenadoId={apenadoId}
-            onSelectApenado={setApenadoId}
-            feriadosCalendario={feriadosCalendario}
-            custom={custom}
-            onUpdateCustom={(patch) => setCustom((prev) => ({ ...prev, ...patch }))}
-            onNotify={onNotify}
-            onCarregarBaseCompletaCandidatos={() => void handleCarregarBaseCompletaCandidatos()}
-            carregandoTodosCandidatos={carregandoTodosCandidatos}
-            baseCompletaCarregada={baseCompletaCarregada}
-          />
 
           {/* 3. Personalizar Campos Específicos do Documento + Atalho Editor Avançado */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">

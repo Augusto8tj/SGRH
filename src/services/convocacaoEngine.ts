@@ -3,6 +3,7 @@ import {
   gasUpsertRecord,
   getCurrentUser,
   getSessionToken,
+  registerBeforeLogoutHook,
   type GasBatchOperation,
 } from './gasApi.ts';
 import type {
@@ -2820,40 +2821,166 @@ export function carregarLotesSalvosPorEdital(editalCodigo: string): LoteConvocac
 
 const STORAGE_KEY_LOTES_EXCLUIDOS = 'sgrh_pmrc_lotes_excluidos_v1';
 
-function lerIdsLotesExcluidos(): Set<string> {
-  if (typeof window === 'undefined') return new Set();
+interface LotesCloudEnvelopeV2 {
+  versao: 2;
+  lotes: LoteConvocacaoSalvo[];
+  excluidos: Record<string, string>;
+}
+
+function lerMapaLotesExcluidos(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY_LOTES_EXCLUIDOS);
-    if (!raw) return new Set();
-    const arr = JSON.parse(raw) as string[];
-    return new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === 'string') : []);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    // Retrocompatibilidade com formato antigo (string[])
+    if (Array.isArray(parsed)) {
+      const fallbackTs = new Date().toISOString();
+      const map: Record<string, string> = {};
+      for (const item of parsed) {
+        if (typeof item === 'string' && item) map[item] = fallbackTs;
+      }
+      return map;
+    }
+    if (parsed && typeof parsed === 'object') {
+      const map: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (k && typeof v === 'string') map[k] = v;
+      }
+      return map;
+    }
+    return {};
   } catch {
-    return new Set();
+    return {};
   }
 }
 
-function registrarIdLoteExcluido(loteId: string, remover = false) {
-  if (typeof window === 'undefined' || !loteId) return;
-  const set = lerIdsLotesExcluidos();
-  if (remover) set.delete(loteId);
-  else set.add(loteId);
+function podarMapaExcluidos(mapa: Record<string, string>): Record<string, string> {
+  const entries = Object.entries(mapa)
+    .filter(([k, v]) => Boolean(k) && typeof v === 'string')
+    .sort((a, b) => b[1].localeCompare(a[1]))
+    .slice(0, 200);
+  return Object.fromEntries(entries);
+}
+
+function salvarMapaLotesExcluidos(mapa: Record<string, string>) {
+  if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(
       STORAGE_KEY_LOTES_EXCLUIDOS,
-      JSON.stringify(Array.from(set).slice(-200))
+      JSON.stringify(podarMapaExcluidos(mapa))
     );
   } catch {
     // falha silenciosa
   }
 }
 
+function registrarIdLoteExcluido(loteId: string, remover = false) {
+  if (typeof window === 'undefined' || !loteId) return;
+  const mapa = lerMapaLotesExcluidos();
+  if (remover) delete mapa[loteId];
+  else mapa[loteId] = new Date().toISOString();
+  salvarMapaLotesExcluidos(mapa);
+}
+
+let loteSyncEmAndamento: Promise<void> | null = null;
+let loteSyncPendentePayload: { lotes: LoteConvocacaoSalvo[]; excluidos: Record<string, string> } | null = null;
+
+async function executarGravacaoLotesNuvem(
+  lotes: LoteConvocacaoSalvo[],
+  excluidos: Record<string, string>
+): Promise<void> {
+  const envelope: LotesCloudEnvelopeV2 = {
+    versao: 2,
+    lotes: lotes.slice(0, 80),
+    excluidos: podarMapaExcluidos(excluidos),
+  };
+  let ultimoErro: unknown = null;
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
+    try {
+      await salvarConfiguracaoRH('lotes_convocacao', {
+        titulo: 'Lotes de Convocação Salvos (Editais e Rascunhos)',
+        textoConteudo: JSON.stringify(envelope),
+      });
+      return;
+    } catch (err) {
+      ultimoErro = err;
+      if (tentativa === 0) {
+        await new Promise((r) => window.setTimeout(r, 1400));
+      }
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('sgrh:lotes-sync-error', {
+        detail: {
+          message:
+            ultimoErro instanceof Error
+              ? ultimoErro.message
+              : 'Não foi possível salvar os lotes na planilha agora.',
+        },
+      })
+    );
+  }
+}
+
 function persistirLotesSalvosNaNuvemAsync(lotes: LoteConvocacaoSalvo[]) {
-  void salvarConfiguracaoRH('lotes_convocacao', {
-    titulo: 'Lotes de Convocação Salvos (Editais e Rascunhos)',
-    textoConteudo: JSON.stringify(lotes.slice(0, 80)),
-  }).catch(() => {
-    // fallback local já salvo
+  const excluidos = lerMapaLotesExcluidos();
+  loteSyncPendentePayload = { lotes, excluidos };
+  if (loteSyncEmAndamento) return;
+
+  const drenarFila = async () => {
+    while (loteSyncPendentePayload) {
+      const atual = loteSyncPendentePayload;
+      loteSyncPendentePayload = null;
+      await executarGravacaoLotesNuvem(atual.lotes, atual.excluidos);
+    }
+  };
+
+  loteSyncEmAndamento = drenarFila().finally(() => {
+    loteSyncEmAndamento = null;
   });
+}
+
+export async function aguardarSincronizacaoLotesNuvem(): Promise<void> {
+  if (loteSyncEmAndamento) {
+    await loteSyncEmAndamento;
+  }
+}
+
+if (typeof window !== 'undefined') {
+  registerBeforeLogoutHook(aguardarSincronizacaoLotesNuvem);
+}
+
+function extrairLotesEExcluidosRemotos(rawRemoto: string): {
+  lotes: LoteConvocacaoSalvo[];
+  excluidos: Record<string, string>;
+} | null {
+  try {
+    const parsed = JSON.parse(rawRemoto) as unknown;
+    // Formato legado: array direto de lotes
+    if (Array.isArray(parsed)) {
+      return { lotes: parsed as LoteConvocacaoSalvo[], excluidos: {} };
+    }
+    // Formato v2: envelope com lotes + tombstones de exclusão sincronizados
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      Array.isArray((parsed as LotesCloudEnvelopeV2).lotes)
+    ) {
+      const env = parsed as LotesCloudEnvelopeV2;
+      const excluidos: Record<string, string> = {};
+      if (env.excluidos && typeof env.excluidos === 'object') {
+        for (const [k, v] of Object.entries(env.excluidos)) {
+          if (k && typeof v === 'string') excluidos[k] = v;
+        }
+      }
+      return { lotes: env.lotes, excluidos };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export async function sincronizarLotesSalvosDaNuvem(
@@ -2867,17 +2994,29 @@ export async function sincronizarLotesSalvosDaNuvem(
       if (locais.length > 0) persistirLotesSalvosNaNuvemAsync(locais);
       return locais;
     }
-    const parsed = JSON.parse(rawRemoto) as LoteConvocacaoSalvo[];
-    if (!Array.isArray(parsed)) return locais;
+    const extraido = extrairLotesEExcluidosRemotos(rawRemoto);
+    if (!extraido) return locais;
 
-    const excluidos = lerIdsLotesExcluidos();
+    // Mescla tombstones locais e remotos preservando a exclusão mais recente
+    const excluidosLocais = lerMapaLotesExcluidos();
+    const excluidosUnificados: Record<string, string> = { ...extraido.excluidos };
+    for (const [id, ts] of Object.entries(excluidosLocais)) {
+      if (!excluidosUnificados[id] || ts > excluidosUnificados[id]) {
+        excluidosUnificados[id] = ts;
+      }
+    }
+    salvarMapaLotesExcluidos(excluidosUnificados);
+
     const mapa = new Map<string, LoteConvocacaoSalvo>();
-    for (const r of parsed) {
+    for (const r of extraido.lotes) {
       if (!r || typeof r.id !== 'string' || typeof r.editalCodigo !== 'string') continue;
-      if (excluidos.has(r.id)) continue;
+      const excluidoEm = excluidosUnificados[r.id];
+      if (excluidoEm && excluidoEm >= (r.atualizadoEm || '')) continue;
       mapa.set(r.id, r);
     }
     for (const l of locais) {
+      const excluidoEm = excluidosUnificados[l.id];
+      if (excluidoEm && excluidoEm >= (l.atualizadoEm || '')) continue;
       const prev = mapa.get(l.id);
       if (!prev || (l.atualizadoEm || '') >= (prev.atualizadoEm || '')) {
         mapa.set(l.id, l);

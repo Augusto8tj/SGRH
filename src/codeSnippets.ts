@@ -531,11 +531,13 @@ function verificarSenhaArmazenada_(senhaInformada, armazenado) {
 function criarSessaoToken_(userObj) {
   var token = 'sess_' + gerarHexAleatorio_(40);
   var expMs = Date.now() + SESSION_TTL_HOURS * 60 * 60 * 1000;
+  var perfilSgrh = (userObj.preferencias && userObj.preferencias.perfilSgrh) || userObj.perfil || '';
   var sessData = {
     id: userObj.id,
     matricula: userObj.matricula,
     nome: userObj.nome,
     nivel: userObj.nivel,
+    perfil: perfilSgrh,
     secretaria: userObj.secretaria,
     exp: expMs
   };
@@ -638,6 +640,38 @@ function exigirAdmin(req) {
   return sess;
 }
 
+var COLECOES_POR_PERFIL_RH = {
+  operador_concursos: [
+    'cargos_vagas', 'solicitacoes', 'solicitacoes_itens', 'candidatos',
+    'servidores_admissoes', 'documentos_rh', 'document_templates',
+    'configuracoes_rh', 'feriados'
+  ],
+  operador_estagios: [
+    'tutores', 'estagiarios', 'contratos_estagio', 'oportunidades_estagio',
+    'folhas_estagio', 'folhas_estagio_lancamentos', 'documentos_rh',
+    'document_templates', 'configuracoes_rh', 'feriados'
+  ],
+  operador_comunitario: [
+    'apenados', 'apenados_frequencias', 'apenados_documentos',
+    'documentos_rh', 'document_templates', 'configuracoes_rh', 'feriados'
+  ]
+};
+
+function exigirPermissaoEscrita_(sess, colecao) {
+  var nivel = String((sess && sess.nivel) || 'PADRAO').toUpperCase();
+  if (nivel === 'ADMIN') return;
+  if (nivel !== 'RH') {
+    throw new Error('Permissão insuficiente: seu perfil (Consulta Secretaria) possui acesso somente leitura.');
+  }
+  if (!colecao) return;
+  var perfil = String((sess && sess.perfil) || '').trim();
+  if (perfil && COLECOES_POR_PERFIL_RH[perfil]) {
+    if (COLECOES_POR_PERFIL_RH[perfil].indexOf(colecao) === -1) {
+      throw new Error('Permissão insuficiente: seu perfil não pode alterar registros da coleção "' + colecao + '".');
+    }
+  }
+}
+
 function criarErroSessao_(msg) {
   var err = new Error(msg);
   err.code = 'SESSION_EXPIRED';
@@ -734,7 +768,7 @@ function doGet(e) {
       return respostaJson_({
         success: true,
         sistema: 'SGRH-PMRC',
-        versao: '2.3-GAS',
+        versao: '2.4-GAS',
         planilha: ss.getName(),
         timezone: TIMEZONE_SGRH,
         driveDossiesConfigurado: Boolean(driveFolderId),
@@ -891,12 +925,15 @@ function doPost(e) {
       return respostaJson_({ success: true });
     }
     if (action === 'ARQUIVAR_PDF_DOSSIE_DRIVE') {
+      exigirPermissaoEscrita_(sess, 'documentos_rh');
       return respostaJson_(acaoArquivarPdfDrive_(ss, sess, req));
     }
     if (action === 'ENVIAR_FOTO_DRIVE') {
+      exigirPermissaoEscrita_(sess);
       return respostaJson_(acaoEnviarFotoDrive_(ss, sess, req));
     }
     if (action === 'EXCLUIR_FOTO_DRIVE') {
+      exigirPermissaoEscrita_(sess);
       return respostaJson_(acaoExcluirFotoDrive_(ss, sess, req));
     }
 
@@ -1441,6 +1478,7 @@ function acaoUpsertRegistro_(ss, sess, req) {
   var record = req.record || {};
   var merge = req.merge !== false;
   if (!id) throw new Error('ID do registro obrigatório.');
+  exigirPermissaoEscrita_(sess, colecao);
 
   if (colecao === 'configuracoes_rh') {
     upsertConfigSistema_(ss, sess, id, record, merge);
@@ -1456,6 +1494,12 @@ function acaoUpsertRegistro_(ss, sess, req) {
 function acaoBatchUpsert_(ss, sess, req) {
   var ops = Array.isArray(req.operations) ? req.operations : [];
   if (ops.length === 0) return { success: true, count: 0 };
+
+  for (var v = 0; v < ops.length; v++) {
+    if (ops[v] && ops[v].colecao) {
+      exigirPermissaoEscrita_(sess, String(ops[v].colecao));
+    }
+  }
 
   var porColecao = {};
   for (var i = 0; i < ops.length; i++) {
@@ -1547,6 +1591,7 @@ function acaoBatchDelete_(ss, sess, req) {
   var ids = Array.isArray(req.ids) ? req.ids : [];
   var def = COLECOES_SCHEMA[colecao];
   if (!def) throw new Error('Coleção inválida para exclusão: ' + colecao);
+  exigirPermissaoEscrita_(sess, colecao);
 
   var sheet = ss.getSheetByName(def.sheet);
   if (!sheet || sheet.getLastRow() < 2) return { success: true, deleted: 0 };
@@ -1581,6 +1626,7 @@ function acaoIncrementField_(ss, sess, req) {
   var delta = Number(req.delta || 0);
   var def = COLECOES_SCHEMA[colecao];
   if (!def || !id || !field) throw new Error('Parâmetros inválidos para incremento.');
+  exigirPermissaoEscrita_(sess, colecao);
 
   var mapa = carregarMapaPartes_(ss);
   var items = lerColecaoInterna_(ss, colecao, mapa);

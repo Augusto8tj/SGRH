@@ -21,6 +21,14 @@ const LEGACY_GAS_URL_STORAGE_KEY = 'sgrh_pmrc_gas_webapp_url_v1';
 const LAST_MATRICULA_STORAGE_KEY = 'sgrh_pmrc_last_matricula_v1';
 const OFFLINE_SNAPSHOT_STORAGE_KEY = 'sgrh_pmrc_gas_offline_snapshot_v1';
 const LOCK_TIMEOUT_PREF_KEY = 'sgrh_pmrc_inactivity_minutes_v1';
+const SHARED_PC_USER_STORAGE_KEYS = [
+  OFFLINE_SNAPSHOT_STORAGE_KEY,
+  'sgrh_central_docs_produzidos_v1',
+  'sgrh_suporte_ia_chat_v1',
+  'sgrh_docs_pmrc_envios_v1',
+  'sgrh_pmrc_lotes_edital_v1',
+  'sgrh_pmrc_lotes_excluidos_v1',
+];
 
 /**
  * URL oficial estável da implantação do Web App (Google Apps Script) embutida no projeto
@@ -108,6 +116,14 @@ let currentSession: GasSessionState = {
 };
 
 const sessionListeners = new Set<(state: GasSessionState) => void>();
+const beforeLogoutHooks = new Set<() => Promise<void>>();
+
+export function registerBeforeLogoutHook(hook: () => Promise<void>): () => void {
+  beforeLogoutHooks.add(hook);
+  return () => {
+    beforeLogoutHooks.delete(hook);
+  };
+}
 
 function notifySessionListeners() {
   const snapshot: GasSessionState = {
@@ -190,7 +206,9 @@ export function clearActiveSession(): void {
 export function limparCachesUsuarioLocal(): void {
   void limparTodoCacheLocal();
   try {
-    window.localStorage.removeItem(OFFLINE_SNAPSHOT_STORAGE_KEY);
+    for (const key of SHARED_PC_USER_STORAGE_KEYS) {
+      window.localStorage.removeItem(key);
+    }
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.clear();
     }
@@ -700,6 +718,18 @@ export async function verificarSenhaDesbloqueio(senha: string): Promise<boolean>
 }
 
 export async function logoutSessaoGas(): Promise<void> {
+  // Garante que rascunhos/alterações em andamento (ex.: lotes de convocação) terminem de gravar na nuvem
+  // antes de limpar os caches locais do computador compartilhado.
+  if (beforeLogoutHooks.size > 0 && currentSession.token) {
+    try {
+      await Promise.race([
+        Promise.allSettled(Array.from(beforeLogoutHooks).map((fn) => fn())),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 4000)),
+      ]);
+    } catch {
+      // prossegue com logout com segurança
+    }
+  }
   const token = currentSession.token;
   clearActiveSession();
   if (token && isGasConfigured()) {
