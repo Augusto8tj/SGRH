@@ -675,28 +675,24 @@ export function DocumentStudioPanel({
     }
   }, [docsMarcadosPorCand]);
 
-  // Hidrata documentos previamente salvos no cadastro do candidato ao selecioná-lo
+  // Hidrata documentos previamente salvos no cadastro do candidato apenas na primeira carga local daquele candidato
   useEffect(() => {
     const cid = candidatoSelecionado?.id;
     const salvos = candidatoSelecionado?.documentosProduzidos;
     if (!cid || !Array.isArray(salvos) || salvos.length === 0) return;
     setDocsMarcadosPorCand((prev) => {
-      const atuais = prev[cid] ?? [];
-      const mesclados = Array.from(new Set([...salvos, ...atuais])) as PmrcFormId[];
-      if (mesclados.length === atuais.length && mesclados.every((id, i) => atuais[i] === id)) {
-        return prev;
-      }
-      return { ...prev, [cid]: mesclados };
+      if (cid in prev) return prev;
+      return { ...prev, [cid]: Array.from(new Set(salvos)) as PmrcFormId[] };
     });
   }, [candidatoSelecionado?.id, candidatoSelecionado?.documentosProduzidos]);
 
   const docsMarcadosCandidatoAtual = useMemo<PmrcFormId[]>(() => {
     const cid = candidatoSelecionado?.id;
     if (!cid) return [];
-    const locais = docsMarcadosPorCand[cid] ?? [];
-    const salvos = (candidatoSelecionado?.documentosProduzidos ?? []) as PmrcFormId[];
-    if (locais.length > 0) return locais;
-    return salvos;
+    if (cid in docsMarcadosPorCand) {
+      return docsMarcadosPorCand[cid];
+    }
+    return (candidatoSelecionado?.documentosProduzidos ?? []) as PmrcFormId[];
   }, [candidatoSelecionado?.id, candidatoSelecionado?.documentosProduzidos, docsMarcadosPorCand]);
 
   const docsImpressosCandidatoAtual = useMemo<Set<PmrcFormId>>(() => {
@@ -708,9 +704,10 @@ export function DocumentStudioPanel({
   function marcarDocumentoCandidato(alvoFormId: PmrcFormId, comoImpresso = false) {
     const cid = candidatoSelecionado?.id;
     if (!cid) return;
+    const salvosFallback = (candidatoSelecionado?.documentosProduzidos ?? []) as PmrcFormId[];
     setDocsMarcadosPorCand((prev) => {
-      const lista = prev[cid] ?? [];
-      if (lista.includes(alvoFormId)) return prev;
+      const lista = cid in prev ? prev[cid] : salvosFallback;
+      if (lista.includes(alvoFormId)) return cid in prev ? prev : { ...prev, [cid]: lista };
       return { ...prev, [cid]: [...lista, alvoFormId] };
     });
     if (comoImpresso) {
@@ -728,8 +725,9 @@ export function DocumentStudioPanel({
       onNotify('info', 'Selecione um candidato abaixo para registrar os documentos produzidos.');
       return;
     }
+    const salvosFallback = (candidatoSelecionado?.documentosProduzidos ?? []) as PmrcFormId[];
     setDocsMarcadosPorCand((prev) => {
-      const lista = prev[cid] ?? [];
+      const lista = cid in prev ? prev[cid] : salvosFallback;
       const existe = lista.includes(alvoFormId);
       return {
         ...prev,
@@ -743,6 +741,7 @@ export function DocumentStudioPanel({
     if (!cid) return;
     setDocsMarcadosPorCand((prev) => ({ ...prev, [cid]: [] }));
     setDocsImpressosPorCand((prev) => ({ ...prev, [cid]: [] }));
+    onNotify('info', 'Lista de documentos selecionados limpa.');
   }
 
   function handleRegistrarAcaoImpressaoOuDownload(tipoAcao: 'impressao' | 'download') {
