@@ -1382,6 +1382,82 @@ export async function atualizarDadosConvocacaoCandidato(params: {
   return patch;
 }
 
+export async function registrarDocumentacaoCentralCandidato(params: {
+  candidato: Candidato;
+  documentosIds: string[];
+  documentosTitulos: string[];
+  marcarAptoPosse: boolean;
+}): Promise<Partial<Candidato>> {
+  exigirUsuarioAutenticado();
+  const { candidato, documentosIds, documentosTitulos, marcarAptoPosse } = params;
+  if (!candidato.id) {
+    throw new Error('Candidato sem identificador válido.');
+  }
+
+  const idsUnicos = Array.from(new Set(documentosIds.filter(Boolean)));
+  const titulosUnicos = Array.from(new Set(documentosTitulos.filter(Boolean)));
+  const nowIso = agoraISO();
+  const dataHojeBr = new Date().toLocaleDateString('pt-BR');
+
+  const jaEmpossado = candidato.status === 'empossado';
+  const novoStatus: Candidato['status'] = marcarAptoPosse
+    ? jaEmpossado
+      ? 'empossado'
+      : 'apto_posse'
+    : candidato.status;
+  const novoCompareceu = marcarAptoPosse ? true : candidato.compareceu;
+  const novoNaoCompareceu = marcarAptoPosse ? false : candidato.naoCompareceu;
+  const novoDocOk = marcarAptoPosse ? true : candidato.documentacaoOk;
+
+  const checkPresenca = validarExclusividadePresenca({
+    naoCompareceu: novoNaoCompareceu,
+    compareceu: novoCompareceu,
+    documentacaoOk: novoDocOk,
+  });
+  if (!checkPresenca.valido) {
+    throw new Error(checkPresenca.erro);
+  }
+
+  const resumoDocs =
+    titulosUnicos.length > 0 ? titulosUnicos.join(', ') : 'Documentação conferida';
+  const linhaObs = marcarAptoPosse
+    ? `[${dataHojeBr}] Doc OK (Central de Documentos — Apto para posse): ${resumoDocs}.`
+    : `[${dataHojeBr}] Documentos produzidos (Central de Documentos): ${resumoDocs}.`;
+
+  const obsAtual = (candidato.observacoes || '').trim();
+  const novaObs = (obsAtual ? `${obsAtual}\n${linhaObs}` : linhaObs).slice(0, 1980);
+
+  const patch: Partial<Candidato> = {
+    status: novoStatus,
+    compareceu: novoCompareceu,
+    naoCompareceu: novoNaoCompareceu,
+    documentacaoOk: novoDocOk,
+    documentosProduzidos: idsUnicos,
+    documentosProduzidosEm: nowIso,
+    observacoes: novaObs,
+    updatedAt: nowIso,
+  };
+
+  await gasUpsertRecord(
+    'candidatos',
+    candidato.id,
+    patch as unknown as Record<string, unknown>,
+    true
+  );
+  patchCandidatoInCache(candidato.id, patch);
+
+  await registrarAuditoriaLGPD({
+    acao: 'atualizar',
+    entidade: 'candidatos',
+    entidadeId: candidato.id,
+    resumo: marcarAptoPosse
+      ? `Doc OK confirmado via Central de Documentos para ${candidato.nome} (${idsUnicos.length} doc(s)) — status: ${novoStatus}.`
+      : `Lista de documentos produzidos salva para ${candidato.nome} (${idsUnicos.length} doc(s)).`,
+  });
+
+  return patch;
+}
+
 export async function emitirDocumentoComVinculoCandidato(params: {
   documento: Omit<DocumentoRH, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>;
   candidato?: Candidato;

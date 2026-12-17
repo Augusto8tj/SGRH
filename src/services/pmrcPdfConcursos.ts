@@ -125,6 +125,7 @@ const CHECKLIST_EFETIVO_ITENS: Array<[string, string]> = [
   ['x)', 'Declaração de Parentesco / Antinepotismo (quando aplicável / contratação)'],
   ['y)', 'Autodeclaração Étnico-Racial e Parecer da Comissão de Heteroidentificação (se cota racial)'],
   ['z)', 'Comprovante de Abertura de Conta Bancária (Banco do Brasil S/A)'],
+  ['aa)', 'Exames Médicos Admissionais'],
 ];
 
 const CHECKLIST_CONTRATADOS_ITENS: string[] = [
@@ -660,14 +661,14 @@ export async function gerarPdfConcursoPmrc(
         margin: { left: 15, right: 15 },
       });
 
-      aplicarRodapeInstitucional(doc, dataIso, 'Checklist Processo Admissional (a–z)');
+      aplicarRodapeInstitucional(doc, dataIso, 'Checklist Processo Admissional (a–aa)');
 
       return {
         blob: doc.output('blob'),
         nomeArquivo: nomeArquivoCandidato(c, 'ChecklistProcessos'),
         titulo: 'Checklist de Processo Admissional (Efetivo)',
         subtitulo: `${c.nome} — ${c.cargoNome}`,
-        textoSei: `CHECKLIST DE PROCESSO ADMISSIONAL\nCandidato: ${c.nome} | CPF: ${formatarCPF(c.cpf)} | Cargo: ${c.cargoNome} | Edital: ${c.editalCodigo}\n\nItens (a-z):\n${CHECKLIST_EFETIVO_ITENS.map(([l, d]) => `${l} ${d}`).join('\n')}`,
+        textoSei: `CHECKLIST DE PROCESSO ADMISSIONAL\nCandidato: ${c.nome} | CPF: ${formatarCPF(c.cpf)} | Cargo: ${c.cargoNome} | Edital: ${c.editalCodigo}\n\nItens (a-aa):\n${CHECKLIST_EFETIVO_ITENS.map(([l, d]) => `${l} ${d}`).join('\n')}`,
         paginas: doc.getNumberOfPages(),
       };
     }

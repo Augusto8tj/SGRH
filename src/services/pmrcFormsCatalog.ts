@@ -148,13 +148,13 @@ export const CATALOGO_FORMULARIOS_PMRC: PmrcFormSpec[] = [
   {
     id: 'checklist_processo_admissional',
     categoria: 'cartas_checklists',
-    titulo: 'Checklist de Processo Admissional — Concurso / Efetivo (a–z)',
-    tituloCurto: 'Checklist Efetivo (a–z)',
-    descricao: 'Checklist completo alfabético (26 itens), 4 verificações internas DRH/TCE e quadro Foto 3x4.',
+    titulo: 'Checklist de Processo Admissional — Concurso / Efetivo (a–aa)',
+    tituloCurto: 'Checklist Efetivo (a–aa)',
+    descricao: 'Checklist completo alfabético (27 itens, incl. Exames Médicos Admissionais), 4 verificações internas DRH/TCE e quadro Foto 3x4.',
     targetMode: 'candidato_unico',
     orientacao: 'retrato',
     paginasEstimadas: '1-2 págs',
-    tags: ['Foto 3x4', 'a–z', 'Efetivo'],
+    tags: ['Foto 3x4', 'a–aa', 'Exames Médicos', 'Efetivo'],
     camposRelevantes: ['secretaria', 'foto_3x4'],
   },
   {

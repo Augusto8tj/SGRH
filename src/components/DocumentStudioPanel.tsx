@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   FileArchive,
@@ -9,10 +11,13 @@ import {
   Link2,
   Loader2,
   PenLine,
+  Printer,
   RotateCcw,
   Search,
   SlidersHorizontal,
+  Square,
   Trash2,
+  UserCheck,
   X,
 } from 'lucide-react';
 import type {
@@ -49,6 +54,7 @@ import {
   listarTutores,
   obterCandidatosCacheCompletoLocal,
   registrarAuditoriaLGPD,
+  registrarDocumentacaoCentralCandidato,
   salvarModeloDocumento,
 } from '../services/rhRepository.ts';
 import { baixarBlob, copiarHtmlParaSEI } from '../services/documentEngine.ts';
@@ -114,6 +120,39 @@ interface DocumentStudioPanelProps {
   envioVersao?: number;
   initialIntent?: CentralDocumentosIntent | null;
   onIntentConsumed?: () => void;
+}
+
+const STORAGE_KEY_DOCS_CONVOCADOS = 'sgrh_central_docs_produzidos_v1';
+
+const STATUS_CANDIDATO_ROTULO: Record<string, string> = {
+  habilitado: 'Habilitado',
+  convocado: 'Convocado',
+  compareceu: 'Compareceu',
+  nao_compareceu: 'Não compareceu',
+  desistente: 'Desistente',
+  documentacao_pendente: 'Doc. pendente',
+  apto_posse: 'Apto para posse',
+  empossado: 'Empossado',
+  reclassificado: 'Reclassificado',
+  eliminado: 'Eliminado',
+};
+
+function lerMapaDocsProduzidosLocal(): Record<string, PmrcFormId[]> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_DOCS_CONVOCADOS);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, PmrcFormId[]> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        out[k] = v.filter((item): item is PmrcFormId => typeof item === 'string');
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 export function DocumentStudioPanel({
@@ -196,6 +235,14 @@ export function DocumentStudioPanel({
   const [salvandoCentral, setSalvandoCentral] = useState(false);
   const [exportandoJson, setExportandoJson] = useState(false);
   const [gerandoKitId, setGerandoKitId] = useState<PmrcZipKitId | null>(null);
+
+  // Rastreamento de documentos selecionados/impressos por candidato ("Documentos Convocados" → Doc OK)
+  const [docsMarcadosPorCand, setDocsMarcadosPorCand] = useState<Record<string, PmrcFormId[]>>(() =>
+    lerMapaDocsProduzidosLocal()
+  );
+  const [docsImpressosPorCand, setDocsImpressosPorCand] = useState<Record<string, PmrcFormId[]>>({});
+  const [autoMarcarAoClicar, setAutoMarcarAoClicar] = useState(true);
+  const [salvandoDocOk, setSalvandoDocOk] = useState(false);
 
   // Carrega tabela de cargos, pleitos/memorandos e modelos personalizados salvos pela equipe
   useEffect(() => {
@@ -617,6 +664,147 @@ export function DocumentStudioPanel({
     driveConectado,
   ]);
 
+  // Sincroniza mapa local de documentos marcados por candidato no localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_DOCS_CONVOCADOS, JSON.stringify(docsMarcadosPorCand));
+    } catch {
+      // storage indisponível
+    }
+  }, [docsMarcadosPorCand]);
+
+  // Hidrata documentos previamente salvos no cadastro do candidato ao selecioná-lo
+  useEffect(() => {
+    const cid = candidatoSelecionado?.id;
+    const salvos = candidatoSelecionado?.documentosProduzidos;
+    if (!cid || !Array.isArray(salvos) || salvos.length === 0) return;
+    setDocsMarcadosPorCand((prev) => {
+      const atuais = prev[cid] ?? [];
+      const mesclados = Array.from(new Set([...salvos, ...atuais])) as PmrcFormId[];
+      if (mesclados.length === atuais.length && mesclados.every((id, i) => atuais[i] === id)) {
+        return prev;
+      }
+      return { ...prev, [cid]: mesclados };
+    });
+  }, [candidatoSelecionado?.id, candidatoSelecionado?.documentosProduzidos]);
+
+  const docsMarcadosCandidatoAtual = useMemo<PmrcFormId[]>(() => {
+    const cid = candidatoSelecionado?.id;
+    if (!cid) return [];
+    const locais = docsMarcadosPorCand[cid] ?? [];
+    const salvos = (candidatoSelecionado?.documentosProduzidos ?? []) as PmrcFormId[];
+    if (locais.length > 0) return locais;
+    return salvos;
+  }, [candidatoSelecionado?.id, candidatoSelecionado?.documentosProduzidos, docsMarcadosPorCand]);
+
+  const docsImpressosCandidatoAtual = useMemo<Set<PmrcFormId>>(() => {
+    const cid = candidatoSelecionado?.id;
+    if (!cid) return new Set();
+    return new Set(docsImpressosPorCand[cid] ?? []);
+  }, [candidatoSelecionado?.id, docsImpressosPorCand]);
+
+  function marcarDocumentoCandidato(alvoFormId: PmrcFormId, comoImpresso = false) {
+    const cid = candidatoSelecionado?.id;
+    if (!cid) return;
+    setDocsMarcadosPorCand((prev) => {
+      const lista = prev[cid] ?? [];
+      if (lista.includes(alvoFormId)) return prev;
+      return { ...prev, [cid]: [...lista, alvoFormId] };
+    });
+    if (comoImpresso) {
+      setDocsImpressosPorCand((prev) => {
+        const lista = prev[cid] ?? [];
+        if (lista.includes(alvoFormId)) return prev;
+        return { ...prev, [cid]: [...lista, alvoFormId] };
+      });
+    }
+  }
+
+  function alternarDocumentoCandidato(alvoFormId: PmrcFormId) {
+    const cid = candidatoSelecionado?.id;
+    if (!cid) {
+      onNotify('info', 'Selecione um candidato abaixo para registrar os documentos produzidos.');
+      return;
+    }
+    setDocsMarcadosPorCand((prev) => {
+      const lista = prev[cid] ?? [];
+      const existe = lista.includes(alvoFormId);
+      return {
+        ...prev,
+        [cid]: existe ? lista.filter((id) => id !== alvoFormId) : [...lista, alvoFormId],
+      };
+    });
+  }
+
+  function limparDocumentosCandidatoAtual() {
+    const cid = candidatoSelecionado?.id;
+    if (!cid) return;
+    setDocsMarcadosPorCand((prev) => ({ ...prev, [cid]: [] }));
+    setDocsImpressosPorCand((prev) => ({ ...prev, [cid]: [] }));
+  }
+
+  function handleRegistrarAcaoImpressaoOuDownload(tipoAcao: 'impressao' | 'download') {
+    if (usandoFormularioBlocos || !candidatoSelecionado?.id) return;
+    const ehDocConvocado =
+      specAtual.targetMode === 'candidato_unico' || specAtual.targetMode === 'candidatos_lote';
+    if (!ehDocConvocado) return;
+    marcarDocumentoCandidato(formId, true);
+    onNotify(
+      'info',
+      `"${specAtual.tituloCurto}" marcado na conferência de ${candidatoSelecionado.nome} (${
+        tipoAcao === 'impressao' ? 'enviado para impressão' : 'PDF baixado'
+      }).`
+    );
+  }
+
+  async function handleConfirmarDocOkCandidato(marcarAptoPosse: boolean) {
+    if (!candidatoSelecionado?.id) {
+      onNotify('erro', 'Selecione um candidato no passo 2 antes de confirmar a documentação.');
+      return;
+    }
+    if (docsMarcadosCandidatoAtual.length === 0) {
+      onNotify(
+        'info',
+        'Marque ou clique ao menos um documento produzido para registrar a conferência.'
+      );
+      return;
+    }
+
+    setSalvandoDocOk(true);
+    try {
+      const titulos = docsMarcadosCandidatoAtual.map((id) => {
+        const spec = CATALOGO_FORMULARIOS_PMRC.find((m) => m.id === id);
+        return spec?.tituloCurto || id;
+      });
+
+      const patch = await registrarDocumentacaoCentralCandidato({
+        candidato: candidatoSelecionado,
+        documentosIds: docsMarcadosCandidatoAtual,
+        documentosTitulos: titulos,
+        marcarAptoPosse,
+      });
+
+      setCandidatos((prev) =>
+        prev.map((c) => (c.id === candidatoSelecionado.id ? { ...c, ...patch } : c))
+      );
+
+      onNotify(
+        'sucesso',
+        marcarAptoPosse
+          ? `Doc OK registrado para ${candidatoSelecionado.nome}! Cadastro atualizado para Apto para posse (${docsMarcadosCandidatoAtual.length} documento(s)).`
+          : `Lista de ${docsMarcadosCandidatoAtual.length} documento(s) salva no cadastro de ${candidatoSelecionado.nome}.`
+      );
+      await onDocumentoRegistrado();
+    } catch (err) {
+      onNotify(
+        'erro',
+        err instanceof Error ? err.message : 'Não foi possível atualizar o status do candidato.'
+      );
+    } finally {
+      setSalvandoDocOk(false);
+    }
+  }
+
   // Modelos filtrados pela categoria e busca
   const qtdDocumentosConvocados = useMemo(
     () =>
@@ -759,12 +947,21 @@ export function DocumentStudioPanel({
   }, [formId, contextoAtual, usandoFormularioBlocos, blueprintAtivo]);
 
   // Seleciona um formulário oficial do catálogo (preservando design puro)
-  function handleSelecionarFormularioOficial(novoFormId: PmrcFormId) {
+  function handleSelecionarFormularioOficial(novoFormId: PmrcFormId, registrarNaConferencia = false) {
     setUsandoFormularioBlocos(false);
     setModeloSalvoAtivoId(null);
     setTextoOriginalOficial('');
     setVisualOverrides(criarVisualOverridesPadrao());
     setFormId(novoFormId);
+    if (registrarNaConferencia && autoMarcarAoClicar && candidatoSelecionado?.id) {
+      const specAlvo = CATALOGO_FORMULARIOS_PMRC.find((m) => m.id === novoFormId);
+      if (
+        specAlvo &&
+        (specAlvo.targetMode === 'candidato_unico' || specAlvo.targetMode === 'candidatos_lote')
+      ) {
+        marcarDocumentoCandidato(novoFormId, false);
+      }
+    }
   }
 
   // Abre o Editor Avançado no modo apropriado
@@ -1109,6 +1306,9 @@ export function DocumentStudioPanel({
         },
         candidato: targetFinal === 'candidato_unico' ? candidatoSelecionado ?? undefined : undefined,
       });
+      if (!usandoFormularioBlocos && candidatoSelecionado?.id && targetFinal === 'candidato_unico') {
+        marcarDocumentoCandidato(formId, true);
+      }
       onNotify('sucesso', `Documento "${tipoFinal}" registrado no histórico da Central.`);
       await onDocumentoRegistrado();
     } catch (err) {
@@ -1544,22 +1744,43 @@ export function DocumentStudioPanel({
             <>
           {/* 1. Catálogo de Modelos (Oficiais ou Meus Formulários Salvos) */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-800 uppercase tracking-wide">
-                {categoria === 'meus_formularios'
-                  ? `1. Meus Formulários Salvos (${modelosSalvosFiltrados.length})`
-                  : `1. Modelo Oficial (${modelosFiltrados.length})`}
-              </span>
-              <div className="relative w-48">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  data-tip="filtro-docs-busca"
-                  value={buscaModelo}
-                  onChange={(e) => setBuscaModelo(e.target.value)}
-                  placeholder="Filtrar formulário..."
-                  className="w-full pl-8 pr-2.5 py-1 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-blue-900"
-                />
+            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800 tracking-wide">
+                  {categoria === 'meus_formularios'
+                    ? `1. Meus Formulários Salvos (${modelosSalvosFiltrados.length})`
+                    : categoria === 'documentos_convocados'
+                      ? `1. Modelo Oficial — Convocados (${modelosFiltrados.length})`
+                      : `1. Modelo Oficial (${modelosFiltrados.length})`}
+                </span>
+                <div className="relative w-44 sm:w-48">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    data-tip="filtro-docs-busca"
+                    value={buscaModelo}
+                    onChange={(e) => setBuscaModelo(e.target.value)}
+                    placeholder="Filtrar formulário..."
+                    className="w-full pl-8 pr-2.5 py-1 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-blue-900"
+                  />
+                </div>
               </div>
+              {categoria === 'documentos_convocados' && candidatoSelecionado && (
+                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 text-[11px] text-slate-600">
+                  <span className="truncate">
+                    Clique nos documentos para visualizar e incluir na conferência de{' '}
+                    <strong className="text-slate-900">{candidatoSelecionado.nome}</strong>
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer shrink-0 select-none">
+                    <input
+                      type="checkbox"
+                      checked={autoMarcarAoClicar}
+                      onChange={(e) => setAutoMarcarAoClicar(e.target.checked)}
+                      className="rounded border-slate-300 text-blue-900 focus:ring-blue-900"
+                    />
+                    Auto-marcar
+                  </label>
+                </div>
+              )}
             </div>
             <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
               {categoria === 'meus_formularios' ? (
@@ -1648,40 +1869,94 @@ export function DocumentStudioPanel({
                 <>
                   {modelosFiltrados.map((m) => {
                     const selected = !usandoFormularioBlocos && m.id === formId;
+                    const ehDocConvocado =
+                      m.targetMode === 'candidato_unico' || m.targetMode === 'candidatos_lote';
+                    const marcado =
+                      ehDocConvocado &&
+                      Boolean(candidatoSelecionado?.id) &&
+                      docsMarcadosCandidatoAtual.includes(m.id);
+                    const impresso =
+                      marcado && docsImpressosCandidatoAtual.has(m.id);
                     return (
                       <div
                         key={m.id}
                         className={`px-3.5 py-2.5 transition-colors flex items-center justify-between gap-2 ${
                           selected
-                            ? 'bg-blue-50/90 border-l-4 border-l-blue-900'
-                            : 'hover:bg-slate-50 border-l-4 border-l-transparent'
+                            ? 'bg-blue-50/90'
+                            : marcado
+                              ? 'bg-emerald-50/35 hover:bg-emerald-50/60'
+                              : 'hover:bg-slate-50'
                         }`}
                       >
+                        {ehDocConvocado && candidatoSelecionado?.id && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              alternarDocumentoCandidato(m.id);
+                            }}
+                            aria-label={
+                              marcado
+                                ? `Remover ${m.tituloCurto} da conferência de ${candidatoSelecionado.nome}`
+                                : `Marcar ${m.tituloCurto} na conferência de ${candidatoSelecionado.nome}`
+                            }
+                            title={
+                              marcado
+                                ? 'Marcado na conferência do candidato (clique para desmarcar)'
+                                : 'Marcar na conferência documental do candidato'
+                            }
+                            className={`p-1 rounded transition-colors shrink-0 ${
+                              marcado
+                                ? 'text-emerald-700 hover:text-emerald-800 hover:bg-emerald-100/70'
+                                : 'text-slate-300 hover:text-blue-900 hover:bg-slate-100'
+                            }`}
+                          >
+                            {marcado ? (
+                              <CheckSquare className="w-4 h-4" />
+                            ) : (
+                              <Square className="w-4 h-4" />
+                            )}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => handleSelecionarFormularioOficial(m.id)}
+                          onClick={() =>
+                            handleSelecionarFormularioOficial(
+                              m.id,
+                              categoria === 'documentos_convocados'
+                            )
+                          }
                           className="text-left min-w-0 flex-1"
                         >
                           <p
                             className={`text-xs font-semibold truncate ${
-                              selected ? 'text-blue-950' : 'text-slate-900'
+                              selected
+                                ? 'text-blue-950'
+                                : marcado
+                                  ? 'text-emerald-950'
+                                  : 'text-slate-900'
                             }`}
                           >
                             {m.titulo}
                           </p>
                           <p className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">
+                            {impresso ? (
+                              <span className="font-medium text-emerald-700">Impresso / Emitido · </span>
+                            ) : marcado ? (
+                              <span className="font-medium text-emerald-700">Selecionado p/ Doc OK · </span>
+                            ) : null}
                             {m.descricao}
                           </p>
                         </button>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="text-[10px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-[11px] font-mono tabular-nums text-slate-400">
                             {m.paginasEstimadas}
                           </span>
                           <button
                             type="button"
                             onClick={() => handleEditarFormularioOficial(m.id)}
                             title="Abrir este documento no Editor Avançado para alterar textos, cabeçalho ou clonar em blocos"
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-900 bg-white border border-blue-200 hover:bg-blue-100 rounded-md transition-colors"
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-900 bg-white border border-blue-200 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap"
                           >
                             <PenLine className="w-3 h-3" />
                             <span>Editar</span>
@@ -1699,6 +1974,151 @@ export function DocumentStudioPanel({
               )}
             </div>
           </div>
+
+          {/* Painel de Conferência Documental & Confirmação Doc OK (Apto para Posse) */}
+          {candidatoSelecionado &&
+            (categoria === 'documentos_convocados' || docsMarcadosCandidatoAtual.length > 0) && (
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <UserCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span className="text-xs font-semibold text-slate-900 truncate">
+                      Conferência Documental — Doc OK
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0 text-xs tabular-nums">
+                    <span className="font-semibold text-slate-700">
+                      {docsMarcadosCandidatoAtual.length}{' '}
+                      {docsMarcadosCandidatoAtual.length === 1 ? 'documento' : 'documentos'}
+                    </span>
+                    {docsMarcadosCandidatoAtual.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={limparDocumentosCandidatoAtual}
+                        className="text-[11px] font-medium text-slate-500 hover:text-rose-700 transition-colors"
+                      >
+                        Limpar
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Identificação do candidato e situação cadastral atual */}
+                <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900 truncate">
+                      {candidatoSelecionado.nome}
+                    </p>
+                    <p className="text-[11px] text-slate-500 truncate mt-0.5 tabular-nums">
+                      CPF {candidatoSelecionado.cpfMascarado}
+                      <span aria-hidden="true"> · </span>
+                      {candidatoSelecionado.cargoNome}
+                      <span aria-hidden="true"> · </span>
+                      {STATUS_CANDIDATO_ROTULO[candidatoSelecionado.status] || candidatoSelecionado.status}
+                    </p>
+                  </div>
+                  {(candidatoSelecionado.documentacaoOk ||
+                    candidatoSelecionado.status === 'apto_posse' ||
+                    candidatoSelecionado.status === 'empossado') && (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 shrink-0">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {candidatoSelecionado.status === 'empossado'
+                        ? 'Empossado · Doc OK'
+                        : 'Doc OK · Apto p/ posse'}
+                    </span>
+                  )}
+                </div>
+
+                {/* Lista dos documentos escolhidos / impressos */}
+                <div className="px-4 py-3">
+                  {docsMarcadosCandidatoAtual.length === 0 ? (
+                    <p className="text-xs text-slate-500 leading-relaxed">
+                      Clique nos modelos em <strong>1. Modelo Oficial</strong> ou ao imprimir/baixar o
+                      PDF para alistar automaticamente os documentos produzidos para este candidato e
+                      confirmar <strong>Doc OK</strong> no cadastro.
+                    </p>
+                  ) : (
+                    <ul className="divide-y divide-slate-100 max-h-40 overflow-y-auto -mx-1 px-1">
+                      {docsMarcadosCandidatoAtual.map((idDoc) => {
+                        const spec = CATALOGO_FORMULARIOS_PMRC.find((m) => m.id === idDoc);
+                        const foiImpresso = docsImpressosCandidatoAtual.has(idDoc);
+                        const ehAtivo = !usandoFormularioBlocos && formId === idDoc;
+                        return (
+                          <li
+                            key={idDoc}
+                            className="py-1.5 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleSelecionarFormularioOficial(idDoc, false)}
+                              className="min-w-0 flex-1 text-left flex items-center gap-2 group"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              <span
+                                className={`truncate ${
+                                  ehAtivo
+                                    ? 'font-semibold text-blue-950'
+                                    : 'text-slate-800 group-hover:text-blue-900'
+                                }`}
+                              >
+                                {spec?.tituloCurto || idDoc}
+                              </span>
+                            </button>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-[11px] text-slate-400 inline-flex items-center gap-1">
+                                {foiImpresso && <Printer className="w-3 h-3 text-emerald-600" />}
+                                {foiImpresso ? 'Impresso' : 'Selecionado'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => alternarDocumentoCandidato(idDoc)}
+                                aria-label={`Remover ${spec?.tituloCurto || idDoc}`}
+                                className="p-0.5 text-slate-400 hover:text-rose-600 rounded transition-colors"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+
+                {/* Barra de ação final: gravar no cadastro + tornar Apto para Posse */}
+                <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={salvandoDocOk || docsMarcadosCandidatoAtual.length === 0}
+                    onClick={() => void handleConfirmarDocOkCandidato(true)}
+                    className="flex-1 sm:flex-none px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 rounded-lg inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    {salvandoDocOk ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    )}
+                    {candidatoSelecionado.status === 'apto_posse' ||
+                    candidatoSelecionado.status === 'empossado'
+                      ? 'Atualizar Doc OK no Cadastro'
+                      : 'Confirmar Doc OK — Apto para Posse'}
+                  </button>
+
+                  {candidatoSelecionado.status !== 'apto_posse' &&
+                    candidatoSelecionado.status !== 'empossado' && (
+                      <button
+                        type="button"
+                        disabled={salvandoDocOk || docsMarcadosCandidatoAtual.length === 0}
+                        onClick={() => void handleConfirmarDocOkCandidato(false)}
+                        title="Salva a lista de documentos já produzidos no cadastro sem alterar ainda o status para Apto para Posse"
+                        className="px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-45 rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        Salvar lista parcial
+                      </button>
+                    )}
+                </div>
+              </div>
+            )}
 
           {/* 2. Seletor Adaptativo Inteligente (Candidato / Convocação / Lote / Estagiário / Apenado) */}
           <DocumentSmartSelector
@@ -2405,6 +2825,8 @@ export function DocumentStudioPanel({
             subtitulo={docAtual?.subtitulo ?? specAtual.descricao}
             loading={gerandoPdf}
             onCopiarSei={() => void handleCopiarSeiAtual()}
+            onImprimir={() => handleRegistrarAcaoImpressaoOuDownload('impressao')}
+            onBaixarPdf={() => handleRegistrarAcaoImpressaoOuDownload('download')}
             onSalvarCentral={() => void handleSalvarNaCentral()}
             salvandoCentral={salvandoCentral}
             onEnviarDocsPmrc={handleEnviarAtualDocsPmrc}
@@ -2434,6 +2856,8 @@ export function DocumentStudioPanel({
         titulo={docAtual?.titulo ?? specAtual.titulo}
         subtitulo={docAtual?.subtitulo}
         onCopiarSei={() => void handleCopiarSeiAtual()}
+        onImprimir={() => handleRegistrarAcaoImpressaoOuDownload('impressao')}
+        onBaixarPdf={() => handleRegistrarAcaoImpressaoOuDownload('download')}
         onEnviarDocsPmrc={handleEnviarAtualDocsPmrc}
         onExportarPacoteJson={() => void handleExportarAtualPacoteJson()}
         protocoloDocsPmrc={protocoloDocsPmrcAtual}

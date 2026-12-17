@@ -246,6 +246,8 @@ export interface PdfOnScreenViewerProps {
   subtitulo?: string;
   loading?: boolean;
   onCopiarSei?: () => void;
+  onImprimir?: () => void;
+  onBaixarPdf?: () => void;
   onSalvarCentral?: () => void;
   salvandoCentral?: boolean;
   onEnviarDocsPmrc?: () => void;
@@ -265,6 +267,8 @@ export function PdfOnScreenViewer({
   subtitulo,
   loading = false,
   onCopiarSei,
+  onImprimir,
+  onBaixarPdf,
   onSalvarCentral,
   salvandoCentral = false,
   onEnviarDocsPmrc,
@@ -507,6 +511,7 @@ export function PdfOnScreenViewer({
 
   function handleImprimir() {
     if (!blob) return;
+    onImprimir?.();
     const url = URL.createObjectURL(blob);
     const iframe = document.createElement('iframe');
     iframe.style.position = 'fixed';
@@ -682,7 +687,11 @@ export function PdfOnScreenViewer({
             type="button"
             data-tip="btn-baixar-pdf"
             disabled={!blob}
-            onClick={() => blob && baixarBlob(blob, nomeArquivo)}
+            onClick={() => {
+              if (!blob) return;
+              baixarBlob(blob, nomeArquivo);
+              onBaixarPdf?.();
+            }}
             className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 disabled:opacity-40 rounded-lg inline-flex items-center gap-1"
           >
             <Download className="w-3.5 h-3.5" />
@@ -951,6 +960,8 @@ interface PdfPreviewModalProps {
   titulo: string;
   subtitulo?: string;
   onCopiarSei?: () => void;
+  onImprimir?: () => void;
+  onBaixarPdf?: () => void;
   onEnviarDocsPmrc?: () => void;
   onExportarPacoteJson?: () => void;
   protocoloDocsPmrc?: string | null;
@@ -964,6 +975,8 @@ export function PdfPreviewModal({
   titulo,
   subtitulo,
   onCopiarSei,
+  onImprimir,
+  onBaixarPdf,
   onEnviarDocsPmrc,
   onExportarPacoteJson,
   protocoloDocsPmrc,
@@ -994,6 +1007,8 @@ export function PdfPreviewModal({
             titulo={titulo}
             subtitulo={subtitulo}
             onCopiarSei={onCopiarSei}
+            onImprimir={onImprimir}
+            onBaixarPdf={onBaixarPdf}
             onEnviarDocsPmrc={onEnviarDocsPmrc}
             onExportarPacoteJson={onExportarPacoteJson}
             protocoloDocsPmrc={protocoloDocsPmrc}

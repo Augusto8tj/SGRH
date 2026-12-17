@@ -198,6 +198,8 @@ export interface Candidato {
   naoCompareceu: boolean;
   documentacaoOk: boolean;
   exameMedicoOk?: boolean;
+  documentosProduzidos?: string[];
+  documentosProduzidosEm?: string;
   tipoConvocacao: TipoConvocacao;
   processoSolicitacao?: string;
   processoAdmissao?: string;
