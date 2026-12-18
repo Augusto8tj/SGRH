@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
+  AlertTriangle,
   Briefcase,
   Check,
+  CheckSquare,
   Edit3,
   FileSpreadsheet,
   Loader2,
@@ -10,6 +12,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  Square,
   Table2,
   Trash2,
   X,
@@ -23,6 +26,7 @@ import type {
 } from '../types/database.ts';
 import {
   excluirCargoVaga,
+  excluirCargosVagasEmLote,
   listarCargosVagas,
   listarItensSolicitacao,
   listarSolicitacoes,
@@ -129,9 +133,13 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
   const [form, setForm] = useState(EMPTY_FORM_CARGO);
   const [salvando, setSalvando] = useState(false);
 
-  // Confirmação inline de exclusão
+  // Confirmação inline de exclusão (unitária e em lote)
   const [confirmExcluirId, setConfirmExcluirId] = useState<string | null>(null);
   const [excluindoId, setExcluindoId] = useState<string | null>(null);
+  const [selecionadosIds, setSelecionadosIds] = useState<Set<string>>(new Set());
+  const [confirmExcluirLote, setConfirmExcluirLote] = useState(false);
+  const [excluindoLote, setExcluindoLote] = useState(false);
+  const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
 
   // Edição inline rápida de salário direto na tabela (sem precisar abrir modal ou modo planilha)
   const [editSalarioInlineId, setEditSalarioInlineId] = useState<string | null>(null);
@@ -231,6 +239,56 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
       );
     });
   }, [cargos, busca, filtroRegime, filtroAtivo]);
+
+  const idsVisiveisSelecionaveis = useMemo(
+    () => cargosFiltrados.map((c) => c.id).filter((id): id is string => Boolean(id)),
+    [cargosFiltrados]
+  );
+
+  const qtdVisiveisSelecionados = useMemo(
+    () => idsVisiveisSelecionaveis.filter((id) => selecionadosIds.has(id)).length,
+    [idsVisiveisSelecionaveis, selecionadosIds]
+  );
+
+  const todosVisiveisSelecionados =
+    idsVisiveisSelecionaveis.length > 0 &&
+    qtdVisiveisSelecionados === idsVisiveisSelecionaveis.length;
+
+  const algunsVisiveisSelecionados =
+    qtdVisiveisSelecionados > 0 && !todosVisiveisSelecionados;
+
+  const selecionadosComPleitos = useMemo(() => {
+    let qtd = 0;
+    selecionadosIds.forEach((id) => {
+      if ((pleitosPendentesPorCargo[id] || 0) > 0) qtd++;
+    });
+    return qtd;
+  }, [selecionadosIds, pleitosPendentesPorCargo]);
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = algunsVisiveisSelecionados;
+    }
+  }, [algunsVisiveisSelecionados]);
+
+  useEffect(() => {
+    const idsExistentes = new Set(cargos.map((c) => c.id).filter(Boolean));
+    setSelecionadosIds((prev) => {
+      let alterou = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (idsExistentes.has(id)) next.add(id);
+        else alterou = true;
+      });
+      return alterou ? next : prev;
+    });
+  }, [cargos]);
+
+  useEffect(() => {
+    if (selecionadosIds.size === 0 && confirmExcluirLote) {
+      setConfirmExcluirLote(false);
+    }
+  }, [selecionadosIds, confirmExcluirLote]);
 
   const kpis = useMemo(() => {
     const ativos = cargos.filter((c) => c.ativo !== false);
@@ -424,12 +482,68 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
     try {
       await excluirCargoVaga(c.id, c.nome);
       setConfirmExcluirId(null);
+      setSelecionadosIds((prev) => {
+        if (!prev.has(c.id!)) return prev;
+        const next = new Set(prev);
+        next.delete(c.id!);
+        return next;
+      });
       onNotify('sucesso', `Cargo "${c.nome}" removido da planilha.`);
       await carregar(true);
     } catch (err) {
       onNotify('erro', err instanceof Error ? err.message : 'Erro ao excluir cargo.');
     } finally {
       setExcluindoId(null);
+    }
+  }
+
+  function alternarSelecaoCargo(id: string) {
+    setConfirmExcluirLote(false);
+    setSelecionadosIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function alternarSelecionarTodosVisiveis() {
+    setConfirmExcluirLote(false);
+    setSelecionadosIds((prev) => {
+      const next = new Set(prev);
+      if (todosVisiveisSelecionados) {
+        for (const id of idsVisiveisSelecionaveis) next.delete(id);
+      } else {
+        for (const id of idsVisiveisSelecionaveis) next.add(id);
+      }
+      return next;
+    });
+  }
+
+  function limparSelecao() {
+    setSelecionadosIds(new Set());
+    setConfirmExcluirLote(false);
+  }
+
+  async function handleExcluirSelecionadosEmLote() {
+    const ids = Array.from(selecionadosIds);
+    if (ids.length === 0) return;
+    const nomes = cargos
+      .filter((c) => c.id && selecionadosIds.has(c.id))
+      .map((c) => c.nome);
+
+    setExcluindoLote(true);
+    try {
+      const qtdRemovida = await excluirCargosVagasEmLote(ids, nomes);
+      setSelecionadosIds(new Set());
+      setConfirmExcluirLote(false);
+      setConfirmExcluirId(null);
+      onNotify('sucesso', `${qtdRemovida} cargo(s) removido(s) da planilha oficial.`);
+      await carregar(true);
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao excluir cargos selecionados.');
+    } finally {
+      setExcluindoLote(false);
     }
   }
 
@@ -632,15 +746,126 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
               <option value="todos">Todos</option>
             </select>
           </div>
-          <span className="text-xs text-slate-500 tabular-nums">
-            {cargosFiltrados.length} cargo(s) exibido(s)
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {podeEditar && idsVisiveisSelecionaveis.length > 0 && (
+              <button
+                type="button"
+                disabled={excluindoLote}
+                onClick={alternarSelecionarTodosVisiveis}
+                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {todosVisiveisSelecionados ? (
+                  <>
+                    <Square className="w-3.5 h-3.5 text-slate-500" />
+                    Desmarcar todos
+                  </>
+                ) : (
+                  <>
+                    <CheckSquare className="w-3.5 h-3.5 text-blue-900" />
+                    Selecionar tudo ({idsVisiveisSelecionaveis.length})
+                  </>
+                )}
+              </button>
+            )}
+            <span className="text-xs text-slate-500 tabular-nums">
+              {cargosFiltrados.length} cargo(s) exibido(s)
+            </span>
+          </div>
         </div>
+
+        {podeEditar && selecionadosIds.size > 0 && (
+          <div className="px-4 py-2.5 border-b border-rose-200 bg-rose-50/70 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-semibold text-slate-900 tabular-nums">
+                {selecionadosIds.size} cargo(s) selecionado(s)
+              </span>
+              {selecionadosComPleitos > 0 && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-amber-800">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  {selecionadosComPleitos} com pleito(s) pendente(s)
+                </span>
+              )}
+            </div>
+
+            {confirmExcluirLote ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-rose-900">
+                  Confirmar exclusão definitiva de {selecionadosIds.size} cargo(s)?
+                </span>
+                <button
+                  type="button"
+                  disabled={excluindoLote}
+                  onClick={() => void handleExcluirSelecionadosEmLote()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-lg disabled:opacity-50"
+                >
+                  {excluindoLote ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  {excluindoLote
+                    ? 'Excluindo...'
+                    : `Confirmar exclusão (${selecionadosIds.size})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={excluindoLote}
+                  onClick={() => setConfirmExcluirLote(false)}
+                  className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={excluindoLote}
+                  onClick={limparSelecao}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg disabled:opacity-50"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Limpar seleção
+                </button>
+                <button
+                  type="button"
+                  disabled={excluindoLote}
+                  onClick={() => {
+                    setConfirmExcluirId(null);
+                    setConfirmExcluirLote(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-lg disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Excluir selecionados ({selecionadosIds.size})
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
+                {podeEditar && (
+                  <th className="py-2.5 pl-4 pr-2 w-10">
+                    <input
+                      ref={selectAllCheckboxRef}
+                      type="checkbox"
+                      checked={todosVisiveisSelecionados}
+                      disabled={idsVisiveisSelecionaveis.length === 0 || excluindoLote}
+                      onChange={alternarSelecionarTodosVisiveis}
+                      aria-label="Selecionar todos os cargos visíveis"
+                      title={
+                        todosVisiveisSelecionados
+                          ? 'Desmarcar todos os cargos visíveis'
+                          : 'Selecionar todos os cargos visíveis'
+                      }
+                      className="w-4 h-4 rounded border-slate-300 text-blue-900 focus:ring-blue-900 cursor-pointer align-middle"
+                    />
+                  </th>
+                )}
                 <th className="py-2.5 px-4 font-semibold">Código / Cargo</th>
                 <th className="py-2.5 px-3 font-semibold">Regime</th>
                 <th className="py-2.5 px-3 font-semibold text-right">C.H.</th>
@@ -656,7 +881,7 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
             <tbody className="divide-y divide-slate-200">
               {cargosFiltrados.length === 0 ? (
                 <tr>
-                  <td colSpan={podeEditar ? 10 : 9} className="py-10 text-center text-slate-500">
+                  <td colSpan={podeEditar ? 11 : 9} className="py-10 text-center text-slate-500">
                     Nenhum cargo encontrado com os filtros aplicados.
                   </td>
                 </tr>
@@ -668,12 +893,31 @@ export function ConfigCargosVagasTab({ perfil, onNotify }: ConfigCargosVagasTabP
                   const ocupadasEfet = modoPlanilha && rasc ? rasc.vagasOcupadas : c.vagasOcupadas;
                   const saldo = calcularSaldoVagasTabela(totalVagasEfet, ocupadasEfet, pend);
                   const modificado = Boolean(c.id && alteradosIds.has(c.id));
+                  const selecionado = Boolean(c.id && selecionadosIds.has(c.id));
 
                   return (
                     <tr
                       key={c.id || c.codigo}
-                      className={modificado ? 'bg-amber-50/60' : 'hover:bg-slate-50/80'}
+                      className={
+                        selecionado
+                          ? 'bg-blue-50/60'
+                          : modificado
+                            ? 'bg-amber-50/60'
+                            : 'hover:bg-slate-50/80'
+                      }
                     >
+                      {podeEditar && (
+                        <td className="py-2.5 pl-4 pr-2 w-10">
+                          <input
+                            type="checkbox"
+                            checked={selecionado}
+                            disabled={!c.id || excluindoLote}
+                            onChange={() => c.id && alternarSelecaoCargo(c.id)}
+                            aria-label={`Selecionar cargo ${c.nome}`}
+                            className="w-4 h-4 rounded border-slate-300 text-blue-900 focus:ring-blue-900 cursor-pointer align-middle"
+                          />
+                        </td>
+                      )}
                       <td className="py-2.5 px-4">
                         <p className="font-semibold text-slate-900">{c.nome}</p>
                         <p className="text-[11px] text-slate-500">

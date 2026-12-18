@@ -584,6 +584,30 @@ export async function excluirCargoVaga(cargoId: string, cargoNome?: string): Pro
   });
 }
 
+export async function excluirCargosVagasEmLote(
+  cargoIds: string[],
+  cargoNomes?: string[]
+): Promise<number> {
+  exigirUsuarioAutenticado();
+  const idsUnicos = Array.from(new Set((cargoIds || []).filter(Boolean)));
+  if (idsUnicos.length === 0) {
+    throw new Error('Nenhum cargo selecionado para exclusão em lote.');
+  }
+  const removidos = await gasBatchDelete('cargos_vagas', idsUnicos);
+  invalidateRepoCache('cargos_vagas');
+  const amostra = (cargoNomes || []).filter(Boolean).slice(0, 5);
+  const sufixo =
+    amostra.length > 0
+      ? ` (${amostra.join(', ')}${idsUnicos.length > amostra.length ? ` e +${idsUnicos.length - amostra.length}` : ''})`
+      : '';
+  await registrarAuditoriaLGPD({
+    acao: 'excluir',
+    entidade: 'cargos_vagas',
+    resumo: `Exclusão em lote de ${idsUnicos.length} cargo(s) do quadro oficial${sufixo}`,
+  });
+  return removidos > 0 ? removidos : idsUnicos.length;
+}
+
 export async function listarSolicitacoes(
   secretariaFiltro?: string,
   max = 150,
