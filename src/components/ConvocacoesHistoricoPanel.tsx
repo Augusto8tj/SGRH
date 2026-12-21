@@ -29,11 +29,20 @@ import {
 import type {
   Candidato,
   CargoVaga,
+  FormaDesistencia,
   ItemSolicitacao,
+  LoteDesistencia,
+  MomentoDesistencia,
   StatusCandidato,
   StatusSolicitacao,
   TipoProvimento,
 } from '../types/database.ts';
+import {
+  FORMA_DESISTENCIA_LABELS,
+  MOMENTO_DESISTENCIA_LABELS,
+  MOTIVOS_DESISTENCIA_RAPIDOS,
+  registrarDesistenciaEstruturada,
+} from '../services/desistenciasEngine.ts';
 import { formatarDataBR, hojeISO } from '../services/domainRules.ts';
 import {
   atualizarSolicitacaoCabecalho,
@@ -100,11 +109,13 @@ interface HistoricoRetornoPanelProps {
   candidatos: Candidato[];
   solicitacoes: SolicitacaoComItens[];
   onReload: () => Promise<void>;
+  onLoteDesistenciaAtualizado?: (lote: LoteDesistencia) => void;
   onConvocarSubstituto: (params: {
     editalCodigo: string;
     cargoNome: string;
     solicitacaoId?: string;
     itemSolicitacaoId?: string;
+    desistenteOrigem?: Candidato;
   }) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
 }
@@ -113,6 +124,7 @@ export function HistoricoRetornoPanel({
   candidatos,
   solicitacoes,
   onReload,
+  onLoteDesistenciaAtualizado,
   onConvocarSubstituto,
   onNotify,
 }: HistoricoRetornoPanelProps) {
@@ -140,6 +152,16 @@ export function HistoricoRetornoPanel({
   const [desconvMotivo, setDesconvMotivo] = useState('');
   const [desconvDevolverVaga, setDesconvDevolverVaga] = useState(true);
   const [salvandoDesconv, setSalvandoDesconv] = useState(false);
+
+  // Modal estruturado de Desistência a partir do Histórico (preserva comparecimento + inclui no lote do dia)
+  const [candDesistirModal, setCandDesistirModal] = useState<Candidato | null>(null);
+  const [desistMotivo, setDesistMotivo] = useState('');
+  const [desistMomento, setDesistMomento] = useState<MomentoDesistencia>('convocacao');
+  const [desistForma, setDesistForma] = useState<FormaDesistencia>('balcao_termo');
+  const [desistDevolverVaga, setDesistDevolverVaga] = useState(true);
+  const [desistIncluirLote, setDesistIncluirLote] = useState(true);
+  const [desistIrParaSubstituto, setDesistIrParaSubstituto] = useState(true);
+  const [salvandoDesist, setSalvandoDesist] = useState(false);
 
   // Controle inline de AR dos Correios & Trilha Probatória de Notificação
   const [arAbertoId, setArAbertoId] = useState<string | null>(null);
@@ -468,6 +490,71 @@ export function HistoricoRetornoPanel({
       );
     } finally {
       setSalvandoId(null);
+    }
+  }
+
+  function handleAbrirDesistenciaEstruturada(cand: Candidato) {
+    const jaCompareceu =
+      cand.compareceu ||
+      cand.status === 'compareceu' ||
+      cand.status === 'documentacao_pendente' ||
+      cand.status === 'apto_posse';
+    setCandDesistirModal(cand);
+    setDesistMomento(jaCompareceu ? 'apos_comparecimento' : 'convocacao');
+    setDesistForma(jaCompareceu ? 'apos_retirada_portaria' : 'balcao_termo');
+    setDesistMotivo((cand.id && obsNota[cand.id]) || cand.desistenciaMotivo || '');
+    setDesistDevolverVaga(true);
+    setDesistIncluirLote(true);
+    setDesistIrParaSubstituto(true);
+  }
+
+  async function handleConfirmarDesistenciaModal(e: React.FormEvent) {
+    e.preventDefault();
+    if (!candDesistirModal) return;
+    if (!desistMotivo.trim()) {
+      onNotify('erro', 'Informe o motivo da desistência para constar nas observações e no memorando.');
+      return;
+    }
+    setSalvandoDesist(true);
+    try {
+      const vinculo = desistDevolverVaga ? localizarProcessoVinculado(candDesistirModal) : undefined;
+      const { loteVinculado, vagaDevolvida } = await registrarDesistenciaEstruturada({
+        candidato: candDesistirModal,
+        momento: desistMomento,
+        forma: desistForma,
+        motivo: desistMotivo.trim(),
+        termoAssinado: desistForma === 'balcao_termo' || desistForma === 'email_protocolo',
+        devolverVagaSolicitacao: vinculo,
+        incluirNoLoteDoDia: desistIncluirLote,
+      });
+      if (loteVinculado) {
+        onLoteDesistenciaAtualizado?.(loteVinculado);
+      }
+      if (candDesistirModal.id) {
+        setObsNota((prev) => ({ ...prev, [candDesistirModal.id!]: '' }));
+      }
+      const candRef = candDesistirModal;
+      setCandDesistirModal(null);
+      onNotify(
+        'sucesso',
+        `Desistência registrada para ${candRef.nome}${
+          vagaDevolvida && vinculo ? ` (1 vaga devolvida ao proc. ${vinculo.solicitacao.protocolo})` : ''
+        }${loteVinculado ? ` · Incluído no ${loteVinculado.titulo}` : ''}.`
+      );
+      await onReload();
+      if (desistIrParaSubstituto) {
+        onConvocarSubstituto({
+          editalCodigo: candRef.editalCodigo,
+          cargoNome: candRef.cargoNome,
+          solicitacaoId: vinculo?.solicitacao.id,
+          itemSolicitacaoId: vinculo?.item.id,
+          desistenteOrigem: candRef,
+        });
+      }
+    } catch (err) {
+      onNotify('erro', err instanceof Error ? err.message : 'Erro ao registrar desistência.');
+    } finally {
+      setSalvandoDesist(false);
     }
   }
 
@@ -1166,9 +1253,7 @@ export function HistoricoRetornoPanel({
                                 <button
                                   type="button"
                                   disabled={busy}
-                                  onClick={() =>
-                                    void handleRegistrarDesfecho(cand, 'desistente', true)
-                                  }
+                                  onClick={() => handleAbrirDesistenciaEstruturada(cand)}
                                   className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded whitespace-nowrap disabled:opacity-50"
                                 >
                                   Desistiu + Repor
@@ -1183,6 +1268,7 @@ export function HistoricoRetornoPanel({
                                         cargoNome: cand.cargoNome,
                                         solicitacaoId: vinc?.solicitacao.id,
                                         itemSolicitacaoId: vinc?.item.id,
+                                        desistenteOrigem: cand,
                                       });
                                     }}
                                     className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 rounded whitespace-nowrap"
@@ -1489,6 +1575,142 @@ export function HistoricoRetornoPanel({
           </div>
         );
       })()}
+
+      {candDesistirModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => void handleConfirmarDesistenciaModal(e)}
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-lg overflow-hidden text-xs"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Registrar Desistência &amp; Incluir no Lote do Dia
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {candDesistirModal.nome} · {candDesistirModal.cargoNome}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCandDesistirModal(null)}
+                aria-label="Fechar"
+                className="p-1.5 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3.5">
+              {candDesistirModal.compareceu && (
+                <p className="text-[11px] font-medium text-blue-900 bg-blue-50/70 border border-blue-200 rounded-lg px-3 py-2">
+                  Este candidato já compareceu ao DRH — o registro de comparecimento será preservado.
+                </p>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Momento</label>
+                  <select
+                    value={desistMomento}
+                    onChange={(e) => setDesistMomento(e.target.value as MomentoDesistencia)}
+                    className="w-full min-h-[36px] px-2.5 border border-slate-300 rounded-lg bg-white"
+                  >
+                    {(Object.keys(MOMENTO_DESISTENCIA_LABELS) as MomentoDesistencia[]).map((k) => (
+                      <option key={k} value={k}>
+                        {MOMENTO_DESISTENCIA_LABELS[k]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Forma</label>
+                  <select
+                    value={desistForma}
+                    onChange={(e) => setDesistForma(e.target.value as FormaDesistencia)}
+                    className="w-full min-h-[36px] px-2.5 border border-slate-300 rounded-lg bg-white"
+                  >
+                    {(Object.keys(FORMA_DESISTENCIA_LABELS) as FormaDesistencia[]).map((k) => (
+                      <option key={k} value={k}>
+                        {FORMA_DESISTENCIA_LABELS[k]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-slate-700">
+                  Motivo da desistência * (vai para Observações e Memorando)
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {MOTIVOS_DESISTENCIA_RAPIDOS.slice(0, 5).map((sug) => (
+                    <button
+                      key={sug}
+                      type="button"
+                      onClick={() => setDesistMotivo(sug)}
+                      className="text-[11px] px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-900 border border-slate-200 text-left"
+                    >
+                      {sug}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  rows={3}
+                  required
+                  value={desistMotivo}
+                  onChange={(e) => setDesistMotivo(e.target.value)}
+                  placeholder="Informe o motivo da desistência..."
+                  className="w-full p-2.5 border border-slate-300 rounded-lg focus:outline-none focus:border-blue-900"
+                />
+              </div>
+              <div className="space-y-2 pt-1">
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={desistIncluirLote}
+                    onChange={(e) => setDesistIncluirLote(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-blue-900"
+                  />
+                  <span>Incluir automaticamente no Lote de Desistentes de hoje deste edital</span>
+                </label>
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={desistDevolverVaga}
+                    onChange={(e) => setDesistDevolverVaga(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-blue-900"
+                  />
+                  <span>Devolver 1 vaga ao processo da secretaria vinculado (se houver)</span>
+                </label>
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={desistIrParaSubstituto}
+                    onChange={(e) => setDesistIrParaSubstituto(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-blue-900"
+                  />
+                  <span>Abrir aba Nova Convocação para chamar o substituto em seguida</span>
+                </label>
+              </div>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCandDesistirModal(null)}
+                className="min-h-[36px] px-3.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-lg"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={salvandoDesist || !desistMotivo.trim()}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-4 font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg disabled:opacity-50"
+              >
+                {salvandoDesist && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Confirmar Desistência
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       <ConsultasOficiaisAdmissaoModal
         candidato={candConsultasModal}

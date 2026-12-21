@@ -36,10 +36,11 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  UserMinus,
   UserPlus,
   X,
 } from 'lucide-react';
-import type { Candidato, CargoVaga } from '../types/database.ts';
+import type { Candidato, CargoVaga, LoteDesistencia } from '../types/database.ts';
 import {
   atualizarDadosConvocacaoCandidato,
   listarCandidatosPorFiltro,
@@ -132,8 +133,20 @@ import {
   validarCandidatoNoPleitoEstrito,
 } from '../services/databaseSanitizer.ts';
 import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
+import { DesistentesLotesPanel } from '../components/DesistentesLotesPanel.tsx';
+import {
+  carregarLotesDesistencia,
+  sincronizarLotesDesistenciaDaNuvem,
+  vincularSubstitutoAoDesistente,
+} from '../services/desistenciasEngine.ts';
 
-export type AbaPrincipalConvocacoes = 'nova' | 'pauta' | 'radar' | 'historico' | 'processos';
+export type AbaPrincipalConvocacoes =
+  | 'nova'
+  | 'pauta'
+  | 'radar'
+  | 'historico'
+  | 'desistentes'
+  | 'processos';
 
 interface ConvocacoesPageProps {
   initialTab?: AbaPrincipalConvocacoes | null;
@@ -192,6 +205,11 @@ export function ConvocacoesPage({
   const [solicitacoes, setSolicitacoes] = useState<SolicitacaoComItens[]>([]);
   const [carregando, setCarregando] = useState(true);
   const [candFotoViewer, setCandFotoViewer] = useState<Candidato | null>(null);
+  const [lotesDesistencia, setLotesDesistencia] = useState<LoteDesistencia[]>(() =>
+    carregarLotesDesistencia()
+  );
+  const [desistenteOrigemSubstituicao, setDesistenteOrigemSubstituicao] =
+    useState<Candidato | null>(null);
 
   // Vínculo opcional com Processo / Pleito da Secretaria
   const [processoSelecionadoKey, setProcessoSelecionadoKey] = useState(''); // `${solId}::${itemId}`
@@ -441,6 +459,9 @@ export function ConvocacoesPage({
     let ativo = true;
     void sincronizarLotesSalvosDaNuvem().then((sincronizados) => {
       if (ativo) setLotesSalvosTodos(sincronizados);
+    });
+    void sincronizarLotesDesistenciaDaNuvem().then((lotesDesistSync) => {
+      if (ativo) setLotesDesistencia(lotesDesistSync);
     });
     function onLotesUpdated() {
       setLotesSalvosTodos(carregarTodosLotesSalvos());
@@ -1168,6 +1189,19 @@ export function ConvocacoesPage({
     }
     return vencidos;
   }, [candidatosParaAbasOperacionais, paramsEdital.prazoComparecimentoDias]);
+
+  const qtdDesistentesSemLote = useMemo(() => {
+    const idsEmLote = new Set<string>();
+    for (const l of lotesDesistencia) {
+      for (const cid of l.candidatoIds) idsEmLote.add(cid);
+    }
+    return candidatosParaAbasOperacionais.filter(
+      (c) =>
+        (c.status === 'desistente' || c.status === 'nao_compareceu' || c.naoCompareceu) &&
+        !c.desistenciaDecretoNumero &&
+        !(c.id && idsEmLote.has(c.id))
+    ).length;
+  }, [candidatosParaAbasOperacionais, lotesDesistencia]);
 
   const validadeEditalAtual = useMemo(() => calcularValidadeEdital(paramsEdital), [paramsEdital]);
 
@@ -2235,6 +2269,30 @@ export function ConvocacoesPage({
         solicitacoesAtuais: solicitacoes,
       });
       handleSalvarAlteracoesLote('efetivado', true);
+
+      // Se a convocação foi iniciada como reposição de um desistente, grava o vínculo automaticamente
+      let vinculoSubstNota = '';
+      if (desistenteOrigemSubstituicao) {
+        const substItem = lote.find(
+          (i) =>
+            i.candidato.id &&
+            i.candidato.cargoNome === desistenteOrigemSubstituicao.cargoNome &&
+            i.candidato.editalCodigo === desistenteOrigemSubstituicao.editalCodigo
+        );
+        if (substItem) {
+          try {
+            await vincularSubstitutoAoDesistente({
+              desistente: desistenteOrigemSubstituicao,
+              substituto: substItem.candidato,
+            });
+            vinculoSubstNota = ` · ${substItem.candidato.nome} vinculado(a) em substituição a ${desistenteOrigemSubstituicao.nome}`;
+            setDesistenteOrigemSubstituicao(null);
+          } catch {
+            // Não impede a efetivação já concluída
+          }
+        }
+      }
+
       setLoteEfetivadoInfo({
         documentoId: res.documentoId,
         total: res.totalEfetivados,
@@ -2246,7 +2304,7 @@ export function ConvocacoesPage({
           res.processosAtualizados > 0
             ? ` e baixa automática em ${res.processosAtualizados} processo(s) de secretaria`
             : ''
-        }.`
+        }${vinculoSubstNota}.`
       );
       await carregarDados();
     } catch (err) {
@@ -2439,6 +2497,13 @@ export function ConvocacoesPage({
                   alerta: false,
                 },
                 {
+                  id: 'desistentes',
+                  label: `Desistentes & Decretos${qtdDesistentesSemLote > 0 ? ` (${qtdDesistentesSemLote})` : ''}`,
+                  shortLabel: `Desistentes${qtdDesistentesSemLote > 0 ? ` (${qtdDesistentesSemLote})` : ''}`,
+                  icon: UserMinus,
+                  alerta: qtdDesistentesSemLote > 0,
+                },
+                {
                   id: 'processos',
                   label: `Processos / Pleitos (${opcoesProcessosPendentes.length})`,
                   shortLabel: `Pleitos (${opcoesProcessosPendentes.length})`,
@@ -2526,12 +2591,22 @@ export function ConvocacoesPage({
           solicitacoes={solicitacoes}
           onReload={carregarDados}
           onOpenDocsPmrc={setPmrcDraft}
-          onConvocarSubstituto={({ editalCodigo, cargoNome, solicitacaoId, itemSolicitacaoId }) => {
+          onLoteDesistenciaAtualizado={(lote) =>
+            setLotesDesistencia((prev) => [lote, ...prev.filter((l) => l.id !== lote.id)])
+          }
+          onConvocarSubstituto={({
+            editalCodigo,
+            cargoNome,
+            solicitacaoId,
+            itemSolicitacaoId,
+            desistenteOrigem,
+          }) => {
             setEditalSelecionado(editalCodigo);
             setCargoSelecionado(cargoNome);
             if (solicitacaoId && itemSolicitacaoId) {
               setProcessoSelecionadoKey(`${solicitacaoId}::${itemSolicitacaoId}`);
             }
+            if (desistenteOrigem) setDesistenteOrigemSubstituicao(desistenteOrigem);
             setAbaAtiva('nova');
           }}
           onNotify={onNotify}
@@ -2573,12 +2648,22 @@ export function ConvocacoesPage({
           candidatos={candidatosParaAbasOperacionais}
           solicitacoes={solicitacoes}
           onReload={carregarDados}
-          onConvocarSubstituto={({ editalCodigo, cargoNome, solicitacaoId, itemSolicitacaoId }) => {
+          onLoteDesistenciaAtualizado={(lote) =>
+            setLotesDesistencia((prev) => [lote, ...prev.filter((l) => l.id !== lote.id)])
+          }
+          onConvocarSubstituto={({
+            editalCodigo,
+            cargoNome,
+            solicitacaoId,
+            itemSolicitacaoId,
+            desistenteOrigem,
+          }) => {
             setEditalSelecionado(editalCodigo);
             setCargoSelecionado(cargoNome);
             if (solicitacaoId && itemSolicitacaoId) {
               setProcessoSelecionadoKey(`${solicitacaoId}::${itemSolicitacaoId}`);
             }
+            if (desistenteOrigem) setDesistenteOrigemSubstituicao(desistenteOrigem);
             setAbaAtiva('nova');
           }}
           onNotify={onNotify}
@@ -2586,7 +2671,38 @@ export function ConvocacoesPage({
       )}
 
       {/* =================================================================== */}
-      {/* ABA 5: PROCESSOS POR SECRETARIA & REMANESCENTES                     */}
+      {/* ABA 5: DESISTENTES, LOTES DIÁRIOS POR EDITAL & TRAMITAÇÃO DECRETO   */}
+      {/* =================================================================== */}
+      {abaAtiva === 'desistentes' && (
+        <DesistentesLotesPanel
+          candidatos={candidatosParaAbasOperacionais}
+          solicitacoes={solicitacoes}
+          lotesDesistencia={lotesDesistencia}
+          editalSelecionado={editalSelecionado}
+          onLotesChange={setLotesDesistencia}
+          onReload={carregarDados}
+          onOpenDocsPmrc={setPmrcDraft}
+          onConvocarSubstituto={({
+            editalCodigo,
+            cargoNome,
+            solicitacaoId,
+            itemSolicitacaoId,
+            desistenteOrigem,
+          }) => {
+            setEditalSelecionado(editalCodigo);
+            setCargoSelecionado(cargoNome);
+            if (solicitacaoId && itemSolicitacaoId) {
+              setProcessoSelecionadoKey(`${solicitacaoId}::${itemSolicitacaoId}`);
+            }
+            if (desistenteOrigem) setDesistenteOrigemSubstituicao(desistenteOrigem);
+            setAbaAtiva('nova');
+          }}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* ABA 6: PROCESSOS POR SECRETARIA & REMANESCENTES                     */}
       {/* =================================================================== */}
       {abaAtiva === 'processos' && (
         <ProcessosSecretariaPanel
@@ -2612,6 +2728,24 @@ export function ConvocacoesPage({
       {/* =================================================================== */}
       {abaAtiva === 'nova' && (
         <>
+          {desistenteOrigemSubstituicao && (
+            <div className="bg-amber-50/70 border border-amber-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="text-amber-950">
+                <strong>Reposição de desistente ativa:</strong> ao efetivar o próximo convocado de{' '}
+                <strong>{desistenteOrigemSubstituicao.cargoNome}</strong>, o sistema vinculará
+                automaticamente o substituto à vaga de{' '}
+                <strong>{desistenteOrigemSubstituicao.nome}</strong>.
+              </div>
+              <button
+                type="button"
+                onClick={() => setDesistenteOrigemSubstituicao(null)}
+                className="text-xs font-medium text-amber-900 hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <X className="w-3.5 h-3.5" />
+                Desvincular
+              </button>
+            </div>
+          )}
           {/* Painel Colapsável: Parâmetros Editáveis do Edital */}
           {configAberto && (
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">

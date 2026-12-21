@@ -28,6 +28,8 @@ const SHARED_PC_USER_STORAGE_KEYS = [
   'sgrh_docs_pmrc_envios_v1',
   'sgrh_pmrc_lotes_edital_v1',
   'sgrh_pmrc_lotes_excluidos_v1',
+  'sgrh_pmrc_lotes_desistencia_v1',
+  'sgrh_pmrc_lotes_desistencia_excluidos_v1',
 ];
 
 /**

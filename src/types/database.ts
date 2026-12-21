@@ -173,6 +173,66 @@ export type StatusCandidato =
 
 export type TipoConvocacao = 'efetiva' | 'temporaria' | 'nao_convocado';
 
+export type MomentoDesistencia =
+  | 'convocacao'
+  | 'apos_comparecimento'
+  | 'documentacao'
+  | 'prazo_vencido';
+
+export type FormaDesistencia =
+  | 'balcao_termo'
+  | 'email_protocolo'
+  | 'apos_retirada_portaria'
+  | 'nao_comparecimento'
+  | 'outro';
+
+export type EtapaTramitacaoDesistencia =
+  | 'montagem_drh'
+  | 'memorando_emitido'
+  | 'tramitando_sma'
+  | 'gabinete_prefeito'
+  | 'decreto_publicado';
+
+export interface EventoTramitacaoDesistencia {
+  etapa: EtapaTramitacaoDesistencia;
+  dataIso: string;
+  observacao?: string;
+  usuario?: string;
+}
+
+export interface ItemResumoLoteDesistencia {
+  candidatoId: string;
+  nome: string;
+  cpfMascarado: string;
+  cargoNome: string;
+  classificacaoLabel: string;
+  dataDesistencia: string;
+  momento: MomentoDesistencia;
+  forma: FormaDesistencia;
+  motivo: string;
+}
+
+export interface LoteDesistencia {
+  id: string;
+  editalCodigo: string;
+  dataLote: string;
+  titulo: string;
+  candidatoIds: string[];
+  itensResumo: ItemResumoLoteDesistencia[];
+  memorandoNumero?: string;
+  memorandoData?: string;
+  processoNumero?: string;
+  etapaTramitacao: EtapaTramitacaoDesistencia;
+  historicoTramitacao: EventoTramitacaoDesistencia[];
+  decretoNumero?: string;
+  decretoData?: string;
+  decretoDiarioOficial?: string;
+  observacoes?: string;
+  criadoEm: string;
+  atualizadoEm: string;
+  criadoPor?: string;
+}
+
 export interface Candidato {
   id?: string;
   editalCodigo: string;
@@ -215,6 +275,21 @@ export interface Candidato {
   fotoArquivo?: string;
   fotoDocFrente?: string;
   fotoDocVerso?: string;
+  // Dados estruturados de desistência, lote de decreto e substituição
+  desistenciaData?: string;
+  desistenciaMomento?: MomentoDesistencia;
+  desistenciaForma?: FormaDesistencia;
+  desistenciaMotivo?: string;
+  desistenciaTermoAssinado?: boolean;
+  desistenciaLoteId?: string;
+  desistenciaMemorandoNumero?: string;
+  desistenciaProcessoNumero?: string;
+  desistenciaDecretoNumero?: string;
+  desistenciaDecretoData?: string;
+  substituidoPorCandidatoId?: string;
+  substituidoPorCandidatoNome?: string;
+  substituindoCandidatoId?: string;
+  substituindoCandidatoNome?: string;
   createdBy: string;
   createdAt: FirestoreDate;
   updatedAt: FirestoreDate;
@@ -568,7 +643,8 @@ export type ChaveConfiguracaoRH =
   | 'assinantes_oficiais'
   | 'lembretes_mural'
   | 'indice_concursos'
-  | 'lotes_convocacao';
+  | 'lotes_convocacao'
+  | 'lotes_desistencia';
 
 export interface ConfiguracaoRH {
   id?: string;

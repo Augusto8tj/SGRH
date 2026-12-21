@@ -1589,7 +1589,8 @@ export async function registrarRetornoConvocacao(params: {
   const compareceu =
     params.novoStatus === 'compareceu' ||
     params.novoStatus === 'documentacao_pendente' ||
-    params.novoStatus === 'apto_posse';
+    params.novoStatus === 'apto_posse' ||
+    (params.novoStatus === 'desistente' && Boolean(params.candidato.compareceu));
   const naoCompareceu = params.novoStatus === 'nao_compareceu';
   const documentacaoOk = params.novoStatus === 'apto_posse';
 

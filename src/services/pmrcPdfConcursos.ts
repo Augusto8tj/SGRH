@@ -1664,34 +1664,43 @@ export async function gerarPdfConcursoPmrc(
 
       autoTable(doc, {
         startY: y + 1,
-        head: [['Nome do Candidato', 'Cargo / Função', 'A.C.', 'Cota', 'PcD', 'Situação Apurada']],
+        head: [['Nome do Candidato', 'Cargo / Função', 'A.C.', 'Cota', 'PcD', 'Situação / Motivo']],
         body: lista.map((item) => {
-          const sit =
+          const baseSit =
             item.status === 'desistente'
-              ? 'Desistente (Termo assinado)'
+              ? item.compareceu
+                ? 'Desistente (após comparecimento)'
+                : 'Desistente (Termo assinado)'
               : item.status === 'nao_compareceu' || item.naoCompareceu
                 ? 'Não compareceu no prazo'
                 : item.status === 'eliminado'
                   ? 'Eliminado'
                   : 'Pendente / Verificar';
+          const partesSit = [baseSit];
+          if (item.desistenciaData) {
+            partesSit.push(`Data: ${formatarDataBR(item.desistenciaData)}`);
+          }
+          if (item.desistenciaMotivo?.trim()) {
+            partesSit.push(`Motivo: ${item.desistenciaMotivo.trim()}`);
+          }
           return [
             item.nome.toUpperCase(),
             item.cargoNome.toUpperCase(),
             item.posicaoAmpla ? `${item.posicaoAmpla}º` : '—',
             item.posicaoCotaRacial ? `${item.posicaoCotaRacial}º` : '—',
             item.posicaoPcd ? `${item.posicaoPcd}º` : '—',
-            sit,
+            partesSit.join('\n'),
           ];
         }),
         theme: 'grid',
-        styles: { fontSize: 8, cellPadding: 2, textColor: PMRC_COLORS.ink, lineColor: PMRC_COLORS.border },
-        headStyles: { fillColor: PMRC_COLORS.navy, textColor: 255, fontSize: 8.2 },
+        styles: { fontSize: 7.8, cellPadding: 2, textColor: PMRC_COLORS.ink, lineColor: PMRC_COLORS.border },
+        headStyles: { fillColor: PMRC_COLORS.navy, textColor: 255, fontSize: 8 },
         alternateRowStyles: { fillColor: PMRC_COLORS.surface },
         columnStyles: {
-          2: { cellWidth: 12, halign: 'center' },
-          3: { cellWidth: 12, halign: 'center' },
-          4: { cellWidth: 12, halign: 'center' },
-          5: { cellWidth: 42 },
+          2: { cellWidth: 11, halign: 'center' },
+          3: { cellWidth: 11, halign: 'center' },
+          4: { cellWidth: 11, halign: 'center' },
+          5: { cellWidth: 50 },
         },
         margin: { left: 15, right: 15, bottom: 18 },
       });

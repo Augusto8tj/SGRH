@@ -333,7 +333,7 @@ export function VacancySequenceCarousel({
         novoStatus === 'eliminado'
       ) {
         next.convocado = true;
-        next.compareceu = false;
+        next.compareceu = novoStatus === 'desistente' ? Boolean(prev.compareceu) : false;
         next.documentacaoOk = false;
         next.naoCompareceu = novoStatus === 'nao_compareceu';
         if (next.tipoConvocacao === 'nao_convocado') next.tipoConvocacao = 'efetiva';

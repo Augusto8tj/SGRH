@@ -26,9 +26,18 @@ import {
 import type {
   Candidato,
   CargoVaga,
+  FormaDesistencia,
   ItemSolicitacao,
+  LoteDesistencia,
+  MomentoDesistencia,
   StatusCandidato,
 } from '../types/database.ts';
+import {
+  FORMA_DESISTENCIA_LABELS,
+  MOMENTO_DESISTENCIA_LABELS,
+  MOTIVOS_DESISTENCIA_RAPIDOS,
+  registrarDesistenciaEstruturada,
+} from '../services/desistenciasEngine.ts';
 import { formatarDataBR, hojeISO } from '../services/domainRules.ts';
 import {
   baixarBlob,
@@ -121,11 +130,13 @@ interface PautaDoDiaPanelProps {
   solicitacoes: SolicitacaoComItens[];
   onReload: () => Promise<void>;
   onOpenDocsPmrc: (draft: PmrcBridgeDraftInput) => void;
+  onLoteDesistenciaAtualizado?: (lote: LoteDesistencia) => void;
   onConvocarSubstituto: (params: {
     editalCodigo: string;
     cargoNome: string;
     solicitacaoId?: string;
     itemSolicitacaoId?: string;
+    desistenteOrigem?: Candidato;
   }) => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
 }
@@ -135,6 +146,7 @@ export function PautaDoDiaPanel({
   solicitacoes,
   onReload,
   onOpenDocsPmrc,
+  onLoteDesistenciaAtualizado,
   onConvocarSubstituto,
   onNotify,
 }: PautaDoDiaPanelProps) {
@@ -195,6 +207,9 @@ export function PautaDoDiaPanel({
   } | null>(null);
   const [atoMotivo, setAtoMotivo] = useState('');
   const [atoDevolverVaga, setAtoDevolverVaga] = useState(true);
+  const [atoIncluirLoteDia, setAtoIncluirLoteDia] = useState(true);
+  const [atoMomentoDesist, setAtoMomentoDesist] = useState<MomentoDesistencia>('convocacao');
+  const [atoFormaDesist, setAtoFormaDesist] = useState<FormaDesistencia>('balcao_termo');
   const [processandoAto, setProcessandoAto] = useState(false);
   const [atoConcluidoDoc, setAtoConcluidoDoc] = useState<{
     titulo: string;
@@ -206,6 +221,7 @@ export function PautaDoDiaPanel({
       cargoNome: string;
       solicitacaoId?: string;
       itemSolicitacaoId?: string;
+      desistenteOrigem?: Candidato;
     };
   } | null>(null);
 
@@ -429,16 +445,28 @@ export function PautaDoDiaPanel({
           }.`
         );
       } else if (tipo === 'desistencia') {
-        await registrarRetornoConvocacao({
+        const motivoEfetivo =
+          atoMotivo.trim() || 'Desistência voluntária formalizada no balcão DRH';
+        const momentoEfetivo: MomentoDesistencia =
+          atoMomentoDesist ||
+          (candidato.compareceu ? 'apos_comparecimento' : 'convocacao');
+        const { loteVinculado } = await registrarDesistenciaEstruturada({
           candidato,
-          novoStatus: 'desistente',
-          observacaoAdicional: atoMotivo.trim() || 'Termo de desistência assinado no balcão DRH',
+          dataDesistencia: dataIso,
+          momento: momentoEfetivo,
+          forma: atoFormaDesist,
+          motivo: motivoEfetivo,
+          termoAssinado: true,
           devolverVagaSolicitacao: vinculo,
+          incluirNoLoteDoDia: atoIncluirLoteDia,
         });
+        if (loteVinculado) {
+          onLoteDesistenciaAtualizado?.(loteVinculado);
+        }
         const { blob, nomeArquivo, conteudoTexto } = await gerarPdfTermoDesistencia({
           candidato,
           editalParams: edParams,
-          motivo: atoMotivo,
+          motivo: motivoEfetivo,
           dataIso,
         });
         baixarBlob(blob, nomeArquivo);
@@ -470,7 +498,9 @@ export function PautaDoDiaPanel({
         };
 
         setAtoConcluidoDoc({
-          titulo: 'Termo de Desistência registrado e baixado',
+          titulo: loteVinculado
+            ? `Termo de Desistência registrado e incluído no ${loteVinculado.titulo}`
+            : 'Termo de Desistência registrado e baixado',
           nomeArquivo,
           blob,
           draftPmrc: draft,
@@ -479,9 +509,15 @@ export function PautaDoDiaPanel({
             cargoNome: candidato.cargoNome,
             solicitacaoId: vinculo?.solicitacao.id,
             itemSolicitacaoId: vinculo?.item.id,
+            desistenteOrigem: candidato,
           },
         });
-        onNotify('sucesso', `Desistência registrada para ${candidato.nome} e PDF baixado.`);
+        onNotify(
+          'sucesso',
+          `Desistência registrada para ${candidato.nome}${
+            loteVinculado ? ` e adicionada ao ${loteVinculado.titulo}` : ''
+          } com PDF baixado.`
+        );
       } else {
         const candidatosMesmoCargo = candidatos.filter(
           (c) => c.editalCodigo === candidato.editalCodigo && c.cargoNome === candidato.cargoNome
@@ -929,8 +965,16 @@ export function PautaDoDiaPanel({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setAtoMotivo('');
+                                  const jaComp =
+                                    candidato.compareceu ||
+                                    candidato.status === 'compareceu' ||
+                                    candidato.status === 'documentacao_pendente' ||
+                                    candidato.status === 'apto_posse';
+                                  setAtoMotivo(candidato.desistenciaMotivo || '');
                                   setAtoDevolverVaga(true);
+                                  setAtoIncluirLoteDia(true);
+                                  setAtoMomentoDesist(jaComp ? 'apos_comparecimento' : 'convocacao');
+                                  setAtoFormaDesist(jaComp ? 'apos_retirada_portaria' : 'balcao_termo');
                                   setAtoModal({ tipo: 'desistencia', candidato });
                                 }}
                                 className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-800 bg-red-50 border border-red-200 hover:bg-red-100 rounded whitespace-nowrap"
@@ -1250,11 +1294,50 @@ export function PautaDoDiaPanel({
                     : 'O candidato será reclassificado (status Reclassificado) para a última posição disponível de sua lista, liberando a vaga atual e gerando o Requerimento de Final de Fila em PDF.'}
               </p>
 
+              {atoModal.tipo === 'desistencia' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Momento da desistência
+                    </label>
+                    <select
+                      value={atoMomentoDesist}
+                      onChange={(e) => setAtoMomentoDesist(e.target.value as MomentoDesistencia)}
+                      className="w-full min-h-[36px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    >
+                      {(Object.keys(MOMENTO_DESISTENCIA_LABELS) as MomentoDesistencia[]).map((k) => (
+                        <option key={k} value={k}>
+                          {MOMENTO_DESISTENCIA_LABELS[k]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Forma de registro
+                    </label>
+                    <select
+                      value={atoFormaDesist}
+                      onChange={(e) => setAtoFormaDesist(e.target.value as FormaDesistencia)}
+                      className="w-full min-h-[36px] px-2.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    >
+                      {(Object.keys(FORMA_DESISTENCIA_LABELS) as FormaDesistencia[]).map((k) => (
+                        <option key={k} value={k}>
+                          {FORMA_DESISTENCIA_LABELS[k]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-slate-700">
                   {atoModal.tipo === 'desconvocacao'
                     ? 'Observações / Motivo da desconvocação *'
-                    : 'Motivo / Justificativa declarada (opcional)'}
+                    : atoModal.tipo === 'desistencia'
+                      ? 'Motivo da desistência (gravado nas Observações e no Memorando)'
+                      : 'Motivo / Justificativa declarada (opcional)'}
                 </label>
                 {atoModal.tipo === 'desconvocacao' && (
                   <div className="flex flex-wrap gap-1.5 pb-1">
@@ -1279,6 +1362,20 @@ export function PautaDoDiaPanel({
                     ))}
                   </div>
                 )}
+                {atoModal.tipo === 'desistencia' && (
+                  <div className="flex flex-wrap gap-1.5 pb-1">
+                    {MOTIVOS_DESISTENCIA_RAPIDOS.slice(0, 5).map((sug) => (
+                      <button
+                        key={sug}
+                        type="button"
+                        onClick={() => setAtoMotivo(sug)}
+                        className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-900 border border-slate-200 transition-colors text-left"
+                      >
+                        {sug}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <textarea
                   rows={3}
                   required={atoModal.tipo === 'desconvocacao'}
@@ -1298,15 +1395,32 @@ export function PautaDoDiaPanel({
                   }`}
                 />
               </div>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={atoDevolverVaga}
-                  onChange={(e) => setAtoDevolverVaga(e.target.checked)}
-                  className="rounded border-slate-300"
-                />
-                Devolver automaticamente 1 vaga ao processo da secretaria vinculado (se houver)
-              </label>
+              <div className="space-y-2">
+                {atoModal.tipo === 'desistencia' && (
+                  <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={atoIncluirLoteDia}
+                      onChange={(e) => setAtoIncluirLoteDia(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 text-blue-900"
+                    />
+                    <span>
+                      Incluir automaticamente no <strong>Lote de Desistentes de hoje</strong> deste edital (para Memorando e Decreto)
+                    </span>
+                  </label>
+                )}
+                <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={atoDevolverVaga}
+                    onChange={(e) => setAtoDevolverVaga(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300"
+                  />
+                  <span>
+                    Devolver automaticamente 1 vaga ao processo da secretaria vinculado (se houver)
+                  </span>
+                </label>
+              </div>
             </div>
             <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
               <button
