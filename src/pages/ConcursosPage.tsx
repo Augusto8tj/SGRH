@@ -19,11 +19,15 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import type {
   Candidato,
   CargoVaga,
   ConfiguracaoRH,
+  FormaDesistencia,
+  MomentoDesistencia,
   ServidorAdmissao,
   StatusCandidato,
 } from '../types/database.ts';
@@ -153,6 +157,7 @@ const EMPTY_FORM = {
   exameMedicoOk: false,
   tipoConvocacao: 'nao_convocado' as Candidato['tipoConvocacao'],
   processoSolicitacao: '',
+  processoAdmissao: '',
   seiNup: '',
   secretariaDestino: '',
   numeracaoConvocacao: '',
@@ -161,6 +166,19 @@ const EMPTY_FORM = {
   fotoArquivo: '',
   fotoDocFrente: '',
   fotoDocVerso: '',
+  desistenciaData: '',
+  desistenciaMomento: '' as '' | MomentoDesistencia,
+  desistenciaForma: '' as '' | FormaDesistencia,
+  desistenciaMotivo: '',
+  desistenciaTermoAssinado: false,
+  desistenciaMemorandoNumero: '',
+  desistenciaProcessoNumero: '',
+  desistenciaDecretoNumero: '',
+  desistenciaDecretoData: '',
+  desistenciaDecretoDiarioOficial: '',
+  portariaNomeacaoNumero: '',
+  portariaNomeacaoData: '',
+  outrosDocumentosRef: '',
 };
 
 export function ConcursosPage({
@@ -201,6 +219,7 @@ export function ConcursosPage({
   const [modalAberto, setModalAberto] = useState(false);
   const [editId, setEditId] = useState<string | undefined>(undefined);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [mostrarBlocoDesistencia, setMostrarBlocoDesistencia] = useState(false);
   const [salvando, setSalvando] = useState(false);
 
   // Modal de Posse + Ponte SGEP
@@ -593,11 +612,24 @@ export function ConcursosPage({
   function abrirNovo() {
     setEditId(undefined);
     setForm(EMPTY_FORM);
+    setMostrarBlocoDesistencia(false);
     setModalAberto(true);
   }
 
   function abrirEdicao(c: Candidato) {
     setEditId(c.id);
+    const temDadosDesistencia = Boolean(
+      c.status === 'desistente' ||
+        c.status === 'nao_compareceu' ||
+        c.status === 'eliminado' ||
+        c.desistenciaDecretoNumero ||
+        c.desistenciaDecretoData ||
+        c.desistenciaMemorandoNumero ||
+        c.desistenciaProcessoNumero ||
+        c.desistenciaData ||
+        c.desistenciaMotivo
+    );
+    setMostrarBlocoDesistencia(temDadosDesistencia);
     setForm({
       editalCodigo: c.editalCodigo,
       inscricao: c.inscricao ?? '',
@@ -628,6 +660,7 @@ export function ConcursosPage({
       exameMedicoOk: Boolean(c.exameMedicoOk),
       tipoConvocacao: c.tipoConvocacao,
       processoSolicitacao: c.processoSolicitacao ?? '',
+      processoAdmissao: c.processoAdmissao ?? '',
       seiNup: c.seiNup ?? '',
       secretariaDestino: c.secretariaDestino ?? '',
       numeracaoConvocacao: c.numeracaoConvocacao ?? '',
@@ -636,6 +669,19 @@ export function ConcursosPage({
       fotoArquivo: c.fotoArquivo ?? '',
       fotoDocFrente: c.fotoDocFrente ?? '',
       fotoDocVerso: c.fotoDocVerso ?? '',
+      desistenciaData: c.desistenciaData ?? '',
+      desistenciaMomento: c.desistenciaMomento ?? '',
+      desistenciaForma: c.desistenciaForma ?? '',
+      desistenciaMotivo: c.desistenciaMotivo ?? '',
+      desistenciaTermoAssinado: Boolean(c.desistenciaTermoAssinado),
+      desistenciaMemorandoNumero: c.desistenciaMemorandoNumero ?? '',
+      desistenciaProcessoNumero: c.desistenciaProcessoNumero ?? '',
+      desistenciaDecretoNumero: c.desistenciaDecretoNumero ?? '',
+      desistenciaDecretoData: c.desistenciaDecretoData ?? '',
+      desistenciaDecretoDiarioOficial: c.desistenciaDecretoDiarioOficial ?? '',
+      portariaNomeacaoNumero: c.portariaNomeacaoNumero ?? '',
+      portariaNomeacaoData: c.portariaNomeacaoData ?? '',
+      outrosDocumentosRef: c.outrosDocumentosRef ?? '',
     });
     setModalAberto(true);
   }
@@ -700,14 +746,28 @@ export function ConcursosPage({
           exameMedicoOk: form.exameMedicoOk,
           tipoConvocacao: form.tipoConvocacao,
           processoSolicitacao: form.processoSolicitacao || undefined,
+          processoAdmissao: form.processoAdmissao || undefined,
           seiNup: form.seiNup || undefined,
           secretariaDestino: form.secretariaDestino || undefined,
           numeracaoConvocacao: form.numeracaoConvocacao || undefined,
           eventoComparecimento: form.eventoComparecimento || undefined,
           observacoes: form.observacoes || undefined,
-          fotoArquivo: form.fotoArquivo.trim() || undefined,
-          fotoDocFrente: form.fotoDocFrente.trim() || undefined,
-          fotoDocVerso: form.fotoDocVerso.trim() || undefined,
+          fotoArquivo: form.fotoArquivo.trim(),
+          fotoDocFrente: form.fotoDocFrente.trim(),
+          fotoDocVerso: form.fotoDocVerso.trim(),
+          desistenciaData: form.desistenciaData.trim(),
+          desistenciaMomento: form.desistenciaMomento || undefined,
+          desistenciaForma: form.desistenciaForma || undefined,
+          desistenciaMotivo: form.desistenciaMotivo.trim(),
+          desistenciaTermoAssinado: form.desistenciaTermoAssinado,
+          desistenciaMemorandoNumero: form.desistenciaMemorandoNumero.trim(),
+          desistenciaProcessoNumero: form.desistenciaProcessoNumero.trim(),
+          desistenciaDecretoNumero: form.desistenciaDecretoNumero.trim(),
+          desistenciaDecretoData: form.desistenciaDecretoData.trim(),
+          desistenciaDecretoDiarioOficial: form.desistenciaDecretoDiarioOficial.trim(),
+          portariaNomeacaoNumero: form.portariaNomeacaoNumero.trim(),
+          portariaNomeacaoData: form.portariaNomeacaoData.trim(),
+          outrosDocumentosRef: form.outrosDocumentosRef.trim(),
         },
         editId
       );
@@ -1945,7 +2005,17 @@ export function ConcursosPage({
                   <label className="block text-xs font-medium text-slate-700 mb-1">Situação</label>
                   <select
                     value={form.status}
-                    onChange={(e) => setForm({ ...form, status: e.target.value as StatusCandidato })}
+                    onChange={(e) => {
+                      const novoStatus = e.target.value as StatusCandidato;
+                      setForm({ ...form, status: novoStatus });
+                      if (
+                        novoStatus === 'desistente' ||
+                        novoStatus === 'nao_compareceu' ||
+                        novoStatus === 'eliminado'
+                      ) {
+                        setMostrarBlocoDesistencia(true);
+                      }
+                    }}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     {Object.entries(STATUS_LABELS).map(([k, v]) => (
@@ -1965,6 +2035,297 @@ export function ConcursosPage({
                     placeholder="Ex: Evento 07/02 às 09h"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
+                </div>
+              </div>
+
+              {/* Decreto de Desistência / Eliminação */}
+              <div
+                className={`border rounded-xl p-4 space-y-3 transition-colors ${
+                  form.status === 'desistente' ||
+                  form.status === 'nao_compareceu' ||
+                  form.status === 'eliminado' ||
+                  form.desistenciaDecretoNumero
+                    ? 'border-amber-300 bg-amber-50/40'
+                    : 'border-slate-200 bg-slate-50/50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-800">
+                      Decreto de Desistência / Eliminação e Tramitação
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Lance o número do Decreto do Prefeito, Diário Oficial, Memorando, Processo e motivo da desistência.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMostrarBlocoDesistencia((v) => !v)}
+                    className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1 shrink-0"
+                  >
+                    {mostrarBlocoDesistencia ? (
+                      <>
+                        Recolher <ChevronUp className="w-3.5 h-3.5" />
+                      </>
+                    ) : (
+                      <>
+                        Lançar Decreto <ChevronDown className="w-3.5 h-3.5" />
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {mostrarBlocoDesistencia && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Nº do Decreto de Desistência
+                      </label>
+                      <input
+                        value={form.desistenciaDecretoNumero}
+                        onChange={(e) =>
+                          setForm({ ...form, desistenciaDecretoNumero: e.target.value })
+                        }
+                        placeholder="Ex: Decreto nº 4.120/2026"
+                        className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Data do Decreto
+                      </label>
+                      <input
+                        type="date"
+                        value={form.desistenciaDecretoData}
+                        onChange={(e) =>
+                          setForm({ ...form, desistenciaDecretoData: e.target.value })
+                        }
+                        className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Diário Oficial / Publicação
+                      </label>
+                      <input
+                        value={form.desistenciaDecretoDiarioOficial}
+                        onChange={(e) =>
+                          setForm({ ...form, desistenciaDecretoDiarioOficial: e.target.value })
+                        }
+                        placeholder="Ex: D.O. Ed. 845 · pág. 3"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Nº do Memorando (Abertura)
+                      </label>
+                      <input
+                        value={form.desistenciaMemorandoNumero}
+                        onChange={(e) =>
+                          setForm({ ...form, desistenciaMemorandoNumero: e.target.value })
+                        }
+                        placeholder="Ex: Memo nº 045/2026-DRH"
+                        className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Processo da Desistência / SEI
+                      </label>
+                      <input
+                        value={form.desistenciaProcessoNumero}
+                        onChange={(e) =>
+                          setForm({ ...form, desistenciaProcessoNumero: e.target.value })
+                        }
+                        placeholder="Ex: Proc. 1234/2026"
+                        className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Data da Desistência
+                      </label>
+                      <input
+                        type="date"
+                        value={form.desistenciaData}
+                        onChange={(e) => setForm({ ...form, desistenciaData: e.target.value })}
+                        className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Momento da Desistência
+                      </label>
+                      <select
+                        value={form.desistenciaMomento}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            desistenciaMomento: e.target.value as '' | MomentoDesistencia,
+                          })
+                        }
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                      >
+                        <option value="">Não especificado</option>
+                        <option value="convocacao">Na convocação</option>
+                        <option value="apos_comparecimento">Após comparecimento</option>
+                        <option value="documentacao">Na entrega de documentos</option>
+                        <option value="prazo_vencido">Prazo vencido / ausência</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Forma / Canal
+                      </label>
+                      <select
+                        value={form.desistenciaForma}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            desistenciaForma: e.target.value as '' | FormaDesistencia,
+                          })
+                        }
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                      >
+                        <option value="">Não especificado</option>
+                        <option value="balcao_termo">Presencial / Balcão (Termo)</option>
+                        <option value="email_protocolo">E-mail / Protocolo</option>
+                        <option value="apos_retirada_portaria">Após retirada de portaria</option>
+                        <option value="nao_comparecimento">Não comparecimento no prazo</option>
+                        <option value="outro">Outro</option>
+                      </select>
+                    </div>
+                    <div className="flex items-end pb-1.5">
+                      <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={form.desistenciaTermoAssinado}
+                          onChange={(e) =>
+                            setForm({ ...form, desistenciaTermoAssinado: e.target.checked })
+                          }
+                        />
+                        Termo de desistência assinado
+                      </label>
+                    </div>
+
+                    <div className="sm:col-span-3">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Motivo da Desistência
+                      </label>
+                      <input
+                        value={form.desistenciaMotivo}
+                        onChange={(e) => setForm({ ...form, desistenciaMotivo: e.target.value })}
+                        placeholder="Ex: Optou por outro vínculo / incompatibilidade de horário / não compareceu no prazo"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Outros Documentos Relacionados, Nomeação e Processos */}
+              <div className="border-t border-slate-200 pt-4 space-y-3">
+                <div>
+                  <p className="text-xs font-semibold text-slate-700">
+                    Atos Oficiais e Outros Documentos Relacionados
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Registre convocação, processos, portaria/decreto de nomeação e demais expedientes vinculados ao candidato.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Nº Convocação / Chamamento
+                    </label>
+                    <input
+                      value={form.numeracaoConvocacao}
+                      onChange={(e) => setForm({ ...form, numeracaoConvocacao: e.target.value })}
+                      placeholder="Ex: 12ª Convocação / 2026"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Processo de Solicitação
+                    </label>
+                    <input
+                      value={form.processoSolicitacao}
+                      onChange={(e) => setForm({ ...form, processoSolicitacao: e.target.value })}
+                      placeholder="Ex: 0154/2026"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Processo de Admissão
+                    </label>
+                    <input
+                      value={form.processoAdmissao}
+                      onChange={(e) => setForm({ ...form, processoAdmissao: e.target.value })}
+                      placeholder="Ex: 0389/2026"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Portaria / Decreto de Nomeação
+                    </label>
+                    <input
+                      value={form.portariaNomeacaoNumero}
+                      onChange={(e) => setForm({ ...form, portariaNomeacaoNumero: e.target.value })}
+                      placeholder="Ex: Portaria nº 312/2026"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Data da Nomeação / Portaria
+                    </label>
+                    <input
+                      type="date"
+                      value={form.portariaNomeacaoData}
+                      onChange={(e) => setForm({ ...form, portariaNomeacaoData: e.target.value })}
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Secretaria de Destino / Lotação
+                    </label>
+                    <input
+                      value={form.secretariaDestino}
+                      onChange={(e) => setForm({ ...form, secretariaDestino: e.target.value })}
+                      placeholder="Ex: Secretaria de Educação"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Outros Documentos Relacionados
+                    </label>
+                    <input
+                      value={form.outrosDocumentosRef}
+                      onChange={(e) => setForm({ ...form, outrosDocumentosRef: e.target.value })}
+                      placeholder="Ex: Termo de Prorrogação de Posse, Ofício nº 18/2026-PGM, Recurso Administrativo, Certidão..."
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Observações e Histórico
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={form.observacoes}
+                      onChange={(e) => setForm({ ...form, observacoes: e.target.value })}
+                      placeholder="Anotações gerais, histórico de ocorrências, prazos ou despachos..."
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg resize-y"
+                    />
+                  </div>
                 </div>
               </div>
 

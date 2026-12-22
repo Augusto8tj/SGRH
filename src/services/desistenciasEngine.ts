@@ -946,6 +946,7 @@ export async function atualizarTramitacaoLoteDesistencia(
       if (novaEtapa === 'decreto_publicado' && decNum) {
         patch.desistenciaDecretoNumero = decNum;
         patch.desistenciaDecretoData = atualizado.decretoData || hoje;
+        if (decDo) patch.desistenciaDecretoDiarioOficial = decDo;
         const linhaDecreto = `[${dataBR}] Processo de desistência concluso — ${decNum}${decDo ? ` (${decDo})` : ''}${procNum ? ` · Proc. ${procNum}` : ''}`;
         if (!(c.observacoes || '').includes(decNum)) {
           patch.observacoes = anexarLinhaObservacoes(c.observacoes, linhaDecreto);

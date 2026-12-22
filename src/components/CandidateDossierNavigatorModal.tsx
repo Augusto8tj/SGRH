@@ -836,6 +836,89 @@ export function CandidateDossierNavigatorModal({
                       </p>
                     </div>
                   </div>
+
+                  {(candidato.desistenciaDecretoNumero ||
+                    candidato.desistenciaMemorandoNumero ||
+                    candidato.desistenciaProcessoNumero ||
+                    candidato.desistenciaMotivo ||
+                    candidato.portariaNomeacaoNumero ||
+                    candidato.processoAdmissao ||
+                    candidato.outrosDocumentosRef) && (
+                    <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                        Decretos, Portarias e Documentos Relacionados
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2 text-xs">
+                        {(candidato.desistenciaDecretoNumero || candidato.desistenciaDecretoData) && (
+                          <div>
+                            <p className="text-[11px] text-slate-500">Decreto de Desistência</p>
+                            <p className="font-mono font-semibold text-amber-900 mt-0.5">
+                              {candidato.desistenciaDecretoNumero || '—'}
+                              {candidato.desistenciaDecretoData
+                                ? ` · ${formatarDataBR(candidato.desistenciaDecretoData)}`
+                                : ''}
+                              {candidato.desistenciaDecretoDiarioOficial
+                                ? ` (${candidato.desistenciaDecretoDiarioOficial})`
+                                : ''}
+                            </p>
+                          </div>
+                        )}
+                        {(candidato.desistenciaMemorandoNumero ||
+                          candidato.desistenciaProcessoNumero) && (
+                          <div>
+                            <p className="text-[11px] text-slate-500">
+                              Memorando / Processo de Desistência
+                            </p>
+                            <p className="font-mono text-slate-800 mt-0.5">
+                              {[
+                                candidato.desistenciaMemorandoNumero,
+                                candidato.desistenciaProcessoNumero
+                                  ? `Proc. ${candidato.desistenciaProcessoNumero}`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          </div>
+                        )}
+                        {(candidato.portariaNomeacaoNumero || candidato.portariaNomeacaoData) && (
+                          <div>
+                            <p className="text-[11px] text-slate-500">
+                              Portaria / Decreto de Nomeação
+                            </p>
+                            <p className="font-mono font-semibold text-emerald-900 mt-0.5">
+                              {candidato.portariaNomeacaoNumero || '—'}
+                              {candidato.portariaNomeacaoData
+                                ? ` · ${formatarDataBR(candidato.portariaNomeacaoData)}`
+                                : ''}
+                            </p>
+                          </div>
+                        )}
+                        {candidato.processoAdmissao && (
+                          <div>
+                            <p className="text-[11px] text-slate-500">Processo de Admissão</p>
+                            <p className="font-mono text-slate-800 mt-0.5">
+                              {candidato.processoAdmissao}
+                            </p>
+                          </div>
+                        )}
+                        {candidato.desistenciaMotivo && (
+                          <div className="sm:col-span-2">
+                            <p className="text-[11px] text-slate-500">Motivo da Desistência</p>
+                            <p className="text-slate-800 mt-0.5">{candidato.desistenciaMotivo}</p>
+                          </div>
+                        )}
+                        {candidato.outrosDocumentosRef && (
+                          <div className="sm:col-span-2">
+                            <p className="text-[11px] text-slate-500">
+                              Outros Documentos Relacionados
+                            </p>
+                            <p className="text-slate-800 mt-0.5">{candidato.outrosDocumentosRef}</p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Bloco 3: Contato, Endereço e Observações */}

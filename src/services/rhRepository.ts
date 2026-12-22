@@ -1220,9 +1220,46 @@ export async function salvarCandidato(
     contaBanco: dados.contaBanco?.trim().slice(0, 80),
     cid: dados.cid?.trim().slice(0, 60),
     observacoes: dados.observacoes?.trim().slice(0, 2000),
-    fotoArquivo: dados.fotoArquivo?.trim().slice(0, 260),
-    fotoDocFrente: dados.fotoDocFrente?.trim().slice(0, 260),
-    fotoDocVerso: dados.fotoDocVerso?.trim().slice(0, 260),
+    fotoArquivo: dados.fotoArquivo !== undefined ? dados.fotoArquivo.trim().slice(0, 260) : undefined,
+    fotoDocFrente: dados.fotoDocFrente !== undefined ? dados.fotoDocFrente.trim().slice(0, 260) : undefined,
+    fotoDocVerso: dados.fotoDocVerso !== undefined ? dados.fotoDocVerso.trim().slice(0, 260) : undefined,
+    desistenciaData: dados.desistenciaData !== undefined ? dados.desistenciaData.trim().slice(0, 10) : undefined,
+    desistenciaMomento: dados.desistenciaMomento,
+    desistenciaForma: dados.desistenciaForma,
+    desistenciaMotivo: dados.desistenciaMotivo !== undefined ? dados.desistenciaMotivo.trim().slice(0, 500) : undefined,
+    desistenciaTermoAssinado: dados.desistenciaTermoAssinado,
+    desistenciaMemorandoNumero:
+      dados.desistenciaMemorandoNumero !== undefined
+        ? dados.desistenciaMemorandoNumero.trim().slice(0, 80)
+        : undefined,
+    desistenciaProcessoNumero:
+      dados.desistenciaProcessoNumero !== undefined
+        ? dados.desistenciaProcessoNumero.trim().slice(0, 80)
+        : undefined,
+    desistenciaDecretoNumero:
+      dados.desistenciaDecretoNumero !== undefined
+        ? dados.desistenciaDecretoNumero.trim().slice(0, 80)
+        : undefined,
+    desistenciaDecretoData:
+      dados.desistenciaDecretoData !== undefined
+        ? dados.desistenciaDecretoData.trim().slice(0, 10)
+        : undefined,
+    desistenciaDecretoDiarioOficial:
+      dados.desistenciaDecretoDiarioOficial !== undefined
+        ? dados.desistenciaDecretoDiarioOficial.trim().slice(0, 120)
+        : undefined,
+    portariaNomeacaoNumero:
+      dados.portariaNomeacaoNumero !== undefined
+        ? dados.portariaNomeacaoNumero.trim().slice(0, 80)
+        : undefined,
+    portariaNomeacaoData:
+      dados.portariaNomeacaoData !== undefined
+        ? dados.portariaNomeacaoData.trim().slice(0, 10)
+        : undefined,
+    outrosDocumentosRef:
+      dados.outrosDocumentosRef !== undefined
+        ? dados.outrosDocumentosRef.trim().slice(0, 600)
+        : undefined,
     updatedAt: agora,
     ...(candidatoId ? {} : { createdBy: user.uid, createdAt: agora }),
   });

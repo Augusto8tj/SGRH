@@ -286,6 +286,10 @@ export interface Candidato {
   desistenciaProcessoNumero?: string;
   desistenciaDecretoNumero?: string;
   desistenciaDecretoData?: string;
+  desistenciaDecretoDiarioOficial?: string;
+  portariaNomeacaoNumero?: string;
+  portariaNomeacaoData?: string;
+  outrosDocumentosRef?: string;
   substituidoPorCandidatoId?: string;
   substituidoPorCandidatoNome?: string;
   substituindoCandidatoId?: string;
