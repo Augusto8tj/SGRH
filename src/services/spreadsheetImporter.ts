@@ -485,6 +485,7 @@ const LABELS_CAMPOS: Record<string, string> = {
   tutorNome: 'Tutor / Supervisor',
   tipoRemuneracao: 'Regime',
   ultimaFolhaPonto: 'Última folha de ponto',
+  matriculaFolha: 'Matrícula (Folha / DP)',
   inscricaoCiee: 'Inscrição CIEE',
   fotoEstagiario: 'Foto estagiário',
   mesesAcumuladosCnpj: 'Meses acum.',
@@ -1873,6 +1874,19 @@ export async function analisarSincronizacaoPlanilha(params: {
               0,
               60
             ) || undefined,
+          matriculaFolha:
+            pegarCampo(norm, [
+              'matriculafolha',
+              'matricula_folha',
+              'matriculadp',
+              'matricula_dp',
+              'matricula_pmrc',
+              'mat_folha',
+              'mat_dp',
+              'num_matricula',
+              'numero_matricula',
+              'matricula',
+            ]).slice(0, 40) || undefined,
           inscricaoCiee:
             pegarCampo(norm, [
               'inscricaociee',
@@ -2190,6 +2204,7 @@ export async function analisarSincronizacaoPlanilha(params: {
         'tutorNome',
         'tipoRemuneracao',
         'seiNup',
+        'matriculaFolha',
         'inscricaoCiee',
         'contaBanco',
         'ultimaFolhaPonto',

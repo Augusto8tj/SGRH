@@ -805,6 +805,7 @@ export function DocumentSmartSelector({
         if (escopoEst === 'nome_cpf') {
           const hit =
             norm(e.nome).includes(termo) ||
+            norm(e.matriculaFolha).includes(termo) ||
             norm(e.inscricaoCiee).includes(termo) ||
             (digits.length >= 2 && onlyDigits(e.cpf).includes(digits));
           if (!hit) return false;
@@ -829,6 +830,7 @@ export function DocumentSmartSelector({
               e.secretaria,
               e.setor,
               e.tutorNome,
+              e.matriculaFolha,
               e.inscricaoCiee,
               e.seiNup,
               memoFolha,
@@ -2463,9 +2465,10 @@ export function DocumentSmartSelector({
                           {est.secretaria ? ` · ${est.secretaria}` : ''}
                           {est.tutorNome ? ` · Tutor: ${est.tutorNome}` : ''}
                         </p>
-                        {(est.inscricaoCiee || est.seiNup) && (
+                        {(est.matriculaFolha || est.inscricaoCiee || est.seiNup) && (
                           <p className="text-[10px] font-mono text-slate-500 truncate mt-0.5 tabular-nums">
                             {[
+                              est.matriculaFolha ? `Mat. ${est.matriculaFolha}` : '',
                               est.inscricaoCiee ? `CIEE ${est.inscricaoCiee}` : '',
                               est.seiNup ? `SEI ${est.seiNup}` : '',
                             ]

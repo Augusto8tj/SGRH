@@ -163,6 +163,7 @@ const EMPTY_ESTAGIARIO = {
   mesesAcumuladosCnpj: 0,
   ultimaFolhaPonto: '',
   seiNup: '',
+  matriculaFolha: '',
   inscricaoCiee: '',
   contaBanco: '',
   fotoEstagiario: '',
@@ -734,6 +735,7 @@ export function EstagiosPage({
       return (
         e.nome.toLowerCase().includes(q) ||
         (e.cpf || '').includes(q.replace(/\D/g, '') || '___') ||
+        (e.matriculaFolha || '').toLowerCase().includes(q) ||
         (e.inscricaoCiee || '').toLowerCase().includes(q) ||
         e.secretaria.toLowerCase().includes(q) ||
         (e.setor || '').toLowerCase().includes(q) ||
@@ -833,6 +835,7 @@ export function EstagiosPage({
       mesesAcumuladosCnpj: est.mesesAcumuladosCnpj,
       ultimaFolhaPonto: est.ultimaFolhaPonto || '',
       seiNup: est.seiNup || '',
+      matriculaFolha: est.matriculaFolha || '',
       inscricaoCiee: est.inscricaoCiee || '',
       contaBanco: est.contaBanco || '',
       fotoEstagiario: est.fotoEstagiario || '',
@@ -876,6 +879,7 @@ export function EstagiosPage({
           mesesAcumuladosCnpj: Number(formEst.mesesAcumuladosCnpj) || 0,
           ultimaFolhaPonto: formEst.ultimaFolhaPonto || undefined,
           seiNup: formEst.seiNup || undefined,
+          matriculaFolha: formEst.matriculaFolha || undefined,
           inscricaoCiee: formEst.inscricaoCiee || undefined,
           contaBanco: formEst.contaBanco || undefined,
           fotoEstagiario: formEst.fotoEstagiario || undefined,
@@ -1118,7 +1122,7 @@ export function EstagiosPage({
         tipoDocumentoSugerido: 'DECLARACAO',
         servidorAlvo: {
           nome: est.nome,
-          matricula: ativo?.numeroContrato || '',
+          matricula: est.matriculaFolha || ativo?.numeroContrato || '',
           cargo: `Estagiário — ${est.curso || NIVEL_LABELS[est.nivel]}`,
         },
         dataDocumento: hojeISO(),
@@ -1365,8 +1369,9 @@ export function EstagiosPage({
         `Secretaria: ${est.secretaria} | Setor / Unidade: ${est.setor || 'Não informado'}`,
         `Tutor / Supervisor: ${est.tutorNome || 'Sem tutor vinculado'}`,
         `Regime: ${est.tipoRemuneracao === 'remunerado' ? 'Remunerado (CIEE)' : 'Obrigatório / Não Remunerado'} | Situação: ${STATUS_EST_LABELS[est.status]}`,
-        `Inscrição CIEE: ${est.inscricaoCiee || 'Não informada'} | Conta Bancária: ${est.contaBanco || 'Não informada'}`,
-        `Processo SEI / NUP: ${est.seiNup || 'Não informado'} | Última Folha de Ponto: ${est.ultimaFolhaPonto ? formatarDataBR(est.ultimaFolhaPonto) : 'N/I'}`,
+        `Matrícula (Folha / DP): ${est.matriculaFolha || 'Não informada'} | Inscrição CIEE: ${est.inscricaoCiee || 'Não informada'}`,
+        `Conta Bancária: ${est.contaBanco || 'Não informada'} | Processo SEI / NUP: ${est.seiNup || 'Não informado'}`,
+        `Última Folha de Ponto: ${est.ultimaFolhaPonto ? formatarDataBR(est.ultimaFolhaPonto) : 'N/I'}`,
         `Tempo Acumulado no CNPJ: ${est.mesesAcumuladosCnpj.toFixed(1)} meses (${teto.mensagem})`,
         ``,
         `HISTÓRICO DE CONTRATOS / TERMOS DE COMPROMISSO DE ESTÁGIO`,
@@ -2012,6 +2017,7 @@ export function EstagiosPage({
                                   </p>
                                   <p className="text-xs text-slate-500 truncate mt-0.5">
                                     {est.curso || NIVEL_LABELS[est.nivel]}
+                                    {est.matriculaFolha ? ` · Mat. ${est.matriculaFolha}` : ''}
                                     {est.inscricaoCiee ? ` · CIEE ${est.inscricaoCiee}` : ''}
                                     {est.pcd ? ' · PcD' : ''}
                                   </p>
@@ -2611,6 +2617,18 @@ export function EstagiosPage({
                       <option value="desligado">Desligado</option>
                       <option value="suspenso">Suspenso</option>
                     </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Matrícula (Folha / DP)
+                    </label>
+                    <input
+                      type="text"
+                      value={formEst.matriculaFolha}
+                      onChange={(e) => setFormEst({ ...formEst, matriculaFolha: e.target.value })}
+                      placeholder="Ex.: 12345 ou 001234-1"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-mono tabular-nums"
+                    />
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">

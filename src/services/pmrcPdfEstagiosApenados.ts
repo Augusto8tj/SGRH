@@ -1093,6 +1093,7 @@ export async function gerarPdfEstagioOuApenadoPmrc(
               (l.contratoId ? contratoById.get(l.contratoId) : undefined) ||
               contratoAtivoByEst.get(l.estagiarioId);
             const matTxt =
+              est?.matriculaFolha?.trim() ||
               est?.inscricaoCiee?.trim() ||
               l.numeroContrato?.trim() ||
               String(idx + 1).padStart(4, '0');
@@ -1309,8 +1310,11 @@ export async function gerarPdfEstagioOuApenadoPmrc(
               .map((l, idx) => {
                 const est = estMap.get(l.estagiarioId);
                 const statusTxt = est?.status === 'desligado' ? 'INATIVO' : 'ATIVO';
+                const matLinha =
+                  est?.matriculaFolha?.trim() || est?.inscricaoCiee?.trim() || '—';
                 return [
                   String(idx + 1).padStart(2, '0'),
+                  matLinha,
                   l.estagiarioNome.toUpperCase(),
                   custom.mascararCpfLgpd ? l.estagiarioCpfMascarado : est ? formatarCPF(est.cpf) : l.estagiarioCpfMascarado,
                   l.secretaria,
@@ -1325,18 +1329,18 @@ export async function gerarPdfEstagioOuApenadoPmrc(
                   formatarMoedaBRL(l.taxaCiee),
                 ];
               })
-          : [['—', 'Nenhum lançamento remunerado encontrado na competência selecionada.', '—', '—', '—', '—', '—', '—', '0', '0', '0', 'R$ 0,00', 'R$ 0,00']];
+          : [['—', '—', 'Nenhum lançamento remunerado encontrado na competência selecionada.', '—', '—', '—', '—', '—', '—', '0', '0', '0', 'R$ 0,00', 'R$ 0,00']];
 
       autoTable(doc, {
         startY: y,
-        head: [['#', 'Estagiário(a)', 'CPF', 'Secretaria', 'Lotação', 'Curso', 'Contrato', 'Status', 'Dias', 'Faltas', 'Rec.', 'Bolsa + VT', 'Taxa CIEE']],
+        head: [['#', 'Matrícula', 'Estagiário(a)', 'CPF', 'Secretaria', 'Lotação', 'Curso', 'Contrato', 'Status', 'Dias', 'Faltas', 'Rec.', 'Bolsa + VT', 'Taxa CIEE']],
         body: linhas,
         theme: 'grid',
-        styles: { fontSize: 6.9, cellPadding: 1.4, textColor: PMRC_COLORS.ink, lineColor: PMRC_COLORS.border },
-        headStyles: { fillColor: PMRC_COLORS.navy, textColor: 255, fontSize: 7.2, fontStyle: 'bold' },
+        styles: { fontSize: 6.7, cellPadding: 1.3, textColor: PMRC_COLORS.ink, lineColor: PMRC_COLORS.border },
+        headStyles: { fillColor: PMRC_COLORS.navy, textColor: 255, fontSize: 7.0, fontStyle: 'bold' },
         alternateRowStyles: { fillColor: PMRC_COLORS.surface },
         didParseCell: (hookData) => {
-          if (hookData.section === 'body' && hookData.column.index === 7) {
+          if (hookData.section === 'body' && hookData.column.index === 8) {
             const val = String(hookData.cell.raw || '');
             if (val === 'ATIVO') {
               hookData.cell.styles.textColor = PMRC_COLORS.emerald;
@@ -1348,14 +1352,15 @@ export async function gerarPdfEstagioOuApenadoPmrc(
           }
         },
         columnStyles: {
-          0: { cellWidth: 8, halign: 'center' },
-          2: { cellWidth: 25 },
-          7: { cellWidth: 15, halign: 'center' },
-          8: { cellWidth: 10, halign: 'center' },
-          9: { cellWidth: 11, halign: 'center' },
+          0: { cellWidth: 7, halign: 'center' },
+          1: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
+          3: { cellWidth: 24 },
+          8: { cellWidth: 14, halign: 'center' },
+          9: { cellWidth: 9, halign: 'center' },
           10: { cellWidth: 10, halign: 'center' },
-          11: { cellWidth: 22, halign: 'right', fontStyle: 'bold' },
-          12: { cellWidth: 20, halign: 'right' },
+          11: { cellWidth: 9, halign: 'center' },
+          12: { cellWidth: 21, halign: 'right', fontStyle: 'bold' },
+          13: { cellWidth: 19, halign: 'right' },
         },
         margin: { left: 14, right: 14, bottom: 18 },
       });

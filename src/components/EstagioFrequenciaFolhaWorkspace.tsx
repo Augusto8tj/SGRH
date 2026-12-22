@@ -89,6 +89,7 @@ interface LinhaFrequenciaEditavel {
   estagiario: Estagiario | null;
   estagiarioNome: string;
   estagiarioCpfMascarado: string;
+  matriculaFolha: string;
   curso: string;
   secretaria: string;
   numeroContrato: string;
@@ -225,6 +226,7 @@ export function EstagioFrequenciaFolhaWorkspace({
         estagiario: est,
         estagiarioNome: l.estagiarioNome,
         estagiarioCpfMascarado: l.estagiarioCpfMascarado,
+        matriculaFolha: est?.matriculaFolha || '',
         curso: est?.curso || '',
         secretaria: secResolvida,
         numeroContrato: l.numeroContrato || ctrAtivo?.numeroContrato || '',
@@ -268,6 +270,7 @@ export function EstagioFrequenciaFolhaWorkspace({
         estagiario: est,
         estagiarioNome: est.nome,
         estagiarioCpfMascarado: est.cpfMascarado,
+        matriculaFolha: est.matriculaFolha || '',
         curso: est.curso || '',
         secretaria: est.secretaria || 'Não Informada',
         numeroContrato: ctrAtivo?.numeroContrato || '',
@@ -353,6 +356,7 @@ export function EstagioFrequenciaFolhaWorkspace({
         linha.secretaria.toLowerCase().includes(q) ||
         linha.curso.toLowerCase().includes(q) ||
         linha.numeroContrato.toLowerCase().includes(q) ||
+        linha.matriculaFolha.toLowerCase().includes(q) ||
         linha.estagiarioCpfMascarado.toLowerCase().includes(q)
       );
     });
@@ -1267,6 +1271,14 @@ export function EstagioFrequenciaFolhaWorkspace({
                               {linha.curso ? ` · ${linha.curso}` : ''}
                             </div>
                             <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+                              {linha.matriculaFolha && (
+                                <span
+                                  className="font-mono font-semibold text-blue-900"
+                                  title="Matrícula da Folha de Pagamento (DP)"
+                                >
+                                  Mat. {linha.matriculaFolha}
+                                </span>
+                              )}
                               <span>CPF {linha.estagiarioCpfMascarado}</span>
                               {linha.numeroContrato && <span>· Ctr. {linha.numeroContrato}</span>}
                               {!incluido && (

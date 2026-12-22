@@ -110,9 +110,34 @@ var COLECOES_SCHEMA = {
   },
   estagiarios: {
     sheet: 'Estagiarios',
-    headers: ['ID', 'Nome', 'CPF', 'Secretaria', 'Nivel', 'Status', 'MesesAcumulados', 'DadosJSON', 'AtualizadoEm', 'FotoEstagiario', 'InscricaoCiee'],
+    headers: [
+      'ID', 'Nome', 'CPF', 'Secretaria', 'Nivel', 'Status', 'MesesAcumulados',
+      'DadosJSON', 'AtualizadoEm', 'FotoEstagiario', 'InscricaoCiee',
+      'MatriculaFolha', 'ContaBanco', 'Curso', 'InstituicaoEnsino',
+      'SeiNup', 'TutorNome', 'Setor', 'TipoRemuneracao'
+    ],
     project: function (id, r, now) {
-      return [id, r.nome || '', r.cpf || '', r.secretaria || '', r.nivel || '', r.status || 'ativo', String(r.mesesAcumuladosCnpj ?? 0), '', now, r.fotoEstagiario || '', r.inscricaoCiee || ''];
+      return [
+        id,
+        r.nome || '',
+        r.cpf || '',
+        r.secretaria || '',
+        r.nivel || '',
+        r.status || 'ativo',
+        String(r.mesesAcumuladosCnpj ?? 0),
+        '',
+        now,
+        r.fotoEstagiario || '',
+        r.inscricaoCiee || '',
+        r.matriculaFolha || '',
+        r.contaBanco || '',
+        r.curso || '',
+        r.instituicaoEnsino || '',
+        r.seiNup || '',
+        r.tutorNome || '',
+        r.setor || '',
+        r.tipoRemuneracao || ''
+      ];
     }
   },
   contratos_estagio: {
@@ -262,6 +287,8 @@ function inicializarEstruturaPlanilha() {
     var def = COLECOES_SCHEMA[chaves[i]];
     garantirAbaComCabecalho_(ss, def.sheet, def.headers);
   }
+  // Preenche automaticamente as colunas visíveis extras de Estagiarios já cadastrados (a partir de DadosJSON)
+  reprojetarColunasExtrasAba_(ss, COLECOES_SCHEMA.estagiarios);
 
   // 3. Abas de infraestrutura (Particionamento, Configurações e Logs)
   garantirAbaComCabecalho_(ss, 'Documento_Partes', DOC_PARTES_HEADERS);
@@ -308,6 +335,9 @@ function garantirAbaComCabecalho_(ss, nomeAba, headers) {
     sheet = ss.insertSheet(nomeAba);
   }
   if (sheet.getLastRow() === 0) {
+    if (sheet.getMaxColumns() < headers.length) {
+      sheet.insertColumnsAfter(sheet.getMaxColumns(), headers.length - sheet.getMaxColumns());
+    }
     var range = sheet.getRange(1, 1, 1, headers.length);
     range.setNumberFormat('@');
     range.setValues([headers]);
@@ -320,6 +350,9 @@ function garantirAbaComCabecalho_(ss, nomeAba, headers) {
     }
   } else if (sheet.getLastColumn() < headers.length) {
     // Evolução segura sem deslocar DadosJSON: adiciona novas colunas ao final do cabeçalho
+    if (sheet.getMaxColumns() < headers.length) {
+      sheet.insertColumnsAfter(sheet.getMaxColumns(), headers.length - sheet.getMaxColumns());
+    }
     var colInicio = sheet.getLastColumn() + 1;
     var novosHeaders = headers.slice(colInicio - 1);
     if (novosHeaders.length > 0) {
@@ -335,6 +368,74 @@ function garantirAbaComCabecalho_(ss, nomeAba, headers) {
     }
   }
   return sheet;
+}
+
+/**
+ * Reprojeta apenas as colunas visíveis extras (após AtualizadoEm) de uma aba a partir do DadosJSON,
+ * sem alterar ID, DadosJSON ou AtualizadoEm dos registros existentes.
+ */
+function reprojetarColunasExtrasAba_(ss, def) {
+  if (!def || !def.headers || !def.project) return 0;
+  var sheet = garantirAbaComCabecalho_(ss, def.sheet, def.headers);
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 0;
+
+  var jsonColIdx = def.headers.indexOf('DadosJSON');
+  var atualizadoIdx = def.headers.indexOf('AtualizadoEm');
+  var startExtraIdx = Math.max(jsonColIdx, atualizadoIdx) + 1;
+  var extraCount = def.headers.length - startExtraIdx;
+  if (jsonColIdx < 0 || extraCount <= 0) return 0;
+
+  var mapaPartes = carregarMapaPartes_(ss);
+  var numReadCols = Math.min(sheet.getLastColumn(), def.headers.length);
+  if (numReadCols <= jsonColIdx) return 0;
+  var values = sheet.getRange(2, 1, lastRow - 1, numReadCols).getValues();
+  var extraRows = [];
+  var atualizados = 0;
+
+  for (var i = 0; i < values.length; i++) {
+    var id = limparPrefixoFormula_(values[i][0]).trim();
+    var rawJson = id ? remontarSeParticionado_(values[i][jsonColIdx], mapaPartes) : '';
+    var obj = null;
+    if (rawJson) {
+      try { obj = JSON.parse(rawJson); } catch (e) { obj = null; }
+    }
+    if (obj && typeof obj === 'object') {
+      var projected = def.project(id, obj, '');
+      var sliceOut = [];
+      for (var c = startExtraIdx; c < def.headers.length; c++) {
+        sliceOut.push(textoSeguroCelula_(projected[c]));
+      }
+      extraRows.push(sliceOut);
+      atualizados++;
+    } else {
+      var keepRow = [];
+      for (var k = startExtraIdx; k < def.headers.length; k++) {
+        keepRow.push(k < values[i].length ? textoSeguroCelula_(limparPrefixoFormula_(values[i][k])) : '');
+      }
+      extraRows.push(keepRow);
+    }
+  }
+
+  if (extraRows.length > 0) {
+    if (sheet.getMaxColumns() < def.headers.length) {
+      sheet.insertColumnsAfter(sheet.getMaxColumns(), def.headers.length - sheet.getMaxColumns());
+    }
+    var targetRange = sheet.getRange(2, startExtraIdx + 1, extraRows.length, extraCount);
+    targetRange.setNumberFormat('@');
+    targetRange.setValues(extraRows);
+  }
+  return atualizados;
+}
+
+/**
+ * Atalho executável no menu do Apps Script para criar e preencher as colunas separadas da aba Estagiarios.
+ */
+function atualizarColunasEstagiarios() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var qtd = reprojetarColunasExtrasAba_(ss, COLECOES_SCHEMA.estagiarios);
+  registrarLog_(ss, 'SYSTEM', 'ATUALIZAR_COLUNAS_ESTAGIARIOS', 'Estagiarios', 'Colunas visíveis sincronizadas para ' + qtd + ' estagiário(s).');
+  return { success: true, estagiariosAtualizados: qtd };
 }
 
 // ============================================================================
@@ -374,6 +475,9 @@ function gravarCelulaTextoSeguro(sheet, row, col, valor) {
 }
 
 function gravarLinhaTextoSeguro_(sheet, row, valores) {
+  if (sheet.getMaxColumns() < valores.length) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), valores.length - sheet.getMaxColumns());
+  }
   var range = sheet.getRange(row, 1, 1, valores.length);
   range.setNumberFormat('@');
   var seguros = [];
@@ -386,6 +490,9 @@ function gravarLinhaTextoSeguro_(sheet, row, valores) {
 function gravarMatrizTextoSeguro_(sheet, startRow, matriz) {
   if (!matriz || matriz.length === 0) return;
   var cols = matriz[0].length;
+  if (sheet.getMaxColumns() < cols) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), cols - sheet.getMaxColumns());
+  }
   var seguras = [];
   for (var r = 0; r < matriz.length; r++) {
     var rowOut = [];
@@ -1368,7 +1475,9 @@ function lerColecaoInterna_(ss, nomeColecao, mapaPartes) {
   var sheet = ss.getSheetByName(def.sheet);
   if (!sheet || sheet.getLastRow() < 2) return [];
   var jsonColIdx = def.headers.indexOf('DadosJSON');
-  var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, def.headers.length).getValues();
+  var lastCol = sheet.getLastColumn();
+  if (lastCol <= jsonColIdx) return [];
+  var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, Math.min(lastCol, def.headers.length)).getValues();
   var items = [];
   for (var i = 0; i < values.length; i++) {
     var id = limparPrefixoFormula_(values[i][0]).trim();

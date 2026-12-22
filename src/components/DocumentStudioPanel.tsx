@@ -1529,7 +1529,7 @@ export function DocumentStudioPanel({
       tipoDocumentoSugerido: inferido.tipoDocumentoSugerido,
       servidorAlvo: {
         nome: nomeAlvo,
-        matricula: '',
+        matricula: target === 'estagiario_unico' ? estSel?.matriculaFolha || '' : '',
         cargo: cargoAlvo,
       },
       dataDocumento: custom.dataEmissaoIso,

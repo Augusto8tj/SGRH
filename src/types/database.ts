@@ -375,6 +375,7 @@ export interface Estagiario {
   mesesAcumuladosCnpj: number;
   ultimaFolhaPonto?: string;
   seiNup?: string;
+  matriculaFolha?: string;
   inscricaoCiee?: string;
   contaBanco?: string;
   periodo?: string;

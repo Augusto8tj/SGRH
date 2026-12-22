@@ -260,7 +260,7 @@ export function EstagioRelatoriosPanel({
           .sort((a, b) => a.nome.localeCompare(b.nome));
         const linhas = lista.map(
           (e, i) =>
-            `  ${i + 1}. ${e.nome} (${e.cpfMascarado}) — ${e.curso || 'Curso N/I'} · ${
+            `  ${i + 1}. ${e.nome}${e.matriculaFolha ? ` [Mat. ${e.matriculaFolha}]` : ''} (${e.cpfMascarado}) — ${e.curso || 'Curso N/I'} · ${
               e.tipoRemuneracao === 'remunerado' ? 'Remunerado' : 'Obrigatório'
             } · Tutor: ${e.tutorNome || 'Pendente'} · Acum.: ${e.mesesAcumuladosCnpj.toFixed(1)}m`
         );
@@ -306,6 +306,7 @@ export function EstagioRelatoriosPanel({
         Nivel: NIVEL_ESTAGIO_LABELS[e.nivel],
         Periodo: e.periodo || '',
         Turno: e.turno || '',
+        Matricula_Folha_DP: e.matriculaFolha || '',
         Inscricao_CIEE: e.inscricaoCiee || '',
         Conta_Bancaria: e.contaBanco || '',
         SEI_NUP: e.seiNup || '',
@@ -435,6 +436,7 @@ export function EstagioRelatoriosPanel({
         Competencia: competencia,
         Estagiario: item.estagiarioNome,
         CPF_Mascarado: item.estagiarioCpfMascarado,
+        Matricula_Folha_DP: est?.matriculaFolha || '',
         Inscricao_CIEE: est?.inscricaoCiee || '',
         Conta_Bancaria: est?.contaBanco || '',
         Secretaria: item.secretaria,
@@ -470,6 +472,7 @@ export function EstagioRelatoriosPanel({
       Quantidade_Pendencias: p.faltando.length,
       Campos_Pendentes: p.faltando.join(', '),
       Tutor_Atual: p.estagiario.tutorNome || '',
+      Matricula_Folha_DP: p.estagiario.matriculaFolha || '',
       Inscricao_CIEE: p.estagiario.inscricaoCiee || '',
       Conta_Bancaria: p.estagiario.contaBanco || '',
       Foto_Drive: p.estagiario.fotoEstagiario || '',

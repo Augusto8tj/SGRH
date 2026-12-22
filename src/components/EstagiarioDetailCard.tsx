@@ -2352,6 +2352,27 @@ export function EstagiarioDetailCard({
             </div>
 
             <div>
+              <dt className="text-[11px] text-slate-500">Matrícula (Folha / DP)</dt>
+              <dd className="font-mono text-slate-900 tabular-nums mt-0.5 flex items-center gap-1">
+                <span className="truncate font-semibold">
+                  {estagiario.matriculaFolha || '—'}
+                </span>
+                {estagiario.matriculaFolha && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onCopiarTexto(estagiario.matriculaFolha || '', 'Matrícula (Folha / DP)')
+                    }
+                    className="text-slate-400 hover:text-blue-900 shrink-0"
+                    title="Copiar matrícula da folha de pagamento"
+                  >
+                    <Copy className="w-3 h-3" />
+                  </button>
+                )}
+              </dd>
+            </div>
+
+            <div>
               <dt className="text-[11px] text-slate-500">Inscrição CIEE</dt>
               <dd className="font-mono text-slate-900 tabular-nums mt-0.5 flex items-center gap-1">
                 <span className="truncate">{estagiario.inscricaoCiee || '—'}</span>

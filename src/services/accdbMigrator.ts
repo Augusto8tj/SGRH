@@ -1217,6 +1217,11 @@ export function mapearTabelaAccdb(
             ) || undefined,
           tipoRemuneracao,
           status,
+          matriculaFolha:
+            getStr(r, ['matriculafolha', 'matricula_folha', 'matriculadp', 'matricula_dp', 'matricula']).slice(
+              0,
+              40
+            ) || undefined,
           inscricaoCiee:
             getStr(r, ['inscricaociee', 'inscricao_ciee', 'ciee']).slice(0, 60) || undefined,
           contaBanco:

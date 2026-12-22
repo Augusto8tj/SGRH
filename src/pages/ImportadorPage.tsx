@@ -91,9 +91,9 @@ const DESTINOS_PLANILHA: DestinoMeta[] = [
     id: 'estagiarios',
     titulo: 'Estagiários (CIEE)',
     descricao:
-      'Compatível com 06_Estagiarios_Completo.xlsx (VBA Access v3.1). Sincroniza por CPF aproveitando todas as 24 colunas do Access, incluindo DataNascimento, RG, Sexo, PcD, TutorNome, Regime, Inscrição CIEE, Conta Bancária, Última Folha de Ponto e fotoEstagiario.',
+      'Compatível com 06_Estagiarios_Completo.xlsx (VBA Access v3.1). Sincroniza por CPF aproveitando todas as colunas do Access, incluindo Matrícula (Folha / DP), DataNascimento, RG, Sexo, PcD, TutorNome, Regime, Inscrição CIEE, Conta Bancária, Última Folha de Ponto e fotoEstagiario.',
     colunasExemplo:
-      'Codigo, Nome, CPF, RG, DataNascimento, Sexo, PcD, Email, Telefone, Endereco, Curso, Instituicao, Nivel, Periodo, Turno, Secretaria, Setor, TutorNome, Regime, Status, InscricaoCiee, ContaBanco, UltimaFolhaPonto, fotoEstagiario, SEI, Observacoes',
+      'Codigo, Nome, CPF, RG, DataNascimento, Sexo, PcD, Email, Telefone, Endereco, Curso, Instituicao, Nivel, Periodo, Turno, Secretaria, Setor, TutorNome, Regime, Status, MatriculaFolha, InscricaoCiee, ContaBanco, UltimaFolhaPonto, fotoEstagiario, SEI, Observacoes',
     roles: ['admin_rh', 'operador_estagios'],
   },
   {

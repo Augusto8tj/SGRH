@@ -1752,6 +1752,7 @@ export async function salvarEstagiario(
     mesesAcumuladosCnpj: arredondar2(Math.max(0, dados.mesesAcumuladosCnpj)),
     ultimaFolhaPonto: dados.ultimaFolhaPonto?.trim().slice(0, 10),
     seiNup: dados.seiNup?.trim().slice(0, 60),
+    matriculaFolha: dados.matriculaFolha?.trim().slice(0, 40),
     inscricaoCiee: dados.inscricaoCiee?.trim().slice(0, 60),
     contaBanco: dados.contaBanco?.trim().slice(0, 80),
     periodo: dados.periodo?.trim().slice(0, 60),
