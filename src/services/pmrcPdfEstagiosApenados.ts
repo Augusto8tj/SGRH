@@ -1059,6 +1059,17 @@ export async function gerarPdfEstagioOuApenadoPmrc(
       const totalCiee = lancs.reduce((acc, l) => acc + (l.taxaCiee || 0), 0);
       const custoGlobal = totalBolsaVt + totalCiee;
 
+      const memoDe = custom.memoFopagDe?.trim() || 'Departamento de Recursos Humanos';
+      const memoPara = custom.memoFopagPara?.trim() || 'Departamento Pessoal';
+      const memoAssunto =
+        custom.memoFopagAssunto?.trim() ||
+        `Folha de Pagamento dos Estagiários de ${mesNome}/${ano}`;
+      const memoIntroRetrato =
+        custom.memoFopagIntroducao?.trim() ||
+        'Encaminho para o pagamento a frequência dos estagiários recebidos neste departamento na data presente.';
+      const memoMatriculaAssinante =
+        custom.chefeRhMatricula?.trim() || undefined;
+
       if (custom.layoutMemoFopag !== 'tabela_paisagem') {
         // LAYOUT OFICIAL PMRC — CARTÕES ANALÍTICOS EM A4 RETRATO (3 LINHAS POR ESTAGIÁRIO)
         const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -1112,14 +1123,14 @@ export async function gerarPdfEstagioOuApenadoPmrc(
         y += 5.5;
 
         doc.setFontSize(8.6);
-        doc.text('De: Departamento de Recursos Humanos', 12, y);
+        doc.text(`De: ${memoDe}`, 12, y);
         if (seiRef) {
           doc.setTextColor(...PMRC_COLORS.slate);
           doc.text(`Processo SEI: ${seiRef}`, 198, y, { align: 'right' });
           doc.setTextColor(...PMRC_COLORS.ink);
         }
         y += 4.5;
-        doc.text('Para: Departamento Pessoal', 12, y);
+        doc.text(`Para: ${memoPara}`, 12, y);
         y += 6;
 
         // Faixa Assunto
@@ -1130,18 +1141,15 @@ export async function gerarPdfEstagioOuApenadoPmrc(
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8.6);
         doc.setTextColor(...PMRC_COLORS.navyDark);
-        doc.text(`Assunto: Folha de Pagamento dos Estagiários de ${mesNome}/${ano}`, 15, y + 0.4);
+        doc.text(`Assunto: ${memoAssunto}`, 15, y + 0.4, { maxWidth: 180 });
         y += 6.5;
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(8.4);
         doc.setTextColor(...PMRC_COLORS.ink);
-        doc.text(
-          '        Encaminho para o pagamento a frequência dos estagiários recebidos neste departamento na data presente.',
-          12,
-          y
-        );
-        y += 6.5;
+        const linhasIntro = doc.splitTextToSize(`        ${memoIntroRetrato}`, 186) as string[];
+        doc.text(linhasIntro, 12, y);
+        y += Math.max(6.5, linhasIntro.length * 4.2 + 2.5);
 
         const desenharCabecalhoColunas = (yTop: number): number => {
           doc.setFillColor(241, 245, 249);
@@ -1386,7 +1394,7 @@ export async function gerarPdfEstagioOuApenadoPmrc(
           y,
           custom.chefeRhNome,
           custom.chefeRhCargo,
-          configs?.assinantes_oficiais?.assinanteDiretorMatricula,
+          memoMatriculaAssinante,
           dataIso
         );
         aplicarRodapeInstitucional(doc, dataIso, `Memo nº ${numMemo}/${custom.anoDocumento} — FoPag Estagiários (${competenciaLabel})`);
@@ -1396,7 +1404,7 @@ export async function gerarPdfEstagioOuApenadoPmrc(
           nomeArquivo: `Memorando_FoPag_Estagiarios_${competenciaCodigo}.pdf`,
           titulo: `Memorando FoPag Estagiários — Cartões Oficiais (${competenciaLabel})`,
           subtitulo: `${totalQt} estagiário(s) • Total Bolsa ${formatarMoedaBRL(totalBolsaVt)} • CIEE ${formatarMoedaBRL(totalCiee)}`,
-          textoSei: `MEMORANDO Nº ${numMemo}/${custom.anoDocumento} — FOLHA DE PAGAMENTO DE ESTAGIÁRIOS (${competenciaLabel})\nDe: Departamento de Recursos Humanos | Para: Departamento Pessoal\nQt. Estagiários F. Pag: ${totalQt}\nValor Unit. CIEE: ${formatarMoedaBRL(taxaUnit)}\nTotal Taxa CIEE: ${formatarMoedaBRL(totalCiee)}\nTotal Bolsa + VT: ${formatarMoedaBRL(totalBolsaVt)}\nTotal Geral: ${formatarMoedaBRL(custoGlobal)}`,
+          textoSei: `MEMORANDO Nº ${numMemo}/${custom.anoDocumento} — ${memoAssunto.toUpperCase()}\nDe: ${memoDe} | Para: ${memoPara}\n\n${memoIntroRetrato}\n\nQt. Estagiários F. Pag: ${totalQt}\nValor Unit. CIEE: ${formatarMoedaBRL(taxaUnit)}\nTotal Taxa CIEE: ${formatarMoedaBRL(totalCiee)}\nTotal Bolsa + VT: ${formatarMoedaBRL(totalBolsaVt)}\nTotal Geral: ${formatarMoedaBRL(custoGlobal)}\n\n${custom.chefeRhNome}\n${custom.chefeRhCargo}${memoMatriculaAssinante ? ` — Mat. ${memoMatriculaAssinante}` : ''}`,
           paginas: doc.getNumberOfPages(),
         };
       }
@@ -1404,14 +1412,17 @@ export async function gerarPdfEstagioOuApenadoPmrc(
       // LAYOUT ALTERNATIVO — TABELA RESUMO PAISAGEM
       const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
       let y = await desenharCabecalhoInstitucional(doc, {
-        titulo: `Memorando nº ${numMemo}/${custom.anoDocumento} — Folha de Pagamento de Estagiários`,
-        subtitulo: `Competência: ${competenciaLabel} • Encaminhamento DRH → Departamento Pessoal / Fazenda`,
+        titulo: `Memorando nº ${numMemo}/${custom.anoDocumento} — ${memoAssunto}`,
+        subtitulo: `Competência: ${competenciaLabel} • Encaminhamento ${memoDe} → ${memoPara}`,
         etiquetaCodigo: `FOPAG • ${competenciaCodigo}`,
         compacto: true,
         configs,
       });
 
-      const intro = `Da: Divisão de Recursos Humanos (DRH)   |   Para: Departamento Pessoal / Secretaria Municipal de Fazenda   |   Processo SEI: ${custom.seiNup || folha?.seiNup || 'A informar'}\nEncaminhamos para conferência, empenho e pagamento a Folha de Pagamento dos Estagiários referente à competência ${competenciaLabel}, contemplando ${totalQt} estagiário(s) remunerado(s), conforme discriminação analítica abaixo:`;
+      const introCorpoPaisagem =
+        custom.memoFopagIntroducao?.trim() ||
+        `Encaminhamos para conferência, empenho e pagamento a Folha de Pagamento dos Estagiários referente à competência ${competenciaLabel}, contemplando ${totalQt} estagiário(s) remunerado(s), conforme discriminação analítica abaixo:`;
+      const intro = `De: ${memoDe}   |   Para: ${memoPara}   |   Processo SEI: ${custom.seiNup || folha?.seiNup || 'A informar'}\n${introCorpoPaisagem}`;
       y = desenharParagrafosJustificados(doc, y, [intro], { fontSize: 8.6, lineHeight: 4.5, gap: 3 });
 
       const linhas =
@@ -1502,7 +1513,7 @@ export async function gerarPdfEstagioOuApenadoPmrc(
         y,
         custom.chefeRhNome,
         custom.chefeRhCargo,
-        configs?.assinantes_oficiais?.assinanteDiretorMatricula,
+        memoMatriculaAssinante,
         dataIso
       );
       aplicarRodapeInstitucional(doc, dataIso, `Memorando FoPag Estagiários — ${competenciaLabel}`);
@@ -1512,7 +1523,7 @@ export async function gerarPdfEstagioOuApenadoPmrc(
         nomeArquivo: `Memorando_FoPag_Estagiarios_${competenciaCodigo}.pdf`,
         titulo: `Memorando FoPag Estagiários (${competenciaLabel})`,
         subtitulo: `${totalQt} estagiário(s) • Total ${formatarMoedaBRL(custoGlobal)}`,
-        textoSei: `MEMORANDO Nº ${numMemo}/${custom.anoDocumento} — FOLHA DE PAGAMENTO DE ESTAGIÁRIOS (${competenciaLabel})\nQt. Estagiários: ${totalQt}\nTotal Bolsa + VT: ${formatarMoedaBRL(totalBolsaVt)}\nTotal Taxa CIEE: ${formatarMoedaBRL(totalCiee)}\nTotal Geral: ${formatarMoedaBRL(custoGlobal)}`,
+        textoSei: `MEMORANDO Nº ${numMemo}/${custom.anoDocumento} — ${memoAssunto.toUpperCase()}\nDe: ${memoDe} | Para: ${memoPara}\n\n${introCorpoPaisagem}\n\nQt. Estagiários: ${totalQt}\nTotal Bolsa + VT: ${formatarMoedaBRL(totalBolsaVt)}\nTotal Taxa CIEE: ${formatarMoedaBRL(totalCiee)}\nTotal Geral: ${formatarMoedaBRL(custoGlobal)}\n\n${custom.chefeRhNome}\n${custom.chefeRhCargo}${memoMatriculaAssinante ? ` — Mat. ${memoMatriculaAssinante}` : ''}`,
         paginas: doc.getNumberOfPages(),
       };
     }

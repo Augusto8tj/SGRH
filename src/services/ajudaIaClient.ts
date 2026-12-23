@@ -219,6 +219,7 @@ export async function enviarPerguntaAjudaSistema(params: {
       temperature: cfg.ollamaTemperatura,
       numCtx: cfg.ollamaNumCtx,
       keepAlive: cfg.ollamaKeepAlive,
+      usarStream: cfg.ollamaModoStream,
       token: lerTokenTunelOllamaLocal(),
       timeoutMs: 90_000,
     });

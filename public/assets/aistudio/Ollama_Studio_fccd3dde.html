@@ -1,0 +1,1183 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ollama Studio - Suporte Avancado & Multimodal</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    
+    <style>
+        :root {
+            --bg-canvas: #0A0C10;
+            --surface-panel: #0D1117;
+            --surface-card: #161B22;
+            --border-subtle: rgba(255, 255, 255, 0.08);
+            --border-focus: #6366f1;
+            --primary: #6366f1;
+            --primary-hover: #4f46e5;
+            --primary-glow: rgba(99, 102, 241, 0.35);
+            --text-main: #f1f5f9;
+            --text-secondary: #94a3b8;
+            --text-muted: #64748b;
+            --success: #10b981;
+            --success-glow: rgba(16, 185, 129, 0.4);
+            --success-bg: rgba(16, 185, 129, 0.1);
+            --error: #ef4444;
+            --error-bg: rgba(239, 68, 68, 0.1);
+            --warning: #f59e0b;
+            --warning-bg: rgba(245, 158, 11, 0.1);
+            --radius-lg: 16px;
+            --radius-md: 10px;
+            --radius-sm: 6px;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+            background-color: var(--bg-canvas);
+            color: var(--text-main);
+            line-height: 1.5;
+            padding: 24px 16px;
+            min-height: 100vh;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        .container {
+            max-width: 960px;
+            margin: 0 auto;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        /* Header */
+        .app-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 6px;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+
+        .header-title {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .brand-badge {
+            width: 40px;
+            height: 40px;
+            background: #6366f1;
+            color: white;
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            font-size: 1.25rem;
+            box-shadow: 0 0 16px var(--primary-glow);
+        }
+
+        .app-header h1 {
+            font-size: 1.35rem;
+            font-weight: 700;
+            color: #ffffff;
+            letter-spacing: -0.02em;
+        }
+
+        .app-header h1 span { color: #818cf8; }
+        .app-header p { font-size: 0.85rem; color: var(--text-muted); }
+
+        .badge-status {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 14px;
+            border-radius: 20px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            background: rgba(16, 185, 129, 0.1);
+            border: 1px solid rgba(16, 185, 129, 0.25);
+            color: #34d399;
+        }
+
+        .dot-indicator {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background-color: #64748b;
+        }
+        .dot-indicator.online { background-color: var(--success); box-shadow: 0 0 10px var(--success); }
+        .dot-indicator.offline { background-color: var(--error); box-shadow: 0 0 8px var(--error); }
+        .dot-indicator.loading { background-color: var(--warning); animation: pulse 1s infinite alternate; }
+
+        @keyframes pulse { from { opacity: 0.4; } to { opacity: 1; } }
+
+        /* Card */
+        .card {
+            background: var(--surface-panel);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-lg);
+            padding: 24px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+        }
+
+        .card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+            padding-bottom: 12px;
+            border-bottom: 1px solid var(--border-subtle);
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+
+        .card-title {
+            font-size: 1.05rem;
+            font-weight: 600;
+            color: #ffffff;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        /* Inputs & Grid */
+        .grid-2 {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 16px;
+        }
+
+        @media (min-width: 680px) {
+            .grid-2 { grid-template-columns: 1.8fr 1fr; }
+        }
+
+        .input-group {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .input-label {
+            font-size: 0.72rem;
+            font-weight: 700;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.15em;
+        }
+
+        .input-field, .select-field {
+            font-family: 'JetBrains Mono', monospace;
+            width: 100%;
+            padding: 10px 14px;
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            font-size: 0.9rem;
+            background: var(--surface-card);
+            color: var(--text-main);
+            transition: all 0.2s ease;
+        }
+
+        .select-field {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .input-field:focus, .select-field:focus {
+            outline: none;
+            border-color: var(--border-focus);
+            box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.25);
+        }
+
+        .helper-text { font-size: 0.78rem; color: var(--text-muted); }
+
+        /* Buttons */
+        .btn-row {
+            display: flex;
+            gap: 10px;
+            margin-top: 18px;
+            flex-wrap: wrap;
+        }
+
+        .btn {
+            font-family: inherit;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 10px 20px;
+            font-size: 0.88rem;
+            font-weight: 600;
+            border-radius: var(--radius-md);
+            cursor: pointer;
+            border: none;
+            transition: all 0.2s ease;
+        }
+
+        .btn-primary {
+            background-color: var(--primary);
+            color: white;
+            box-shadow: 0 0 16px var(--primary-glow);
+        }
+
+        .btn-primary:hover:not(:disabled) {
+            background-color: var(--primary-hover);
+            box-shadow: 0 0 20px rgba(99, 102, 241, 0.5);
+        }
+
+        .btn-secondary {
+            background-color: rgba(255, 255, 255, 0.05);
+            color: var(--text-secondary);
+            border: 1px solid var(--border-subtle);
+        }
+
+        .btn-secondary:hover:not(:disabled) {
+            background-color: rgba(255, 255, 255, 0.1);
+            color: var(--text-main);
+        }
+
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+        .alert-box {
+            padding: 14px 16px;
+            border-radius: var(--radius-md);
+            font-size: 0.88rem;
+            margin-top: 16px;
+            line-height: 1.5;
+        }
+
+        .alert-box.error { background: var(--error-bg); border: 1px solid rgba(239, 68, 68, 0.3); color: #fca5a5; }
+        .alert-box.success { background: var(--success-bg); border: 1px solid rgba(16, 185, 129, 0.3); color: #6ee7b7; }
+        .alert-box.warning { background: var(--warning-bg); border: 1px solid rgba(245, 158, 11, 0.3); color: #fcd34d; }
+
+        /* Toolbar & Controls */
+        .workplace-toolbar {
+            background: var(--surface-card);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            padding: 12px 16px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            margin-bottom: 16px;
+            flex-wrap: wrap;
+        }
+
+        .model-select-wrapper {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-grow: 1;
+        }
+
+        /* Chat UI */
+        .chat-box {
+            background: var(--bg-canvas);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            padding: 16px;
+            min-height: 260px;
+            max-height: 480px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .msg-bubble {
+            max-width: 85%;
+            padding: 12px 16px;
+            border-radius: 14px;
+            font-size: 0.92rem;
+            line-height: 1.5;
+            word-break: break-word;
+        }
+
+        .msg-bubble.user {
+            background: var(--primary);
+            color: white;
+            align-self: flex-end;
+            border-bottom-right-radius: 2px;
+            box-shadow: 0 0 15px rgba(99, 102, 241, 0.25);
+        }
+
+        .msg-bubble.ai {
+            background: var(--surface-card);
+            color: var(--text-main);
+            align-self: flex-start;
+            border-bottom-left-radius: 2px;
+            border: 1px solid var(--border-subtle);
+        }
+
+        .msg-bubble.system {
+            background: var(--surface-card);
+            color: var(--text-secondary);
+            align-self: center;
+            font-size: 0.8rem;
+            border-radius: 20px;
+            padding: 6px 14px;
+            border: 1px solid var(--border-subtle);
+        }
+
+        /* Deep Think / Thinking Accordion */
+        .think-accordion {
+            background: rgba(99, 102, 241, 0.05);
+            border: 1px solid rgba(99, 102, 241, 0.2);
+            border-radius: 8px;
+            padding: 10px 12px;
+            margin-bottom: 10px;
+            font-size: 0.85rem;
+        }
+
+        .think-accordion summary {
+            cursor: pointer;
+            font-weight: 600;
+            color: #818cf8;
+            user-select: none;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .think-content {
+            margin-top: 8px;
+            color: var(--text-secondary);
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.8rem;
+            white-space: pre-wrap;
+            border-left: 2px solid var(--primary);
+            padding-left: 10px;
+        }
+
+        /* File Preview Area */
+        .file-preview-container {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-top: 8px;
+        }
+
+        .file-badge {
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid var(--border-subtle);
+            border-radius: 6px;
+            padding: 4px 10px;
+            font-size: 0.78rem;
+            color: var(--text-secondary);
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .file-badge img {
+            width: 24px;
+            height: 24px;
+            border-radius: 4px;
+            object-fit: cover;
+        }
+
+        /* Metrics */
+        .metrics-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 12px;
+            margin: 18px 0;
+        }
+
+        @media (min-width: 640px) {
+            .metrics-grid { grid-template-columns: repeat(4, 1fr); }
+        }
+
+        .metric-card {
+            background: var(--surface-card);
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            padding: 14px;
+            text-align: center;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .metric-card.highlight {
+            background: rgba(99, 102, 241, 0.08);
+            border-color: rgba(99, 102, 241, 0.3);
+        }
+
+        .metric-val {
+            font-size: 1.4rem;
+            font-weight: 700;
+            color: #818cf8;
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        .metric-lbl {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.1em;
+            color: var(--text-muted);
+            font-weight: 700;
+        }
+
+        .code-log {
+            font-family: 'JetBrains Mono', monospace;
+            background: #080a0e;
+            color: #cbd5e1;
+            padding: 14px;
+            border-radius: var(--radius-md);
+            font-size: 0.82rem;
+            line-height: 1.6;
+            width: 100%;
+            resize: vertical;
+            border: 1px solid var(--border-subtle);
+        }
+
+        .details-accordion {
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            padding: 10px 14px;
+            margin-top: 14px;
+            background: rgba(255, 255, 255, 0.02);
+        }
+
+        .details-accordion summary {
+            cursor: pointer;
+            font-size: 0.85rem;
+            font-weight: 600;
+            color: var(--text-secondary);
+            user-select: none;
+        }
+
+        .hidden { display: none !important; }
+
+        .tag-badge {
+            display: inline-block;
+            background: rgba(99, 102, 241, 0.15);
+            color: #a5b4fc;
+            padding: 3px 10px;
+            border-radius: 4px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            border: 1px solid rgba(99, 102, 241, 0.3);
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <header class="app-header">
+        <div class="header-title">
+            <div class="brand-badge">🦙</div>
+            <div>
+                <h1>Ollama<span>Studio Pro</span></h1>
+                <p>Suporte Multimodal, Deep Think & Permanência em VRAM</p>
+            </div>
+        </div>
+        <div class="badge-status">
+            <div id="statusDot" class="dot-indicator"></div>
+            <span id="statusLabel">Aguardando Conexão</span>
+        </div>
+    </header>
+
+    <!-- CARD 1: GATEWAY & CONFIGURAÇÕES DE MEMÓRIA -->
+    <section class="card" id="cardConexao">
+        <div class="card-header">
+            <div class="card-title">
+                <span>🌐</span> Servidor Gateway & Ajustes de VRAM
+            </div>
+            <span class="tag-badge">Ollama Multimodal API</span>
+        </div>
+
+        <div class="grid-2">
+            <div class="input-group">
+                <label class="input-label" for="serverUrl">URL do Servidor Gateway</label>
+                <input class="input-field" type="text" id="serverUrl" value="https://boxlike-barrack-silencer.ngrok-free.dev" placeholder="https://seu-tunnel.ngrok-free.dev">
+            </div>
+
+            <div class="input-group">
+                <label class="input-label" for="apiKey">API Key / Token Secreto</label>
+                <input class="input-field" type="password" id="apiKey" value="augusto123" placeholder="Sua chave secreta" autocomplete="off">
+            </div>
+        </div>
+
+        <!-- PAINEL DE AQUECIMENTO (KEEP ALIVE) E TEMPERATURA -->
+        <div class="grid-2" style="margin-top: 14px;">
+            <div class="input-group">
+                <label class="input-label" for="keepAliveSelect">Permanência em VRAM (Keep-Alive)</label>
+                <select id="keepAliveSelect" class="select-field">
+                    <option value="5m">5 minutos (Padrão)</option>
+                    <option value="-1">Aquecido Indefinidamente (Servidor Sempre Pronto)</option>
+                    <option value="30m">30 minutos</option>
+                    <option value="0">Descarregar da VRAM Imediatamente (Liberar Memória)</option>
+                </select>
+                <span class="helper-text">Evita o tempo de aquecimento/carregamento de pesos entre requisições.</span>
+            </div>
+
+            <div class="input-group">
+                <label class="input-label" for="tempInput">Temperatura: <span id="tempVal">0.7</span></label>
+                <input type="range" id="tempInput" min="0" max="1" step="0.1" value="0.7" style="margin-top: 10px;" oninput="document.getElementById('tempVal').textContent=this.value">
+                <span class="helper-text">Valores menores = respostas mais exatas; maiores = mais criativas.</span>
+            </div>
+        </div>
+
+        <div class="btn-row">
+            <button class="btn btn-primary" id="connectBtn" onclick="executarDiagnostico()">
+                <span>⚡</span> Conectar & Carregar Workspace
+            </button>
+            <button class="btn btn-secondary" onclick="limparCampos()">
+                <span>↺</span> Restaurar Padrões
+            </button>
+        </div>
+
+        <div id="feedbackBox" class="alert-box hidden" role="alert"></div>
+    </section>
+
+    <!-- CARD 2: WORKSPACE UNIFICADO COM SUPORTE A ARQUIVOS E DEEP THINK -->
+    <section class="card hidden" id="cardWorkspace">
+        <div class="card-header">
+            <div class="card-title">
+                <span>💬</span> Workspace de Interação Multimodal
+            </div>
+            <span id="totalModelosBadge" class="tag-badge">0 modelos sincronizados</span>
+        </div>
+
+        <!-- TOOLBAR INTEGRADA -->
+        <div class="workplace-toolbar">
+            <div class="model-select-wrapper">
+                <label class="input-label" for="modelSelect" style="white-space: nowrap;">Modelo Ativo:</label>
+                <select class="select-field" id="modelSelect"></select>
+            </div>
+            <div>
+                <span id="memoryBadge" class="tag-badge" style="background: rgba(16, 185, 129, 0.15); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.3);">Memória: 0 msgs</span>
+            </div>
+        </div>
+
+        <!-- SYSTEM PROMPT -->
+        <div class="input-group" style="margin-bottom: 16px;">
+            <label class="input-label" for="systemPromptInput">Instrução de Sistema (System Prompt)</label>
+            <textarea class="input-field" id="systemPromptInput" rows="2" placeholder="Ex: Você é um assistente especialista. Analise o contexto e os arquivos enviados atentamente."></textarea>
+        </div>
+
+        <!-- ÁREA DE CHAT -->
+        <div class="chat-box" id="chatBox">
+            <div class="msg-bubble system">Workspace pronto. Suporte ativado para análises de Imagens (Vision), Códigos/Textos e Modelos Deep Think.</div>
+        </div>
+
+        <!-- ANEXAR ARQUIVOS (MULTIMODAL) -->
+        <div class="input-group" style="margin-top: 14px;">
+            <label class="input-label" for="fileInput">Anexar Arquivos (Imagens para Vision, Arquivos .txt, .js, .py, .json, .csv)</label>
+            <input type="file" id="fileInput" multiple accept="image/*,.txt,.json,.js,.py,.md,.csv,.html,.css" class="input-field" style="padding: 6px;" onchange="processarArquivos()">
+            <div id="filePreview" class="file-preview-container"></div>
+        </div>
+
+        <!-- CAMPO DE PROMPT -->
+        <div class="input-group" style="margin-top: 10px;">
+            <label class="input-label" for="promptInput">Prompt de Comando</label>
+            <textarea class="input-field" id="promptInput" rows="3" placeholder="Digite sua pergunta ou instrução sobre os arquivos..."></textarea>
+            <span class="helper-text">Pressione <strong>Enter</strong> para enviar ou <strong>Shift + Enter</strong> para quebrar linha.</span>
+        </div>
+
+        <div class="btn-row">
+            <button class="btn btn-primary" id="sendBtn" onclick="enviarPrompt()">
+                <span>🚀</span> Enviar Prompt
+            </button>
+            <button class="btn btn-secondary" onclick="limparChat()">
+                <span>🗑️</span> Limpar Conversa & Anexos
+            </button>
+        </div>
+
+        <!-- TELEMETRIA DE PERFORMANCE -->
+        <div id="metricasArea" class="hidden" style="margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border-subtle);">
+            <div class="card-header" style="margin-bottom: 12px; border-bottom: none; padding-bottom: 0;">
+                <div class="card-title" style="font-size: 0.95rem;">
+                    <span>📊</span> Telemetria & Estatísticas da Última Resposta
+                </div>
+            </div>
+
+            <div class="metrics-grid">
+                <div class="metric-card highlight">
+                    <span class="metric-val" id="mVelocidade">-</span>
+                    <span class="metric-lbl">Velocidade (tok/s)</span>
+                </div>
+                <div class="metric-card">
+                    <span class="metric-val" id="mTotal">-</span>
+                    <span class="metric-lbl">Tempo Total Ollama</span>
+                </div>
+                <div class="metric-card">
+                    <span class="metric-val" id="mGeracao">-</span>
+                    <span class="metric-lbl">Geração Pura</span>
+                </div>
+                <div class="metric-card">
+                    <span class="metric-val" id="mTokens">-</span>
+                    <span class="metric-lbl">Tokens Criados</span>
+                </div>
+            </div>
+
+            <details class="details-accordion">
+                <summary>Visualizar Relatório Detalhado de Performance (Markdown & JSON)</summary>
+                <textarea id="relatorioPerformance" class="code-log" rows="12" readonly style="margin-top: 8px;"></textarea>
+                <div class="btn-row" style="margin-top: 8px;">
+                    <button class="btn btn-secondary" onclick="copiarTexto('relatorioPerformance')">📋 Copiar Relatório de Métricas</button>
+                </div>
+            </details>
+        </div>
+
+        <!-- LOG TÉCNICO DE CONEXÃO -->
+        <details class="details-accordion" id="diagDetails" style="margin-top: 20px;">
+            <summary>Exibir Log Técnico de Diagnóstico da Conexão</summary>
+            <textarea id="relatorioConexao" class="code-log" rows="8" readonly></textarea>
+            <div class="btn-row" style="margin-top: 8px;">
+                <button class="btn btn-secondary" onclick="copiarTexto('relatorioConexao')">📋 Copiar Log da Conexão</button>
+            </div>
+        </details>
+    </section>
+</div>
+
+<script>
+const CONFIG = { REQUEST_TIMEOUT: 120000 };
+
+/* ESTADO GLOBAL */
+let historicoConversa = [];
+let anexosImagensBase64 = [];
+let anexosTextoConteudo = '';
+
+function obterUrlBase() {
+    const el = document.getElementById('serverUrl');
+    const url = el ? el.value.trim() : '';
+    if (!url) throw new Error('Por favor, informe a URL do servidor.');
+    return url.replace(/\/+$/, '');
+}
+
+function obterHeaders(isPost = false) {
+    const el = document.getElementById('apiKey');
+    const key = el ? el.value.trim() : '';
+    if (!key) throw new Error('Por favor, informe a API Key.');
+    const authHeader = key.startsWith('Bearer ') ? key : `Bearer ${key}`;
+
+    const headers = {
+        'Authorization': authHeader,
+        'ngrok-skip-browser-warning': 'true'
+    };
+
+    if (isPost) {
+        headers['Content-Type'] = 'application/json';
+    }
+
+    return headers;
+}
+
+function formatarBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return 'Tamanho N/I';
+    return (bytes / (1024 ** 3)).toFixed(2) + ' GB';
+}
+
+function atualizarStatus(tipo, texto) {
+    const dot = document.getElementById('statusDot');
+    const lbl = document.getElementById('statusLabel');
+    if (!dot || !lbl) return;
+
+    dot.className = `dot-indicator ${tipo}`;
+    lbl.textContent = texto;
+}
+
+function atualizarBadgeMemoria() {
+    const badge = document.getElementById('memoryBadge');
+    if (badge) {
+        const count = historicoConversa.filter(m => m.role !== 'system').length;
+        badge.textContent = `Memória: ${count} msgs`;
+    }
+}
+
+function sincronizarSystemPrompt() {
+    const sysInput = document.getElementById('systemPromptInput');
+    const sysPrompt = sysInput ? sysInput.value.trim() : '';
+
+    if (sysPrompt) {
+        if (historicoConversa.length > 0 && historicoConversa[0].role === 'system') {
+            historicoConversa[0].content = sysPrompt;
+        } else {
+            historicoConversa.unshift({
+                role: 'system',
+                content: sysPrompt
+            });
+        }
+    } else {
+        if (historicoConversa.length > 0 && historicoConversa[0].role === 'system') {
+            historicoConversa.shift();
+        }
+    }
+}
+
+function mostrarFeedback(msg, tipo = 'error') {
+    const box = document.getElementById('feedbackBox');
+    if (!box) return;
+    box.className = `alert-box ${tipo}`;
+    box.innerHTML = msg;
+    box.classList.remove('hidden');
+}
+
+function esconderFeedback() {
+    const box = document.getElementById('feedbackBox');
+    if (box) box.classList.add('hidden');
+}
+
+/* PROCESSADOR DE DEEP THINK (<think> ... </think>) */
+function renderizarRespostaComDeepThink(texto) {
+    const thinkRegex = /<think>([\s\S]*?)<\/think>/i;
+    const match = texto.match(thinkRegex);
+
+    if (match) {
+        const thinkText = match[1].trim();
+        const mainContent = texto.replace(thinkRegex, '').trim();
+
+        return `
+            <details class="think-accordion" open>
+                <summary>🧠 Raciocínio Interno (Deep Think)</summary>
+                <div class="think-content">${escaparHTML(thinkText)}</div>
+            </details>
+            <div>${escaparHTML(mainContent)}</div>
+        `;
+    }
+
+    return `<div>${escaparHTML(texto)}</div>`;
+}
+
+function adicionarMensagemHTML(htmlContent, classe = 'ai') {
+    const chatBox = document.getElementById('chatBox');
+    if (!chatBox) return null;
+
+    const div = document.createElement('div');
+    div.className = `msg-bubble ${classe}`;
+    div.innerHTML = htmlContent;
+    chatBox.appendChild(div);
+    chatBox.scrollTop = chatBox.scrollHeight;
+    return div;
+}
+
+function adicionarMensagemTexto(texto, classe = 'ai') {
+    return adicionarMensagemHTML(`<div>${escaparHTML(texto)}</div>`, classe);
+}
+
+function escaparHTML(texto) {
+    const div = document.createElement('div');
+    div.textContent = String(texto ?? '');
+    return div.innerHTML;
+}
+
+/* PROCESSAMENTO DE ARQUIVOS E IMAGENS */
+async function processarArquivos() {
+    const fileInput = document.getElementById('fileInput');
+    const previewContainer = document.getElementById('filePreview');
+    previewContainer.innerHTML = '';
+    anexosImagensBase64 = [];
+    anexosTextoConteudo = '';
+
+    if (!fileInput.files || fileInput.files.length === 0) return;
+
+    for (const file of fileInput.files) {
+        if (file.type.startsWith('image/')) {
+            const base64 = await lerArquivoComoBase64(file);
+            // Ollama espera apenas a string base64 pura sem o prefixo data:image/...
+            const cleanBase64 = base64.split(',')[1];
+            anexosImagensBase64.push(cleanBase64);
+
+            const badge = document.createElement('div');
+            badge.className = 'file-badge';
+            badge.innerHTML = `<img src="${base64}" alt="preview"> ${escaparHTML(file.name)}`;
+            previewContainer.appendChild(badge);
+        } else {
+            const textContent = await lerArquivoComoTexto(file);
+            anexosTextoConteudo += `\n\n--- INÍCIO DO ARQUIVO: ${file.name} ---\n${textContent}\n--- FIM DO ARQUIVO: ${file.name} ---`;
+
+            const badge = document.createElement('div');
+            badge.className = 'file-badge';
+            badge.innerHTML = `📄 ${escaparHTML(file.name)}`;
+            previewContainer.appendChild(badge);
+        }
+    }
+}
+
+function lerArquivoComoBase64(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+    });
+}
+
+function lerArquivoComoTexto(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsText(file);
+    });
+}
+
+async function executarDiagnostico() {
+    let urlBase;
+    try {
+        urlBase = obterUrlBase();
+    } catch (e) {
+        alert(e.message);
+        return;
+    }
+
+    const connectBtn = document.getElementById('connectBtn');
+    const cardWorkspace = document.getElementById('cardWorkspace');
+    const modelSelect = document.getElementById('modelSelect');
+    const totalModelosBadge = document.getElementById('totalModelosBadge');
+    const relatorioConexao = document.getElementById('relatorioConexao');
+
+    esconderFeedback();
+    atualizarStatus('loading', 'Sincronizando...');
+    connectBtn.disabled = true;
+
+    const targetEndpoint = urlBase + '/api/tags';
+    const startTime = performance.now();
+    let endTime = 0;
+    let responseStatus = 0;
+    let statusText = '';
+    let responseBody = '';
+    let errorDetails = null;
+    let modelosEncontrados = [];
+    let isCorsIssue = false;
+
+    try {
+        const headers = obterHeaders(false);
+        const response = await fetch(targetEndpoint, {
+            method: 'GET',
+            headers: headers
+        });
+
+        endTime = performance.now();
+        responseStatus = response.status;
+        statusText = `HTTP ${response.status} ${response.statusText}`;
+
+        try {
+            responseBody = await response.text();
+        } catch {
+            responseBody = '[Não foi possível ler a resposta]';
+        }
+
+        if (responseBody) {
+            try {
+                const data = JSON.parse(responseBody);
+                if (Array.isArray(data.models)) {
+                    modelosEncontrados = data.models;
+                }
+            } catch {}
+        }
+    } catch (err) {
+        endTime = performance.now();
+        statusText = 'Falha de Conexão de Rede';
+        errorDetails = err.message;
+        if (err.message.includes('Failed to fetch') || err.message.includes('NetworkError')) {
+            isCorsIssue = true;
+        }
+    }
+
+    const duracao = Math.round(endTime - startTime);
+    connectBtn.disabled = false;
+
+    if (modelosEncontrados.length > 0) {
+        modelSelect.innerHTML = '';
+        modelosEncontrados.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+
+        modelosEncontrados.forEach(m => {
+            const opt = document.createElement('option');
+            const nome = m.name || 'Modelo sem nome';
+            const params = m.details?.parameter_size ? ` | ${m.details.parameter_size}` : '';
+            const quant = m.details?.quantization_level ? ` ${m.details.quantization_level}` : '';
+            const size = formatarBytes(m.size);
+
+            opt.value = nome;
+            opt.textContent = `${nome} (${size}${params}${quant})`;
+            modelSelect.appendChild(opt);
+        });
+
+        totalModelosBadge.textContent = `${modelosEncontrados.length} modelo(s) pronto(s)`;
+        cardWorkspace.classList.remove('hidden');
+        atualizarStatus('online', `Online (${duracao}ms)`);
+        mostrarFeedback(`<strong>✓ Servidor Conectado!</strong> ${modelosEncontrados.length} modelo(s) sincronizado(s) no seletor do Workspace.`, 'success');
+    } else {
+        if (errorDetails) {
+            atualizarStatus('offline', 'Falha na conexão');
+            let orientacao = `<strong>⚠️ Falha de Conexão com o Gateway:</strong><br>${escaparHTML(errorDetails)}`;
+            if (isCorsIssue) {
+                orientacao += `<br><br><small>Verifique se o Ngrok/Caddy está rodando e se a URL é https://.</small>`;
+            }
+            mostrarFeedback(orientacao, 'error');
+        } else {
+            atualizarStatus('offline', `Status HTTP ${responseStatus}`);
+            mostrarFeedback(`<strong>Aviso:</strong> O servidor respondeu HTTP ${responseStatus}, mas a chave <code>models[]</code> veio vazia.`, 'warning');
+        }
+    }
+
+    let respFormatada = '(sem resposta)';
+    try {
+        respFormatada = JSON.stringify(JSON.parse(responseBody), null, 2);
+    } catch {
+        respFormatada = responseBody;
+    }
+
+    relatorioConexao.value = `### DIAGNÓSTICO DE CONEXÃO OLLAMA
+Data/Hora: ${new Date().toLocaleString('pt-BR')}
+Endpoint: ${targetEndpoint}
+Método: GET
+Latência: ${duracao} ms
+Status: ${statusText}
+Erro Detectado: ${errorDetails || 'Nenhum'}
+Modelos Carregados: ${modelosEncontrados.length}
+
+=== RESPOSTA DO SERVIDOR ===
+${respFormatada}`;
+}
+
+async function enviarPrompt() {
+    const promptInput = document.getElementById('promptInput');
+    const promptText = promptInput.value.trim();
+    const modelSelect = document.getElementById('modelSelect');
+    const modelo = modelSelect ? modelSelect.value : '';
+    const sendBtn = document.getElementById('sendBtn');
+    const keepAliveVal = document.getElementById('keepAliveSelect').value;
+    const tempVal = parseFloat(document.getElementById('tempInput').value);
+
+    if (!promptText && !anexosTextoConteudo && anexosImagensBase64.length === 0) {
+        alert('Por favor, digite uma mensagem ou anexe arquivos.');
+        promptInput.focus();
+        return;
+    }
+
+    if (!modelo) {
+        alert('Nenhum modelo foi selecionado.');
+        return;
+    }
+
+    let targetEndpoint;
+    let headers;
+    try {
+        targetEndpoint = obterUrlBase() + '/api/chat';
+        headers = obterHeaders(true);
+    } catch (e) {
+        alert(e.message);
+        return;
+    }
+
+    sincronizarSystemPrompt();
+
+    // Concatena texto de arquivos anexados ao prompt
+    const promptFinal = promptText + (anexosTextoConteudo ? `\n\n[ARQUIVOS ANEXADOS]${anexosTextoConteudo}` : '');
+
+    // Cria o objeto de mensagem
+    const userMessageObj = {
+        role: 'user',
+        content: promptFinal
+    };
+
+    // Se houver imagens base64, anexa ao array images
+    if (anexosImagensBase64.length > 0) {
+        userMessageObj.images = [...anexosImagensBase64];
+    }
+
+    historicoConversa.push(userMessageObj);
+
+    adicionarMensagemTexto(promptText + (anexosTextoConteudo ? ' [Com arquivos anexados]' : ''), 'user');
+    atualizarBadgeMemoria();
+
+    // Limpa campos de input de arquivo
+    promptInput.value = '';
+    document.getElementById('fileInput').value = '';
+    document.getElementById('filePreview').innerHTML = '';
+    anexosImagensBase64 = [];
+    anexosTextoConteudo = '';
+
+    sendBtn.disabled = true;
+    sendBtn.innerHTML = '<span>⏳</span> Processando...';
+
+    const loadingMsg = adicionarMensagemTexto(`Ollama (${modelo}) está processando...`, 'system');
+    const inicioBrowser = performance.now();
+
+    try {
+        // Trata o parâmetro keep_alive
+        const keepAliveParam = keepAliveVal === "-1" ? -1 : keepAliveVal;
+
+        const payload = {
+            model: modelo,
+            messages: historicoConversa,
+            stream: false,
+            keep_alive: keepAliveParam,
+            options: {
+                temperature: tempVal
+            }
+        };
+
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), CONFIG.REQUEST_TIMEOUT);
+
+        const response = await fetch(targetEndpoint, {
+            method: 'POST',
+            headers: headers,
+            body: JSON.stringify(payload),
+            signal: controller.signal
+        });
+
+        clearTimeout(timeoutId);
+        const responseText = await response.text();
+        let data = null;
+
+        try {
+            data = responseText ? JSON.parse(responseText) : null;
+        } catch {
+            throw new Error('Formato de resposta inválido (não-JSON).');
+        }
+
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}: ${data?.error || responseText || response.statusText}`);
+        }
+
+        loadingMsg.remove();
+
+        const respostaTexto = data?.message?.content || '(Resposta vazia)';
+
+        // Salva a resposta no histórico da conversa
+        historicoConversa.push({
+            role: 'assistant',
+            content: respostaTexto
+        });
+
+        // Exibe a resposta renderizando o Deep Think (<think>) se existir
+        adicionarMensagemHTML(renderizarRespostaComDeepThink(respostaTexto), 'ai');
+        atualizarBadgeMemoria();
+
+        /* TELEMETRIA */
+        const totalDuration = Number(data?.total_duration);
+        const loadDuration = Number(data?.load_duration);
+        const promptEvalDuration = Number(data?.prompt_eval_duration);
+        const evalDuration = Number(data?.eval_duration);
+        const promptEvalCount = Number(data?.prompt_eval_count);
+        const evalCount = Number(data?.eval_count);
+
+        const totalTimeMs = Number.isFinite(totalDuration) ? totalDuration / 1e6 : NaN;
+        const loadTimeMs = Number.isFinite(loadDuration) ? loadDuration / 1e6 : NaN;
+        const promptEvalTimeMs = Number.isFinite(promptEvalDuration) ? promptEvalDuration / 1e6 : NaN;
+        const evalTimeMs = Number.isFinite(evalDuration) ? evalDuration / 1e6 : NaN;
+
+        const tokensPorSegundo = (Number.isFinite(evalCount) && Number.isFinite(evalTimeMs) && evalTimeMs > 0)
+            ? evalCount / (evalTimeMs / 1000)
+            : NaN;
+
+        const browserTimeMs = Math.round(performance.now() - inicioBrowser);
+
+        document.getElementById('mVelocidade').textContent = Number.isFinite(tokensPorSegundo) ? tokensPorSegundo.toFixed(1) : 'N/D';
+        document.getElementById('mTotal').textContent = Number.isFinite(totalTimeMs) ? (totalTimeMs / 1000).toFixed(2) + 's' : 'N/D';
+        document.getElementById('mGeracao').textContent = Number.isFinite(evalTimeMs) ? (evalTimeMs / 1000).toFixed(2) + 's' : 'N/D';
+        document.getElementById('mTokens').textContent = Number.isFinite(evalCount) ? evalCount : 'N/D';
+
+        document.getElementById('metricasArea').classList.remove('hidden');
+
+        const relatorioPerf = document.getElementById('relatorioPerformance');
+        relatorioPerf.value = `### TELEMETRIA DE PERFORMANCE DA LLM (MULTIMODAL & ADVANCED)
+- Modelo Escolhido: ${modelo}
+- Data/Hora: ${new Date().toLocaleString('pt-BR')}
+- Keep-Alive (VRAM): ${keepAliveVal}
+- Temperatura: ${tempVal}
+- Mensagens no Contexto: ${historicoConversa.filter(m => m.role !== 'system').length}
+- System Prompt Ativo: ${historicoConversa.some(m => m.role === 'system') ? 'Sim' : 'Não'}
+- Tempo no Navegador: ${browserTimeMs} ms
+
+### TEMPOS DO OLLAMA
+- Tempo Total: ${Number.isFinite(totalTimeMs) ? (totalTimeMs / 1000).toFixed(3) + ' s' : 'N/D'}
+- Carregamento de Pesos: ${Number.isFinite(loadTimeMs) ? (loadTimeMs / 1000).toFixed(3) + ' s' : 'N/D'}
+- Avaliação do Prompt (Contexto): ${Number.isFinite(promptEvalTimeMs) ? (promptEvalTimeMs / 1000).toFixed(3) + ' s' : 'N/D'}
+- Geração da Resposta: ${Number.isFinite(evalTimeMs) ? (evalTimeMs / 1000).toFixed(3) + ' s' : 'N/D'}
+
+### TOKENS E TAXA DE TRANSFERÊNCIA
+- Tokens do Prompt/Contexto: ${Number.isFinite(promptEvalCount) ? promptEvalCount : 'N/D'}
+- Tokens Gerados: ${Number.isFinite(evalCount) ? evalCount : 'N/D'}
+- Throughput: ${Number.isFinite(tokensPorSegundo) ? tokensPorSegundo.toFixed(2) : 'N/D'} tokens/s
+
+### RESPOSTA BRUTA JSON
+${JSON.stringify(data, null, 2)}`;
+
+    } catch (err) {
+        loadingMsg.remove();
+        historicoConversa.pop();
+        atualizarBadgeMemoria();
+        adicionarMensagemTexto(`Erro na requisição: ${err.message}`, 'error');
+    }
+
+    sendBtn.disabled = false;
+    sendBtn.innerHTML = '<span>🚀</span> Enviar Prompt';
+}
+
+function limparChat() {
+    historicoConversa = [];
+    anexosImagensBase64 = [];
+    anexosTextoConteudo = '';
+    sincronizarSystemPrompt();
+    atualizarBadgeMemoria();
+
+    document.getElementById('fileInput').value = '';
+    document.getElementById('filePreview').innerHTML = '';
+
+    const chatBox = document.getElementById('chatBox');
+    chatBox.innerHTML = '<div class="msg-bubble system">Conversa, memória e anexos limpos. O modelo selecionado e o System Prompt continuam prontos.</div>';
+    document.getElementById('metricasArea').classList.add('hidden');
+}
+
+function limparCampos() {
+    document.getElementById('serverUrl').value = 'https://boxlike-barrack-silencer.ngrok-free.dev';
+    document.getElementById('apiKey').value = 'augusto123';
+    document.getElementById('systemPromptInput').value = '';
+    document.getElementById('keepAliveSelect').value = '5m';
+    document.getElementById('tempInput').value = 0.7;
+    document.getElementById('tempVal').textContent = '0.7';
+    esconderFeedback();
+    atualizarStatus('', 'Aguardando Conexão');
+}
+
+async function copiarTexto(id) {
+    const textarea = document.getElementById(id);
+    if (!textarea || !textarea.value) {
+        alert('Não há conteúdo para copiar.');
+        return;
+    }
+    try {
+        await navigator.clipboard.writeText(textarea.value);
+        alert('Copiado com sucesso para a área de transferência!');
+    } catch {
+        textarea.select();
+        document.execCommand('copy');
+        alert('Copiado para a área de transferência!');
+    }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const promptInput = document.getElementById('promptInput');
+
+    if (promptInput) {
+        promptInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                enviarPrompt();
+            }
+        });
+    }
+});
+</script>
+</body>
+</html>

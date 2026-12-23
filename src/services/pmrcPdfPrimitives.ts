@@ -105,6 +105,17 @@ export interface CentralDocumentosIntent {
   seiNup?: string;
   secretaria?: string;
   numeroDocumento?: string;
+  anoDocumento?: number;
+  dataEmissaoIso?: string;
+  chefeRhNome?: string;
+  chefeRhCargo?: string;
+  chefeRhMatricula?: string;
+  mascararCpfLgpd?: boolean;
+  layoutMemoFopag?: 'cartoes_oficiais' | 'tabela_paisagem';
+  memoFopagDe?: string;
+  memoFopagPara?: string;
+  memoFopagAssunto?: string;
+  memoFopagIntroducao?: string;
   origemLabel?: string;
   nonce?: number;
 }
@@ -138,6 +149,7 @@ export interface PmrcFormCustomFields {
   prefeitoMatricula: string;
   chefeRhNome: string;
   chefeRhCargo: string;
+  chefeRhMatricula: string;
   secretarioAdmNome: string;
   secretarioAdmCargo: string;
   comissaoPortaria: string;
@@ -161,8 +173,12 @@ export interface PmrcFormCustomFields {
   assinanteContaNome: string;
   assinanteContaMatricula: string;
   assinanteContaCargo: string;
-  // Layout do Memorando FoPag Estagiários
+  // Layout e textos personalizáveis do Memorando FoPag Estagiários
   layoutMemoFopag: 'cartoes_oficiais' | 'tabela_paisagem';
+  memoFopagDe: string;
+  memoFopagPara: string;
+  memoFopagAssunto: string;
+  memoFopagIntroducao: string;
   // Carta de Apresentação & Formulário CIEE (Estágios)
   estagioCargaHorariaSemanal: number;
   estagioCargaHorariaDiaria: string;
@@ -845,6 +861,7 @@ export function criarCamposPadraoPmrc(
     prefeitoMatricula: 'Mat. 33/721',
     chefeRhNome: assinantes?.assinanteDiretorNome || 'Augusto Lourenço da Silva Junior',
     chefeRhCargo: assinantes?.assinanteDiretorCargo || 'Chefe da Divisão de Recursos Humanos',
+    chefeRhMatricula: assinantes?.assinanteDiretorMatricula || '',
     secretarioAdmNome:
       assinantes?.assinanteSecretarioNome || DADOS_INSTITUCIONAIS_PADRAO.assinanteSecretarioNome,
     secretarioAdmCargo:
@@ -871,6 +888,10 @@ export function criarCamposPadraoPmrc(
       assinantes?.assinanteDiretorCargo ||
       'Diretora de Treinamento e Desenvolvimento de Recursos Humanos',
     layoutMemoFopag: 'cartoes_oficiais',
+    memoFopagDe: 'Departamento de Recursos Humanos',
+    memoFopagPara: 'Departamento Pessoal',
+    memoFopagAssunto: '',
+    memoFopagIntroducao: '',
     estagioCargaHorariaSemanal: 20,
     estagioCargaHorariaDiaria: '4 Horas',
     estagioDataInicioIso: '',

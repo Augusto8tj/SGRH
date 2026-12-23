@@ -54,13 +54,37 @@ const PLACEHOLDER_KEYS = new Set([
   'test',
 ]);
 
+export function isLikelyApiKey(value: string): boolean {
+  const lower = value.trim().toLowerCase();
+  if (!lower) return false;
+  return (
+    lower.startsWith('nvapi-') ||
+    lower.startsWith('sk-') ||
+    lower.startsWith('aiza') ||
+    lower.startsWith('ghp_') ||
+    lower.startsWith('bearer ') ||
+    lower.includes('nvapi-')
+  );
+}
+
+export function sanitizeNvidiaModelId(raw?: string | null): string {
+  const candidate = (raw || '').trim();
+  if (!candidate || isLikelyApiKey(candidate)) {
+    return DEFAULT_NVIDIA_MODEL;
+  }
+  if (!/^[a-zA-Z0-9._:/-]{3,120}$/.test(candidate)) {
+    return DEFAULT_NVIDIA_MODEL;
+  }
+  return candidate;
+}
+
 export function getNvidiaConfig(): {
   apiKey: string;
   model: string;
   baseUrl: string;
 } {
   const apiKey = (process.env.NVIDIA_API_KEY || '').trim();
-  const model = (process.env.NVIDIA_MODEL || DEFAULT_NVIDIA_MODEL).trim() || DEFAULT_NVIDIA_MODEL;
+  const model = sanitizeNvidiaModelId(process.env.NVIDIA_MODEL);
   const baseUrl = (process.env.NVIDIA_BASE_URL || DEFAULT_NVIDIA_BASE_URL)
     .trim()
     .replace(/\/+$/, '');
@@ -102,7 +126,9 @@ export async function callNvidiaNimChat(
   }
 
   const { apiKey, model: defaultModel, baseUrl } = getNvidiaConfig();
-  const model = (params.modelOverride || defaultModel).trim();
+  const model = params.modelOverride
+    ? sanitizeNvidiaModelId(params.modelOverride)
+    : defaultModel;
   const endpoint = `${baseUrl}/chat/completions`;
   const timeoutMs = params.timeoutMs ?? 60_000;
 

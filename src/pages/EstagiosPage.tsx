@@ -3626,11 +3626,13 @@ export function EstagiosPage({
         estagiarios={estagiarios}
         tutores={tutores}
         configs={configs}
+        perfil={perfil}
         onClose={() => setModalMemorandoAberto(false)}
         onNotify={onNotify}
         onFolhaAtualizada={recarregarFolhaAtual}
         onEnviarDocsPmrc={(draft) => setPmrcDraft(draft)}
         onExportarZipTransparencia={handleExportarTransparenciaZip}
+        onAbrirCentralDocumentos={onAbrirCentralDocumentos}
         exportandoZip={exportandoZip}
       />
 

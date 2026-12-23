@@ -1173,6 +1173,7 @@ export async function consultarParecerIAConvocacao(params: {
       temperature: Math.min(0.25, cfgIA.ollamaTemperatura),
       numCtx: cfgIA.ollamaNumCtx,
       keepAlive: cfgIA.ollamaKeepAlive,
+      usarStream: cfgIA.ollamaModoStream,
       token: lerTokenTunelOllamaLocal(),
       timeoutMs: 60_000,
     });
@@ -3407,6 +3408,7 @@ export async function consultarParecerIaLoteProcesso(params: {
         temperature: Math.min(0.25, cfgIA.ollamaTemperatura),
         numCtx: cfgIA.ollamaNumCtx,
         keepAlive: cfgIA.ollamaKeepAlive,
+        usarStream: cfgIA.ollamaModoStream,
         token: lerTokenTunelOllamaLocal(),
         timeoutMs: 45_000,
       });

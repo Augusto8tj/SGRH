@@ -30,7 +30,11 @@ const app = express();
 app.disable('x-powered-by');
 const defaultJsonParser = express.json({ limit: '1mb' });
 app.use((req, res, next) => {
-  if (req.path === '/api/integracao/enviar-docs-pmrc' || req.path === '/api/ask-ai') {
+  if (
+    req.path === '/api/integracao/enviar-docs-pmrc' ||
+    req.path === '/api/ask-ai' ||
+    req.path === '/api/ai/ollama-proxy'
+  ) {
     next();
     return;
   }
@@ -1121,11 +1125,150 @@ function resolverModeloGeminiPermitido(raw?: unknown, fallback = 'gemini-helium'
 function resolverModeloNvidiaPermitido(raw?: unknown): string | undefined {
   const candidate = typeof raw === 'string' ? raw.trim() : '';
   if (!candidate) return undefined;
+  const lower = candidate.toLowerCase();
+  if (
+    lower.startsWith('nvapi-') ||
+    lower.includes('nvapi-') ||
+    lower.startsWith('sk-') ||
+    lower.startsWith('aiza') ||
+    lower.startsWith('bearer ')
+  ) {
+    return undefined;
+  }
   if (/^[a-zA-Z0-9._:/-]{3,120}$/.test(candidate)) {
     return candidate;
   }
   return undefined;
 }
+
+const OLLAMA_PROXY_ALLOWED_PATHS = new Set([
+  '/api/tags',
+  '/api/ps',
+  '/api/chat',
+  '/api/generate',
+  '/v1/models',
+  '/v1/chat/completions',
+]);
+
+function validarDestinoOllamaProxyHttps(baseUrlRaw: string, pathRaw: string): URL | null {
+  if (!OLLAMA_PROXY_ALLOWED_PATHS.has(pathRaw)) return null;
+  let parsedBase: URL;
+  try {
+    parsedBase = new URL(baseUrlRaw.trim().replace(/\/+$/, ''));
+  } catch {
+    return null;
+  }
+  if (parsedBase.protocol !== 'https:') return null;
+  if (parsedBase.username || parsedBase.password) return null;
+
+  const host = parsedBase.hostname.toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal' ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    /^fc[0-9a-f]{2}:/i.test(host) ||
+    /^fd[0-9a-f]{2}:/i.test(host) ||
+    /^fe80:/i.test(host)
+  ) {
+    return null;
+  }
+
+  const basePathClean = parsedBase.pathname.replace(/\/+$/, '');
+  const finalPath =
+    basePathClean.endsWith('/v1') && pathRaw.startsWith('/v1/')
+      ? `${basePathClean}${pathRaw.slice(3)}`
+      : `${basePathClean}${pathRaw}`;
+
+  return new URL(finalPath, `${parsedBase.protocol}//${parsedBase.host}`);
+}
+
+// Proxy autenticado e restrito a HTTPS público para gateways Ollama remotos (ngrok/Caddy/Cloudflare)
+// Evita bloqueio de CORS no navegador sem permitir acesso a endereços internos (SSRF)
+app.post(
+  '/api/ai/ollama-proxy',
+  express.json({ limit: '6mb' }),
+  async (req: Request, res: Response) => {
+    const sess = await exigirSessaoGasServidor(req, res, {
+      mensagemErro: 'Autenticação necessária para usar o gateway Ollama.',
+      jsonSuccessField: true,
+    });
+    if (!sess) return;
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : '';
+    const apiPath = typeof body.path === 'string' ? body.path.trim() : '';
+    const method = body.method === 'POST' ? 'POST' : 'GET';
+    const tokenRaw = typeof body.token === 'string' ? body.token.trim() : '';
+    const payload = body.payload;
+
+    const destino = validarDestinoOllamaProxyHttps(baseUrl, apiPath);
+    if (!destino) {
+      res.status(400).json({
+        success: false,
+        error:
+          'Endereço inválido para o proxy remoto. Use um túnel HTTPS público válido (ex.: ngrok ou Cloudflare Tunnel). Para http://localhost:11434 a conexão é direta pelo navegador.',
+      });
+      return;
+    }
+
+    const headers: Record<string, string> = {
+      'ngrok-skip-browser-warning': 'true',
+      Accept: 'application/json',
+    };
+    if (tokenRaw) {
+      headers.Authorization = tokenRaw.toLowerCase().startsWith('bearer ')
+        ? tokenRaw
+        : `Bearer ${tokenRaw}`;
+    }
+    if (method === 'POST') {
+      headers['Content-Type'] = 'application/json';
+    }
+
+    const timeoutMs = apiPath === '/api/chat' || apiPath === '/v1/chat/completions' ? 120_000 : 15_000;
+    const inicio = Date.now();
+    try {
+      const upstream = await fetch(destino.toString(), {
+        method,
+        headers,
+        body: method === 'POST' ? JSON.stringify(payload ?? {}) : undefined,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const text = await upstream.text();
+      let parsed: unknown = null;
+      try {
+        parsed = text ? JSON.parse(text) : null;
+      } catch {
+        parsed = null;
+      }
+
+      res.status(200).json({
+        success: upstream.ok,
+        status: upstream.status,
+        statusText: upstream.statusText,
+        latenciaMs: Date.now() - inicio,
+        data: parsed,
+        rawText: parsed ? undefined : text.slice(0, 2000),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Falha de comunicação com o gateway Ollama.';
+      res.status(502).json({
+        success: false,
+        status: 502,
+        latenciaMs: Date.now() - inicio,
+        error: `Gateway Ollama inacessível (${msg}). Verifique se o túnel HTTPS e o Ollama estão ativos.`,
+      });
+    }
+  }
+);
 
 function extrairTextoInteraction(interaction: unknown): string {
   const obj = interaction as {

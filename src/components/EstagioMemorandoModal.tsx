@@ -5,11 +5,16 @@ import {
   BookmarkCheck,
   CheckCircle2,
   Copy,
+  ExternalLink,
   FileJson,
   FileText,
   Loader2,
+  RotateCcw,
+  Save,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
+  UserCheck,
   X,
 } from 'lucide-react';
 import type {
@@ -18,7 +23,9 @@ import type {
   FolhaEstagio,
   LancamentoFolhaEstagio,
   TutorEstagio,
+  UsuarioPerfil,
 } from '../types/database.ts';
+import { getCurrentUser } from '../services/gasApi.ts';
 import {
   atualizarMetadadosFolhaEstagio,
   emitirDocumentoComVinculoCandidato,
@@ -31,6 +38,7 @@ import {
 import { gerarDocumentoPmrc } from '../services/pmrcFormsCatalog.ts';
 import {
   criarCamposPadraoPmrc,
+  type CentralDocumentosIntent,
   type PmrcGeneratedDoc,
 } from '../services/pmrcPdfPrimitives.ts';
 import { copiarHtmlParaSEI } from '../services/documentEngine.ts';
@@ -49,12 +57,35 @@ interface EstagioMemorandoModalProps {
   estagiarios: Estagiario[];
   tutores: TutorEstagio[];
   configs: Record<string, ConfiguracaoRH>;
+  perfil?: UsuarioPerfil | null;
   onClose: () => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
   onFolhaAtualizada: () => Promise<void>;
   onEnviarDocsPmrc: (draft: PmrcBridgeDraftInput) => void;
   onExportarZipTransparencia: () => Promise<void>;
+  onAbrirCentralDocumentos?: (intent: CentralDocumentosIntent) => void;
   exportandoZip: boolean;
+}
+
+const STORAGE_MEMO_FOPAG_MODELO_KEY = 'sgrh_memo_fopag_modelo_local_v1';
+
+interface ModeloMemoFopagSalvo {
+  layoutMemoFopag?: 'cartoes_oficiais' | 'tabela_paisagem';
+  memoFopagDe?: string;
+  memoFopagPara?: string;
+  memoFopagAssunto?: string;
+  memoFopagIntroducao?: string;
+}
+
+function lerModeloMemoLocal(): ModeloMemoFopagSalvo | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_MEMO_FOPAG_MODELO_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as ModeloMemoFopagSalvo;
+  } catch {
+    return null;
+  }
 }
 
 const NOMES_MESES = [
@@ -72,6 +103,19 @@ const NOMES_MESES = [
   'Dezembro',
 ];
 
+function montarCargoUsuarioLogado(user: UsuarioPerfil, cargoPadrao: string): string {
+  const funcao = user.funcaoGratificada?.trim();
+  const cargo = user.cargo?.trim();
+  const depto = user.departamento?.trim();
+  if (funcao && cargo && funcao.toLowerCase() !== cargo.toLowerCase()) {
+    return `${funcao} (${cargo})`;
+  }
+  if (funcao) return funcao;
+  if (cargo) return depto ? `${cargo} — ${depto}` : cargo;
+  if (depto) return `Responsável — ${depto}`;
+  return cargoPadrao;
+}
+
 export function EstagioMemorandoModal({
   aberto,
   folha,
@@ -79,20 +123,36 @@ export function EstagioMemorandoModal({
   estagiarios,
   tutores,
   configs,
+  perfil,
   onClose,
   onNotify,
   onFolhaAtualizada,
   onEnviarDocsPmrc,
   onExportarZipTransparencia,
+  onAbrirCentralDocumentos,
   exportandoZip,
 }: EstagioMemorandoModalProps) {
+  const usuarioLogado = perfil ?? getCurrentUser();
+
   const [numeroMemorando, setNumeroMemorando] = useState('');
   const [anoDocumento, setAnoDocumento] = useState(new Date().getFullYear());
   const [seiNup, setSeiNup] = useState('');
   const [dataEmissaoIso, setDataEmissaoIso] = useState(hojeISO());
+  const [modoAssinante, setModoAssinante] = useState<'logado' | 'padrao'>('logado');
   const [chefeRhNome, setChefeRhNome] = useState('');
   const [chefeRhCargo, setChefeRhCargo] = useState('');
+  const [chefeRhMatricula, setChefeRhMatricula] = useState('');
   const [mascararCpfLgpd, setMascararCpfLgpd] = useState(true);
+
+  // Personalização do Modelo do Memorando
+  const [layoutMemoFopag, setLayoutMemoFopag] = useState<'cartoes_oficiais' | 'tabela_paisagem'>(
+    'cartoes_oficiais'
+  );
+  const [filtroSecretaria, setFiltroSecretaria] = useState('');
+  const [memoFopagDe, setMemoFopagDe] = useState('Departamento de Recursos Humanos');
+  const [memoFopagPara, setMemoFopagPara] = useState('Departamento Pessoal');
+  const [memoFopagAssunto, setMemoFopagAssunto] = useState('');
+  const [memoFopagIntroducao, setMemoFopagIntroducao] = useState('');
 
   const [docGerado, setDocGerado] = useState<PmrcGeneratedDoc | null>(null);
   const [gerandoPdf, setGerandoPdf] = useState(false);
@@ -102,26 +162,113 @@ export function EstagioMemorandoModal({
   const [exportandoJson, setExportandoJson] = useState(false);
   const [expandido, setExpandido] = useState(false);
 
-  // Inicializa campos ao abrir o modal
+  const secretariasDisponiveis = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of lancamentos) {
+      if (!l.foraDaFolha && l.secretaria?.trim()) {
+        set.add(l.secretaria.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [lancamentos]);
+
+  // Inicializa campos ao abrir o modal (preenchendo Assinante com o usuário logado!)
   useEffect(() => {
     if (!aberto || !folha) return;
     const padrao = criarCamposPadraoPmrc(configs);
+    const salvoLocal = lerModeloMemoLocal();
+
     setNumeroMemorando(folha.numeroMemorando || '');
     setAnoDocumento(folha.ano || padrao.anoDocumento);
     setSeiNup(folha.seiNup || '');
     setDataEmissaoIso(hojeISO());
-    setChefeRhNome(padrao.chefeRhNome);
-    setChefeRhCargo(padrao.chefeRhCargo);
+
+    if (usuarioLogado?.nome?.trim()) {
+      setModoAssinante('logado');
+      setChefeRhNome(usuarioLogado.nome.trim());
+      setChefeRhCargo(montarCargoUsuarioLogado(usuarioLogado, padrao.chefeRhCargo));
+      setChefeRhMatricula(usuarioLogado.matricula?.trim() || '');
+    } else {
+      setModoAssinante('padrao');
+      setChefeRhNome(padrao.chefeRhNome);
+      setChefeRhCargo(padrao.chefeRhCargo);
+      setChefeRhMatricula(padrao.chefeRhMatricula);
+    }
+
     setMascararCpfLgpd(true);
+    setLayoutMemoFopag(salvoLocal?.layoutMemoFopag || padrao.layoutMemoFopag);
+    setFiltroSecretaria('');
+    setMemoFopagDe(salvoLocal?.memoFopagDe ?? padrao.memoFopagDe);
+    setMemoFopagPara(salvoLocal?.memoFopagPara ?? padrao.memoFopagPara);
+    setMemoFopagAssunto(salvoLocal?.memoFopagAssunto ?? '');
+    setMemoFopagIntroducao(salvoLocal?.memoFopagIntroducao ?? '');
+
     setRegistradoCentral(false);
     setExpandido(false);
-  }, [aberto, folha, configs]);
+  }, [aberto, folha, configs, usuarioLogado]);
 
-  const totais = useMemo(() => calcularTotaisFolhaEstagio(lancamentos), [lancamentos]);
-  const qtdNaoConferidos = useMemo(
-    () => lancamentos.filter((l) => !l.foraDaFolha && !l.conferido).length,
-    [lancamentos]
+  const lancamentosFiltrados = useMemo(() => {
+    if (!filtroSecretaria) return lancamentos;
+    const alvo = filtroSecretaria.trim().toLowerCase();
+    return lancamentos.filter((l) => (l.secretaria || '').trim().toLowerCase() === alvo);
+  }, [lancamentos, filtroSecretaria]);
+
+  const totais = useMemo(
+    () => calcularTotaisFolhaEstagio(lancamentosFiltrados),
+    [lancamentosFiltrados]
   );
+  const qtdNaoConferidos = useMemo(
+    () => lancamentosFiltrados.filter((l) => !l.foraDaFolha && !l.conferido).length,
+    [lancamentosFiltrados]
+  );
+
+  function aplicarAssinanteLogado() {
+    if (!usuarioLogado?.nome?.trim()) return;
+    const padrao = criarCamposPadraoPmrc(configs);
+    setModoAssinante('logado');
+    setChefeRhNome(usuarioLogado.nome.trim());
+    setChefeRhCargo(montarCargoUsuarioLogado(usuarioLogado, padrao.chefeRhCargo));
+    setChefeRhMatricula(usuarioLogado.matricula?.trim() || '');
+  }
+
+  function aplicarAssinantePadraoDrh() {
+    const padrao = criarCamposPadraoPmrc(configs);
+    setModoAssinante('padrao');
+    setChefeRhNome(padrao.chefeRhNome);
+    setChefeRhCargo(padrao.chefeRhCargo);
+    setChefeRhMatricula(padrao.chefeRhMatricula);
+  }
+
+  function handleSalvarModeloLocal() {
+    try {
+      const payload: ModeloMemoFopagSalvo = {
+        layoutMemoFopag,
+        memoFopagDe: memoFopagDe.trim() || 'Departamento de Recursos Humanos',
+        memoFopagPara: memoFopagPara.trim() || 'Departamento Pessoal',
+        memoFopagAssunto: memoFopagAssunto.trim(),
+        memoFopagIntroducao: memoFopagIntroducao.trim(),
+      };
+      window.localStorage.setItem(STORAGE_MEMO_FOPAG_MODELO_KEY, JSON.stringify(payload));
+      onNotify('sucesso', 'Personalização do modelo de memorando salva como padrão neste dispositivo.');
+    } catch {
+      onNotify('erro', 'Não foi possível salvar a personalização localmente.');
+    }
+  }
+
+  function handleRestaurarModeloPadrao() {
+    try {
+      window.localStorage.removeItem(STORAGE_MEMO_FOPAG_MODELO_KEY);
+    } catch {
+      // ignora
+    }
+    setLayoutMemoFopag('cartoes_oficiais');
+    setFiltroSecretaria('');
+    setMemoFopagDe('Departamento de Recursos Humanos');
+    setMemoFopagPara('Departamento Pessoal');
+    setMemoFopagAssunto('');
+    setMemoFopagIntroducao('');
+    onNotify('info', 'Modelo do memorando restaurado para o texto padrão oficial PMRC.');
+  }
 
   // Gera preview em PDF ao vivo (debounced 220ms)
   useEffect(() => {
@@ -138,10 +285,17 @@ export function EstagioMemorandoModal({
         custom.dataEmissaoIso = dataEmissaoIso;
         custom.chefeRhNome = chefeRhNome.trim() || custom.chefeRhNome;
         custom.chefeRhCargo = chefeRhCargo.trim() || custom.chefeRhCargo;
+        custom.chefeRhMatricula = chefeRhMatricula.trim();
         custom.mesCompetencia = folha.mes;
         custom.anoCompetencia = folha.ano;
         custom.valorTaxaCieeUnitario = folha.valorTaxaCieePadrao;
         custom.mascararCpfLgpd = mascararCpfLgpd;
+        custom.layoutMemoFopag = layoutMemoFopag;
+        custom.filtroSecretariaEstagio = filtroSecretaria;
+        custom.memoFopagDe = memoFopagDe.trim() || custom.memoFopagDe;
+        custom.memoFopagPara = memoFopagPara.trim() || custom.memoFopagPara;
+        custom.memoFopagAssunto = memoFopagAssunto.trim();
+        custom.memoFopagIntroducao = memoFopagIntroducao.trim();
 
         const resultado = await gerarDocumentoPmrc('memorando_fopag_estagiarios', {
           folhaEstagio: folha,
@@ -183,7 +337,14 @@ export function EstagioMemorandoModal({
     dataEmissaoIso,
     chefeRhNome,
     chefeRhCargo,
+    chefeRhMatricula,
     mascararCpfLgpd,
+    layoutMemoFopag,
+    filtroSecretaria,
+    memoFopagDe,
+    memoFopagPara,
+    memoFopagAssunto,
+    memoFopagIntroducao,
   ]);
 
   if (!aberto || !folha) return null;
@@ -194,6 +355,33 @@ export function EstagioMemorandoModal({
   const idExterno = `sgrh_memo_fopag_${folhaSegura.id || folhaSegura.competencia}`;
   const envioAnterior = obterRegistroEnvioDocsPmrc(idExterno);
 
+  function handleAbrirNaCentralDeDocumentos() {
+    if (!onAbrirCentralDocumentos) return;
+    onAbrirCentralDocumentos({
+      formId: 'memorando_fopag_estagiarios',
+      categoria: 'estagios_relatorios',
+      aba: 'estudio',
+      competencia: folhaSegura.competencia,
+      numeroDocumento: numeroMemorando.trim(),
+      anoDocumento,
+      seiNup: seiNup.trim(),
+      dataEmissaoIso,
+      secretaria: filtroSecretaria || undefined,
+      chefeRhNome: chefeRhNome.trim(),
+      chefeRhCargo: chefeRhCargo.trim(),
+      chefeRhMatricula: chefeRhMatricula.trim(),
+      mascararCpfLgpd,
+      layoutMemoFopag,
+      memoFopagDe: memoFopagDe.trim(),
+      memoFopagPara: memoFopagPara.trim(),
+      memoFopagAssunto: memoFopagAssunto.trim(),
+      memoFopagIntroducao: memoFopagIntroducao.trim(),
+      origemLabel: `Estágios · Folha ${competenciaLabel}${filtroSecretaria ? ` (${filtroSecretaria})` : ''}`,
+      nonce: Date.now(),
+    });
+    onClose();
+  }
+
   function montarDraftBridge(): PmrcBridgeDraftInput {
     return {
       idExterno,
@@ -203,12 +391,14 @@ export function EstagioMemorandoModal({
         ? `${numeroMemorando.trim()}/${anoDocumento}`
         : `FOPAG-${folhaSegura.competencia}`,
       titulo: `Memorando de Folha de Pagamento de Estagiários — ${competenciaLabel}`,
-      assunto: `Encaminhamento da Folha de Pagamento de Estagiários (CIEE) — Competência ${competenciaLabel} (${totais.totalEstagiarios} estagiários · Empenho ${formatarMoedaBRL(
-        totais.custoTotalMunicipio
-      )})`,
+      assunto:
+        memoFopagAssunto.trim() ||
+        `Encaminhamento da Folha de Pagamento de Estagiários (CIEE) — Competência ${competenciaLabel} (${totais.totalEstagiarios} estagiários · Empenho ${formatarMoedaBRL(
+          totais.custoTotalMunicipio
+        )})`,
       processoSei: seiNup.trim(),
-      secretaria: 'Secretaria Municipal de Administração',
-      departamento: 'Departamento de Recursos Humanos (DRH)',
+      secretaria: filtroSecretaria || 'Secretaria Municipal de Administração',
+      departamento: memoFopagDe.trim() || 'Departamento de Recursos Humanos (DRH)',
       servidorAlvo: {
         nome: `Estagiários PMRC — ${competenciaLabel} (${totais.totalEstagiarios} ativos)`,
         matricula: '',
@@ -223,7 +413,7 @@ export function EstagioMemorandoModal({
         tipoMovimentacao: 'Fechamento de Folha de Pagamento de Estagiários',
         vigenciaInicio: `01/${String(folhaSegura.mes).padStart(2, '0')}/${folhaSegura.ano}`,
         vigenciaFim: '',
-        lotacao: 'Prefeitura Municipal de Rio Claro (Multissecretarias)',
+        lotacao: filtroSecretaria || 'Prefeitura Municipal de Rio Claro (Multissecretarias)',
         vinculo: 'Estagiário CIEE (Lei nº 11.788/2008)',
         baseLegal: 'Lei Federal nº 11.788/2008 e Contrato Administrativo CIEE',
         competencia: folhaSegura.competencia,
@@ -253,13 +443,11 @@ export function EstagioMemorandoModal({
     if (!folha?.id || !docGerado) return;
     setSalvandoCentral(true);
     try {
-      // 1) Salva nº do memorando e SEI NUP na folha
       await atualizarMetadadosFolhaEstagio(folha.id, {
         numeroMemorando: numeroMemorando.trim(),
         seiNup: seiNup.trim(),
       });
 
-      // 2) Registra na Central de Documentos (documentos_rh)
       await emitirDocumentoComVinculoCandidato({
         documento: {
           modulo: 'estagios',
@@ -267,10 +455,12 @@ export function EstagioMemorandoModal({
           numero: numeroMemorando.trim() || undefined,
           ano: anoDocumento,
           seiNup: seiNup.trim() || undefined,
-          secretaria: 'Secretaria Municipal de Administração',
-          assunto: `Memorando de Pagamento de Estagiários (CIEE) — ${competenciaLabel} — ${totais.totalEstagiarios} estagiário(s) — Empenho ${formatarMoedaBRL(
-            totais.custoTotalMunicipio
-          )}`,
+          secretaria: filtroSecretaria || 'Secretaria Municipal de Administração',
+          assunto:
+            memoFopagAssunto.trim() ||
+            `Memorando de Pagamento de Estagiários (CIEE) — ${competenciaLabel} — ${totais.totalEstagiarios} estagiário(s) — Empenho ${formatarMoedaBRL(
+              totais.custoTotalMunicipio
+            )}`,
           textoHtml: docGerado.textoSei,
           dataEmissao: dataEmissaoIso,
           status: seiNup.trim() ? 'enviado_sei' : 'emitido',
@@ -310,6 +500,9 @@ export function EstagioMemorandoModal({
     }
   }
 
+  const orientacaoLabel =
+    layoutMemoFopag === 'tabela_paisagem' ? 'A4 Paisagem' : 'A4 Retrato (Fichas)';
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-4">
       <div
@@ -330,20 +523,33 @@ export function EstagioMemorandoModal({
             </h3>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 transition-colors"
-            aria-label="Fechar estúdio de memorando"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onAbrirCentralDocumentos && (
+              <button
+                type="button"
+                onClick={handleAbrirNaCentralDeDocumentos}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors"
+                title="Abrir este memorando no Estúdio completo da Central de Documentos (cores, cabeçalho, carimbos, marca d'água e substituições)"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Abrir na Central de Documentos
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 transition-colors"
+              aria-label="Fechar estúdio de memorando"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Corpo dividido: parâmetros à esquerda + visualizador PDF à direita */}
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
           {!expandido && (
-            <div className="w-full lg:w-[340px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 bg-white overflow-y-auto p-4 space-y-4">
+            <div className="w-full lg:w-[365px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 bg-white overflow-y-auto p-4 space-y-4">
               {/* Alertas de conferência */}
               {lancamentos.length === 0 ? (
                 <div className="border border-amber-200 bg-amber-50 rounded-xl p-3 text-xs text-amber-950 flex items-start gap-2">
@@ -374,7 +580,14 @@ export function EstagioMemorandoModal({
 
               {/* Resumo financeiro */}
               <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50/60 space-y-2 text-xs">
-                <div className="font-semibold text-slate-900">Totais do Empenho CIEE</div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900">Totais do Empenho CIEE</span>
+                  {filtroSecretaria && (
+                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-100 text-blue-900 truncate max-w-[140px]">
+                      {filtroSecretaria}
+                    </span>
+                  )}
+                </div>
                 <div className="flex items-center justify-between text-slate-600">
                   <span>Estagiários ativos na folha</span>
                   <span className="font-semibold text-slate-900 tabular-nums">
@@ -456,23 +669,202 @@ export function EstagioMemorandoModal({
                   />
                 </div>
 
-                <div>
-                  <label className="text-xs font-semibold text-slate-700 block mb-1">
-                    Assinante (Chefe DRH / Responsável)
-                  </label>
+                {/* Assinante preenchido automaticamente com o usuário logado */}
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5">
+                      <UserCheck className="w-3.5 h-3.5 text-blue-900" />
+                      Assinante (Responsável)
+                    </label>
+                    {usuarioLogado?.nome && (
+                      <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden text-[10px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={aplicarAssinanteLogado}
+                          className={`px-2 py-0.5 transition-colors ${
+                            modoAssinante === 'logado'
+                              ? 'bg-blue-900 text-white'
+                              : 'text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          Meus dados
+                        </button>
+                        <button
+                          type="button"
+                          onClick={aplicarAssinantePadraoDrh}
+                          className={`px-2 py-0.5 transition-colors border-l border-slate-200 ${
+                            modoAssinante === 'padrao'
+                              ? 'bg-blue-900 text-white'
+                              : 'text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          Chefe DRH
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
                   <input
                     type="text"
                     value={chefeRhNome}
                     onChange={(e) => setChefeRhNome(e.target.value)}
-                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                    placeholder="Nome completo do assinante"
+                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
                   />
-                  <input
-                    type="text"
-                    value={chefeRhCargo}
-                    onChange={(e) => setChefeRhCargo(e.target.value)}
-                    className="w-full mt-1.5 px-3 py-1.5 text-xs border border-slate-300 rounded-lg text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
-                  />
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <input
+                      type="text"
+                      value={chefeRhCargo}
+                      onChange={(e) => setChefeRhCargo(e.target.value)}
+                      placeholder="Cargo / Função"
+                      className="col-span-2 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                    />
+                    <input
+                      type="text"
+                      value={chefeRhMatricula}
+                      onChange={(e) => setChefeRhMatricula(e.target.value)}
+                      placeholder="Matrícula"
+                      className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-700 font-mono focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                    />
+                  </div>
                 </div>
+
+                {/* Personalização do Modelo */}
+                <details className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                  <summary className="cursor-pointer text-xs font-semibold text-blue-900 flex items-center justify-between gap-2 select-none">
+                    <span className="inline-flex items-center gap-1.5">
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      Personalizar Modelo &amp; Layout
+                    </span>
+                    <span className="text-[10px] font-medium text-slate-500">
+                      {layoutMemoFopag === 'tabela_paisagem' ? 'Tabela' : 'Fichas'}
+                    </span>
+                  </summary>
+
+                  <div className="pt-2 space-y-2.5 border-t border-slate-200/80">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Layout do Memorando
+                      </label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setLayoutMemoFopag('cartoes_oficiais')}
+                          className={`px-2 py-1.5 text-[11px] font-semibold rounded-lg border text-center transition-colors ${
+                            layoutMemoFopag === 'cartoes_oficiais'
+                              ? 'bg-blue-900 text-white border-blue-900'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          Fichas A4 (Retrato)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLayoutMemoFopag('tabela_paisagem')}
+                          className={`px-2 py-1.5 text-[11px] font-semibold rounded-lg border text-center transition-colors ${
+                            layoutMemoFopag === 'tabela_paisagem'
+                              ? 'bg-blue-900 text-white border-blue-900'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          Tabela (Paisagem)
+                        </button>
+                      </div>
+                    </div>
+
+                    {secretariasDisponiveis.length > 1 && (
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Filtrar por Secretaria
+                        </label>
+                        <select
+                          value={filtroSecretaria}
+                          onChange={(e) => setFiltroSecretaria(e.target.value)}
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                        >
+                          <option value="">Todas as Secretarias</option>
+                          {secretariasDisponiveis.map((sec) => (
+                            <option key={sec} value={sec}>
+                              {sec}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                          De (Remetente)
+                        </label>
+                        <input
+                          type="text"
+                          value={memoFopagDe}
+                          onChange={(e) => setMemoFopagDe(e.target.value)}
+                          placeholder="Departamento de Recursos Humanos"
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                          Para (Destinatário)
+                        </label>
+                        <input
+                          type="text"
+                          value={memoFopagPara}
+                          onChange={(e) => setMemoFopagPara(e.target.value)}
+                          placeholder="Departamento Pessoal"
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                        Assunto (vazio = automático da competência)
+                      </label>
+                      <input
+                        type="text"
+                        value={memoFopagAssunto}
+                        onChange={(e) => setMemoFopagAssunto(e.target.value)}
+                        placeholder={`Folha de Pagamento dos Estagiários de ${competenciaLabel}`}
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-0.5">
+                        Texto introdutório (vazio = padrão PMRC)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={memoFopagIntroducao}
+                        onChange={(e) => setMemoFopagIntroducao(e.target.value)}
+                        placeholder="Encaminho para o pagamento a frequência dos estagiários recebidos neste departamento na data presente."
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg resize-y"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleSalvarModeloLocal}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-white hover:bg-blue-50 border border-blue-200 rounded-md"
+                      >
+                        <Save className="w-3 h-3" />
+                        Salvar como padrão
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleRestaurarModeloPadrao}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Restaurar
+                      </button>
+                    </div>
+                  </div>
+                </details>
 
                 <label className="flex items-center gap-2.5 pt-1 cursor-pointer select-none">
                   <input
@@ -490,6 +882,17 @@ export function EstagioMemorandoModal({
 
               {/* Ações oficiais de entrega */}
               <div className="pt-3 border-t border-slate-200 space-y-2">
+                {onAbrirCentralDocumentos && (
+                  <button
+                    type="button"
+                    onClick={handleAbrirNaCentralDeDocumentos}
+                    className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    Personalizar na Central de Documentos
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={handleRegistrarCentral}
@@ -583,8 +986,8 @@ export function EstagioMemorandoModal({
                 titulo={`Memorando de Folha de Pagamento — ${competenciaLabel}`}
                 subtitulo={
                   numeroMemorando.trim()
-                    ? `Memorando nº ${numeroMemorando.trim()}/${anoDocumento} · A4 Paisagem`
-                    : 'Documento Oficial PMRC · A4 Paisagem'
+                    ? `Memorando nº ${numeroMemorando.trim()}/${anoDocumento} · ${orientacaoLabel}`
+                    : `Documento Oficial PMRC · ${orientacaoLabel}`
                 }
                 loading={gerandoPdf}
                 onCopiarSei={handleCopiarSei}

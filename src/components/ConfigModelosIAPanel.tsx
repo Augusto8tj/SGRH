@@ -1,16 +1,21 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Brain,
   Check,
   CheckCircle2,
   Cloud,
   Copy,
   Cpu,
+  FileText,
   FlaskConical,
+  Globe,
   HardDrive,
+  Image as ImageIcon,
   Laptop,
   Loader2,
+  Paperclip,
   Play,
   RefreshCw,
   Save,
@@ -19,6 +24,7 @@ import {
   SlidersHorizontal,
   Terminal,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import type { UsuarioPerfil } from '../types/database.ts';
@@ -28,6 +34,7 @@ import {
   CONFIG_IA_PADRAO,
   descarregarModeloVramOllama,
   descreverMotorAtivo,
+  ehChaveApiAcidental,
   formatarBytesLegivel,
   lerTokenTunelOllamaLocal,
   listarModelosOllama,
@@ -45,11 +52,20 @@ import {
   type ResultadoTesteModeloIA,
   type StatusServidorIA,
 } from '../services/aiModelConfig.ts';
+import { compressImageBlobToJpeg } from '../services/assistantClient.ts';
 import { copiarTextoPlano } from '../services/documentEngine.ts';
 
 interface ConfigModelosIAPanelProps {
   perfil: UsuarioPerfil;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
+}
+
+interface AnexoTesteLab {
+  nome: string;
+  tipo: 'imagem' | 'texto';
+  imageDataUrl?: string;
+  conteudoTexto?: string;
+  tamanhoLabel: string;
 }
 
 const PROMPTS_EXEMPLO_SGRH = [
@@ -74,8 +90,43 @@ const COMANDO_CORS_WIN_PS = `$env:OLLAMA_ORIGINS="*"; ollama serve`;
 const COMANDO_CORS_WIN_SETX = `setx OLLAMA_ORIGINS "*"`;
 const COMANDO_CORS_LINUX = `OLLAMA_ORIGINS="*" ollama serve`;
 
+function formatarMsLegivel(ms?: number): string {
+  if (ms === undefined || !Number.isFinite(ms)) return '—';
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
+  return `${Math.round(ms)} ms`;
+}
+
+function montarRelatorioTelemetriaTexto(res: ResultadoTesteModeloIA): string {
+  const tel = res.telemetria;
+  return [
+    '### RELATÓRIO DE DESEMPENHO — OLLAMA / SGRH-PMRC',
+    `Data/Hora: ${new Date(res.testadoEm).toLocaleString('pt-BR')}`,
+    `Provedor: ${res.provedorLabel}`,
+    `Modelo: ${res.modelo}`,
+    `Via de Acesso: ${tel?.viaProxy ? 'Proxy HTTPS Seguro (Anti-CORS)' : 'Conexão Direta'}`,
+    `Velocidade: ${res.tokPerSec ?? 0} tok/s`,
+    `Tempo Total (Rede + Modelo): ${formatarMsLegivel(res.totalMs)}`,
+    tel?.totalDurationMs !== undefined
+      ? `Tempo Total Interno (Servidor): ${formatarMsLegivel(tel.totalDurationMs)}`
+      : '',
+    tel?.loadDurationMs !== undefined
+      ? `Carregamento VRAM/RAM: ${formatarMsLegivel(tel.loadDurationMs)}`
+      : '',
+    tel?.promptEvalDurationMs !== undefined
+      ? `Leitura do Prompt: ${formatarMsLegivel(tel.promptEvalDurationMs)}`
+      : '',
+    tel?.evalDurationMs !== undefined
+      ? `Geração Pura: ${formatarMsLegivel(tel.evalDurationMs)}`
+      : '',
+    `Tokens Prompt / Gerados: ${tel?.promptEvalCount ?? '—'} / ${tel?.evalCount ?? res.tokens ?? '—'}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelProps) {
   const isAdmin = perfil.perfil === 'admin_rh';
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [carregando, setCarregando] = useState(true);
   const [salvando, setSalvando] = useState(false);
@@ -92,11 +143,14 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
     modelosNvidia: MODELOS_NVIDIA_CATALOGO,
   });
 
-  // Estado de conexão Local Ollama / Proxy
+  // Estado de conexão Local Ollama / Gateway
   const [conectandoOllama, setConectandoOllama] = useState(false);
   const [ollamaStatus, setOllamaStatus] = useState<{
     conectado: boolean;
     latenciaMs?: number;
+    viaProxy?: boolean;
+    httpStatus?: number;
+    diagnosticoLog?: string;
     erro?: string;
     dicaCors?: boolean;
   }>({ conectado: false });
@@ -106,37 +160,24 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
   const [mostrarAjudaCors, setMostrarAjudaCors] = useState(false);
   const [copiadoCmd, setCopiadoCmd] = useState<string | null>(null);
 
-  // Laboratório de Teste e Comparação
+  // Laboratório de Teste, Deep Think e Anexos Multimodais
   const [promptTeste, setPromptTeste] = useState(PROMPTS_EXEMPLO_SGRH[0].texto);
+  const [systemPromptTeste, setSystemPromptTeste] = useState('');
+  const [mostrarSystemPrompt, setMostrarSystemPrompt] = useState(false);
+  const [anexoTeste, setAnexoTeste] = useState<AnexoTesteLab | null>(null);
+  const [processandoAnexo, setProcessandoAnexo] = useState(false);
   const [testandoUnico, setTestandoUnico] = useState(false);
   const [comparandoTodos, setComparandoTodos] = useState(false);
   const [resultadosTeste, setResultadosTeste] = useState<ResultadoTesteModeloIA[]>([]);
 
-  const carregarTudo = useCallback(async () => {
-    setCarregando(true);
-    try {
-      const [sinc, srv] = await Promise.all([
-        carregarConfigIASincronizada(),
-        buscarStatusServidoresIA(),
-      ]);
-      setConfig(sinc.config);
-      setOrigemConfig(sinc.origem);
-      setStatusServidor(srv);
-      setOllamaTokenLocal(lerTokenTunelOllamaLocal());
-    } finally {
-      setCarregando(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void carregarTudo();
-  }, [carregarTudo]);
+  const modeloNvidiaEhChave = ehChaveApiAcidental(config.modeloNvidia);
 
   const atualizarVram = useCallback(
-    async (urlAlvo?: string, tokenAlvo?: string) => {
+    async (urlAlvo?: string, tokenAlvo?: string, apiTipoAlvo?: OllamaApiTipo) => {
       const url = urlAlvo ?? config.ollamaUrl;
       const tok = tokenAlvo ?? ollamaTokenLocal;
-      if (config.ollamaApiTipo !== 'ollama') {
+      const apiTipo = apiTipoAlvo ?? config.ollamaApiTipo;
+      if (apiTipo !== 'ollama') {
         setVramOllama([]);
         return;
       }
@@ -149,6 +190,58 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
     },
     [config.ollamaUrl, config.ollamaApiTipo, ollamaTokenLocal]
   );
+
+  const carregarTudo = useCallback(async () => {
+    setCarregando(true);
+    try {
+      const [sinc, srv] = await Promise.all([
+        carregarConfigIASincronizada(),
+        buscarStatusServidoresIA(),
+      ]);
+      const tokLocal = lerTokenTunelOllamaLocal();
+      setConfig(sinc.config);
+      setOrigemConfig(sinc.origem);
+      setStatusServidor(srv);
+      setOllamaTokenLocal(tokLocal);
+
+      // Sondagem silenciosa se o provedor ativo for Ollama / Gateway local
+      if (
+        (sinc.config.provedorAtivo === 'ollama_local' ||
+          sinc.config.provedorAtivo === 'openai_compat_local') &&
+        sinc.config.ollamaUrl
+      ) {
+        const probe = await listarModelosOllama({
+          url: sinc.config.ollamaUrl,
+          apiTipo:
+            sinc.config.provedorAtivo === 'openai_compat_local'
+              ? 'openai'
+              : sinc.config.ollamaApiTipo,
+          token: tokLocal,
+          timeoutMs: 8000,
+        });
+        if (probe.ok) {
+          setOllamaStatus({
+            conectado: true,
+            latenciaMs: probe.latenciaMs,
+            viaProxy: probe.viaProxy,
+            httpStatus: probe.httpStatus,
+            diagnosticoLog: probe.diagnosticoLog,
+          });
+          setModelosOllama(probe.modelos);
+          if (sinc.config.ollamaApiTipo === 'ollama') {
+            const ps = await listarVramOllama({ url: sinc.config.ollamaUrl, token: tokLocal });
+            if (ps.ok) setVramOllama(ps.itens);
+          }
+        }
+      }
+    } finally {
+      setCarregando(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void carregarTudo();
+  }, [carregarTudo]);
 
   async function handleConectarOllama(
     urlOverride?: string,
@@ -170,17 +263,26 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
         setOllamaStatus({
           conectado: false,
           latenciaMs: res.latenciaMs,
+          viaProxy: res.viaProxy,
+          httpStatus: res.httpStatus,
+          diagnosticoLog: res.diagnosticoLog,
           erro: res.erro,
           dicaCors: res.dicaCors,
         });
         setModelosOllama([]);
         setVramOllama([]);
         if (res.dicaCors) setMostrarAjudaCors(true);
-        onNotify('erro', res.erro || 'Não foi possível conectar ao servidor Ollama local.');
+        onNotify('erro', res.erro || 'Não foi possível conectar ao servidor Ollama.');
         return;
       }
 
-      setOllamaStatus({ conectado: true, latenciaMs: res.latenciaMs });
+      setOllamaStatus({
+        conectado: true,
+        latenciaMs: res.latenciaMs,
+        viaProxy: res.viaProxy,
+        httpStatus: res.httpStatus,
+        diagnosticoLog: res.diagnosticoLog,
+      });
       setModelosOllama(res.modelos);
 
       if (res.modelos.length > 0 && !res.modelos.some((m) => m.id === config.ollamaModelo)) {
@@ -191,14 +293,14 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
       }
 
       if (apiUsar === 'ollama') {
-        await atualizarVram(urlUsar, ollamaTokenLocal);
+        await atualizarVram(urlUsar, ollamaTokenLocal, apiUsar);
       } else {
         setVramOllama([]);
       }
 
       onNotify(
         'sucesso',
-        `Conectado em ${res.latenciaMs} ms — ${res.modelos.length} modelo(s) disponível(is).`
+        `Conectado em ${res.latenciaMs} ms${res.viaProxy ? ' via Proxy HTTPS Anti-CORS' : ''} — ${res.modelos.length} modelo(s) disponível(is).`
       );
     } finally {
       setConectandoOllama(false);
@@ -225,13 +327,21 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
   }
 
   async function handleSalvar(salvarNaPlanilha: boolean) {
+    if (config.provedorAtivo === 'nvidia' && ehChaveApiAcidental(config.modeloNvidia)) {
+      onNotify(
+        'erro',
+        'O campo Modelo NVIDIA não pode conter uma chave de API (nvapi-...). Selecione um modelo válido da lista.'
+      );
+      return;
+    }
+
     if (
       (config.provedorAtivo === 'ollama_local' || config.provedorAtivo === 'openai_compat_local') &&
       !config.ollamaModelo.trim()
     ) {
       onNotify(
         'erro',
-        'Informe ou selecione um modelo local antes de ativar o Local Ollama como padrão.'
+        'Informe ou selecione um modelo local antes de ativar o Ollama como padrão.'
       );
       return;
     }
@@ -265,29 +375,104 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
     }
   }
 
+  async function handleSelecionarAnexo(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setProcessandoAnexo(true);
+    try {
+      const isImage = file.type.startsWith('image/');
+      if (isImage) {
+        if (file.size > 12 * 1024 * 1024) {
+          onNotify('erro', 'A imagem ultrapassa 12 MB. Escolha um arquivo menor.');
+          return;
+        }
+        const dataUrl = await compressImageBlobToJpeg(file, 1024, 0.82);
+        setAnexoTeste({
+          nome: file.name,
+          tipo: 'imagem',
+          imageDataUrl: dataUrl,
+          tamanhoLabel: formatarBytesLegivel(file.size),
+        });
+        onNotify('info', `Imagem "${file.name}" pronta para teste multimodal.`);
+        return;
+      }
+
+      if (file.size > 150 * 1024) {
+        onNotify('erro', 'Arquivos de texto para teste devem ter no máximo 150 KB.');
+        return;
+      }
+
+      const texto = await file.text();
+      setAnexoTeste({
+        nome: file.name,
+        tipo: 'texto',
+        conteudoTexto: texto.slice(0, 24000),
+        tamanhoLabel: formatarBytesLegivel(file.size),
+      });
+      onNotify('info', `Arquivo "${file.name}" anexado ao prompt de teste.`);
+    } catch (err) {
+      onNotify(
+        'erro',
+        err instanceof Error ? err.message : 'Não foi possível ler o arquivo selecionado.'
+      );
+    } finally {
+      setProcessandoAnexo(false);
+    }
+  }
+
+  function montarPromptComAnexo(): { promptFinal: string; imageBase64: string | null } {
+    const base = promptTeste.trim() || PROMPTS_EXEMPLO_SGRH[0].texto;
+    if (!anexoTeste) return { promptFinal: base, imageBase64: null };
+
+    if (anexoTeste.tipo === 'imagem') {
+      return {
+        promptFinal: base,
+        imageBase64: anexoTeste.imageDataUrl || null,
+      };
+    }
+
+    return {
+      promptFinal: `${base}\n\n[CONTEÚDO DO ARQUIVO ANEXADO: ${anexoTeste.nome}]\n${anexoTeste.conteudoTexto || ''}`,
+      imageBase64: null,
+    };
+  }
+
   async function executarTesteDireto(
     provedor: Exclude<ProvedorIASgrh, 'auto'>,
     modelo: string
   ) {
-    const promptLimpo = promptTeste.trim() || PROMPTS_EXEMPLO_SGRH[0].texto;
+    if (provedor === 'nvidia' && ehChaveApiAcidental(modelo)) {
+      onNotify(
+        'erro',
+        'Modelo inválido: chaves de API (nvapi-...) não podem ser usadas como nome de modelo.'
+      );
+      return;
+    }
+
+    const { promptFinal, imageBase64 } = montarPromptComAnexo();
     setTestandoUnico(true);
     try {
       const res = await testarModeloIA({
         provedor,
         modelo,
-        prompt: promptLimpo,
+        prompt: promptFinal,
+        systemPrompt: systemPromptTeste.trim() || undefined,
+        imageBase64,
         ollamaUrl: config.ollamaUrl,
         ollamaApiTipo: provedor === 'openai_compat_local' ? 'openai' : config.ollamaApiTipo,
         ollamaToken: ollamaTokenLocal,
         ollamaNumCtx: config.ollamaNumCtx,
         ollamaKeepAlive: config.ollamaKeepAlive,
         ollamaTemperatura: config.ollamaTemperatura,
+        ollamaModoStream: config.ollamaModoStream,
       });
       setResultadosTeste((prev) => [res, ...prev].slice(0, 12));
       if (res.ok) {
         onNotify(
           'sucesso',
-          `Teste concluído (${res.provedorLabel} · ${res.modelo}) em ${res.totalMs} ms.`
+          `Teste concluído (${res.provedorLabel} · ${res.modelo}) em ${formatarMsLegivel(res.totalMs)}.`
         );
         if (provedor === 'ollama_local') {
           void atualizarVram();
@@ -317,7 +502,6 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
       await executarTesteDireto('gemini', config.modeloGemini);
       return;
     }
-    // Modo 'auto': testa o primário disponível no servidor
     if (statusServidor.nvidiaDisponivel) {
       await executarTesteDireto('nvidia', config.modeloNvidia);
     } else {
@@ -335,7 +519,7 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
         alvos.push({ provedor: 'gemini', modelo: 'gemini-4-hydrogen' });
       }
     }
-    if (statusServidor.nvidiaDisponivel) {
+    if (statusServidor.nvidiaDisponivel && !ehChaveApiAcidental(config.modeloNvidia)) {
       alvos.push({ provedor: 'nvidia', modelo: config.modeloNvidia });
     }
     if (config.ollamaModelo.trim()) {
@@ -351,26 +535,29 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
     if (alvos.length === 0) {
       onNotify(
         'info',
-        'Nenhum motor disponível para comparação. Conecte o Local Ollama ou verifique os motores do servidor.'
+        'Nenhum motor disponível para comparação. Conecte o Ollama ou verifique os motores do servidor.'
       );
       return;
     }
 
     setComparandoTodos(true);
-    const promptLimpo = promptTeste.trim() || PROMPTS_EXEMPLO_SGRH[0].texto;
+    const { promptFinal, imageBase64 } = montarPromptComAnexo();
     try {
       const resultados = await Promise.all(
         alvos.map((alvo) =>
           testarModeloIA({
             provedor: alvo.provedor,
             modelo: alvo.modelo,
-            prompt: promptLimpo,
+            prompt: promptFinal,
+            systemPrompt: systemPromptTeste.trim() || undefined,
+            imageBase64,
             ollamaUrl: config.ollamaUrl,
             ollamaApiTipo: alvo.provedor === 'openai_compat_local' ? 'openai' : config.ollamaApiTipo,
             ollamaToken: ollamaTokenLocal,
             ollamaNumCtx: config.ollamaNumCtx,
             ollamaKeepAlive: config.ollamaKeepAlive,
             ollamaTemperatura: config.ollamaTemperatura,
+            ollamaModoStream: config.ollamaModoStream,
           })
         )
       );
@@ -411,7 +598,7 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
     );
   }
 
-  async function handleCopiarComando(id: string, texto: string) {
+  async function handleCopiarTexto(id: string, texto: string) {
     const ok = await copiarTextoPlano(texto);
     if (ok) {
       setCopiadoCmd(id);
@@ -420,6 +607,9 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
   }
 
   const resumoAtivo = descreverMotorAtivo(config);
+  const ultimoResultadoOllama = resultadosTeste.find(
+    (r) => r.ok && (r.provedor === 'ollama_local' || r.provedor === 'openai_compat_local') && r.telemetria
+  );
 
   const PROVEDORES_CARDS: Array<{
     id: ProvedorIASgrh;
@@ -456,12 +646,12 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
     },
     {
       id: 'ollama_local',
-      titulo: 'Local Ollama / Proxy',
-      subtitulo: 'Roda modelos locais (Llama, Qwen, Gemma, DeepSeek) direto da sua máquina.',
+      titulo: 'Ollama Local / Túnel HTTPS',
+      subtitulo: 'Conecta em localhost:11434 ou gateway HTTPS (ngrok / Caddy) com anti-CORS.',
       disponivel: true,
       badge: ollamaStatus.conectado
-        ? `Conectado (${ollamaStatus.latenciaMs ?? 0} ms)`
-        : 'Conexão local',
+        ? `Online (${ollamaStatus.latenciaMs ?? 0} ms)`
+        : 'Local / Gateway',
       icon: Laptop,
     },
   ];
@@ -489,7 +679,7 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900">
-                Motor de Inteligência Artificial &amp; Local Ollama
+                Motor de Inteligência Artificial &amp; Ollama
               </h3>
               <p className="text-xs text-slate-600 mt-0.5 max-w-2xl">
                 Escolha e teste o modelo que dá suporte à <strong>Ajuda IA do SGRH</strong> e aos{' '}
@@ -667,7 +857,8 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
                     Selecione o modelo NVIDIA NIM (Servidor)
                   </h4>
                   <p className="text-xs text-slate-600">
-                    Gateway OpenAI-compatível executado no servidor SGRH.
+                    Gateway OpenAI-compatível executado no servidor SGRH. Chaves de API são
+                    bloqueadas automaticamente neste campo.
                   </p>
                 </div>
                 {!statusServidor.nvidiaDisponivel && (
@@ -716,33 +907,51 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
                 })}
               </div>
 
-              <div className="pt-1">
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Ou informe manualmente um ID de modelo NVIDIA NIM
+              <div className="pt-1 space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700">
+                  Ou informe manualmente um ID de modelo NVIDIA NIM (ex.:{' '}
+                  <span className="font-mono">nvidia/nemotron-3.5-bolt-e4b</span>)
                 </label>
                 <input
                   type="text"
                   value={config.modeloNvidia}
-                  onChange={(e) => setConfig((prev) => ({ ...prev, modeloNvidia: e.target.value }))}
+                  onChange={(e) =>
+                    setConfig((prev) => ({ ...prev, modeloNvidia: e.target.value }))
+                  }
                   placeholder="Ex.: nvidia/nemotron-3.5-bolt-e4b"
-                  className="w-full max-w-lg min-h-[38px] px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                  className={`w-full max-w-lg min-h-[38px] px-3 py-1.5 text-sm font-mono bg-white border rounded-lg ${
+                    modeloNvidiaEhChave
+                      ? 'border-red-500 text-red-900 focus:outline-none focus:ring-2 focus:ring-red-200'
+                      : 'border-slate-300'
+                  }`}
                 />
+                {modeloNvidiaEhChave && (
+                  <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 flex items-start gap-2 max-w-2xl">
+                    <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Bloqueado por segurança:</strong> este valor parece ser uma chave de
+                      API (<span className="font-mono">nvapi-...</span>) e não um nome de modelo.
+                      A chave deve ficar exclusivamente no segredo de servidor{' '}
+                      <span className="font-mono">NVIDIA_API_KEY</span>.
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           )}
 
-          {/* 3. LOCAL OLLAMA / PROXY OPENAI-COMPATÍVEL */}
+          {/* 3. OLLAMA LOCAL / GATEWAY HTTPS (NGROK / CADDY / CLOUDFLARE) */}
           {mostrarPainelLocal && (
             <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <h4 className="text-sm font-bold text-slate-900">
-                    Conexão com Local Ollama ou Servidor OpenAI-Compatível
+                    Conexão com Ollama Local ou Gateway HTTPS (ngrok / Caddy / Cloudflare)
                   </h4>
-                  <p className="text-xs text-slate-600">
-                    Conecta diretamente do seu navegador ao Ollama rodando no seu computador (
-                    <span className="font-mono">http://localhost:11434</span>) ou túnel HTTPS
-                    (ngrok / Cloudflare Tunnel).
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Funciona direto em <span className="font-mono">http://localhost:11434</span> ou
+                    via túnel <span className="font-mono">https://</span> com{' '}
+                    <strong>contingência automática Anti-CORS</strong> pelo servidor SGRH.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -780,13 +989,13 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
                 <div className="lg:col-span-5">
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Endereço do servidor (URL)
+                    Endereço do Gateway / Servidor Ollama (URL)
                   </label>
                   <input
                     type="url"
                     value={config.ollamaUrl}
                     onChange={(e) => setConfig((prev) => ({ ...prev, ollamaUrl: e.target.value }))}
-                    placeholder="http://localhost:11434"
+                    placeholder="http://localhost:11434 ou https://seu-tunel.ngrok-free.dev"
                     className="w-full min-h-[40px] px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -842,11 +1051,18 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
 
               {ollamaStatus.conectado && (
                 <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-semibold">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                    Servidor conectado em {ollamaStatus.latenciaMs} ms ({modelosOllama.length}{' '}
-                    modelo(s) instalado(s))
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                      Conectado em {ollamaStatus.latenciaMs} ms ({modelosOllama.length} modelo(s))
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-emerald-200 text-[11px] font-medium text-emerald-900">
+                      <Globe className="w-3 h-3" />
+                      {ollamaStatus.viaProxy
+                        ? 'Proxy HTTPS Seguro (Anti-CORS)'
+                        : 'Conexão Direta'}
+                    </span>
+                  </div>
                   {config.ollamaApiTipo === 'ollama' && (
                     <button
                       type="button"
@@ -864,7 +1080,7 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
                 <div className="lg:col-span-5">
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Modelo Local Selecionado
+                    Modelo Ollama Selecionado
                   </label>
                   {modelosOllama.length > 0 ? (
                     <select
@@ -889,7 +1105,7 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
                       onChange={(e) =>
                         setConfig((prev) => ({ ...prev, ollamaModelo: e.target.value }))
                       }
-                      placeholder="Ex.: llama3.2, qwen2.5:7b, gemma3:4b..."
+                      placeholder="Ex.: llama3.2, qwen2.5:7b, gemma3:4b, deepseek-r1..."
                       className="w-full min-h-[40px] px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
                     />
                   )}
@@ -929,8 +1145,8 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
                   >
                     <option value="5m">5 min (padrão)</option>
                     <option value="30m">30 min</option>
-                    <option value="-1">Manter carregado</option>
-                    <option value="0">Descarregar após uso</option>
+                    <option value="-1">Aquecido (-1)</option>
+                    <option value="0">Descarregar (0)</option>
                   </select>
                 </div>
 
@@ -958,23 +1174,42 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
                 </div>
               </div>
 
-              {/* Token Opcional de Túnel + Contingência */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center pt-1">
-                <div className="lg:col-span-6">
+              {/* Token Opcional de Túnel + Modo de Resposta + Contingência */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start pt-1">
+                <div className="lg:col-span-5">
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Token opcional de túnel local / ngrok (guardado apenas neste navegador)
+                    Token / Senha do Gateway (Bearer — salvo só neste navegador)
                   </label>
                   <input
                     type="password"
                     autoComplete="off"
                     value={ollamaTokenLocal}
                     onChange={(e) => setOllamaTokenLocal(e.target.value)}
-                    placeholder="Deixe vazio para Ollama padrão em localhost:11434"
+                    placeholder="Deixe vazio para localhost:11434 sem senha"
                     className="w-full min-h-[38px] px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
                   />
                 </div>
 
-                <div className="lg:col-span-6 pt-4 lg:pt-5">
+                <div className="lg:col-span-3">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Modo de Resposta
+                  </label>
+                  <select
+                    value={config.ollamaModoStream ? 'stream' : 'estavel'}
+                    onChange={(e) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        ollamaModoStream: e.target.value === 'stream',
+                      }))
+                    }
+                    className="w-full min-h-[38px] px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value="estavel">Estável (stream: false · ideal p/ ngrok/Caddy)</option>
+                    <option value="stream">Streaming NDJSON (localhost direto)</option>
+                  </select>
+                </div>
+
+                <div className="lg:col-span-4 pt-1 lg:pt-5">
                   <label className="inline-flex items-start gap-2.5 cursor-pointer text-xs text-slate-700">
                     <input
                       type="checkbox"
@@ -988,8 +1223,8 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
                       className="mt-0.5 accent-blue-900"
                     />
                     <span>
-                      <strong>Contingência automática:</strong> se o Ollama local estiver desligado
-                      ou inacessível, usar o servidor SGRH (Gemini / NIM) automaticamente.
+                      <strong>Contingência automática:</strong> usar servidor SGRH se o Ollama
+                      estiver offline.
                     </span>
                   </label>
                 </div>
@@ -1040,6 +1275,47 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
                 </div>
               )}
 
+              {/* Log Técnico de Diagnóstico da Conexão (Retrátil) */}
+              {ollamaStatus.diagnosticoLog && (
+                <details className="rounded-lg bg-white border border-slate-200 p-3 text-xs">
+                  <summary className="cursor-pointer font-semibold text-slate-700 flex items-center justify-between gap-2 select-none">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Terminal className="w-3.5 h-3.5 text-blue-900" />
+                      Log Técnico de Diagnóstico da Conexão
+                    </span>
+                    <span className="text-[11px] font-normal text-slate-500">
+                      HTTP {ollamaStatus.httpStatus ?? '—'} · {ollamaStatus.latenciaMs ?? 0} ms
+                    </span>
+                  </summary>
+                  <div className="mt-2.5 space-y-2">
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopiarTexto('diag_log', ollamaStatus.diagnosticoLog || '')
+                        }
+                        className="px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md inline-flex items-center gap-1"
+                      >
+                        {copiadoCmd === 'diag_log' ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-700" />
+                            Log copiado
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            Copiar log
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <pre className="p-2.5 rounded-md bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-800 whitespace-pre-wrap break-all max-h-56 overflow-y-auto">
+                      {ollamaStatus.diagnosticoLog}
+                    </pre>
+                  </div>
+                </details>
+              )}
+
               {/* Dica de CORS para Local Ollama */}
               <div className="border-t border-slate-200 pt-3">
                 <button
@@ -1056,10 +1332,12 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
                 {mostrarAjudaCors && (
                   <div className="mt-2.5 p-3.5 rounded-lg bg-white border border-slate-200 space-y-2.5 text-xs text-slate-700">
                     <p>
-                      Para que o navegador consiga conversar diretamente com o{' '}
-                      <strong>Ollama</strong> rodando em{' '}
-                      <span className="font-mono">http://localhost:11434</span>, inicie o Ollama
-                      com a variável <span className="font-mono font-semibold">OLLAMA_ORIGINS=*</span>:
+                      Para acesso direto em <span className="font-mono">http://localhost:11434</span>
+                      , inicie o Ollama com <span className="font-mono font-semibold">OLLAMA_ORIGINS=*</span>.
+                      Já para túneis públicos <span className="font-mono">https://</span> (ngrok,
+                      Caddy ou Cloudflare Tunnel), o SGRH ativa automaticamente o{' '}
+                      <strong>Proxy HTTPS Seguro (Anti-CORS)</strong> caso o navegador bloqueie a
+                      requisição direta.
                     </p>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                       {[
@@ -1081,7 +1359,7 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
                             </span>
                             <button
                               type="button"
-                              onClick={() => void handleCopiarComando(item.id, item.cmd)}
+                              onClick={() => void handleCopiarTexto(item.id, item.cmd)}
                               className="text-[11px] text-blue-900 hover:underline inline-flex items-center gap-1"
                             >
                               {copiadoCmd === item.id ? (
@@ -1115,7 +1393,7 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
           <p className="text-xs text-slate-500">
             {isAdmin
               ? 'Como Administrador RH, você pode gravar a escolha na Planilha (ConfigSistema) para toda a equipe ou salvar apenas neste computador.'
-              : 'Você pode testar e salvar sua preferência de modelo neste computador (inclusive Local Ollama).'}
+              : 'Você pode testar e salvar sua preferência de modelo neste computador (inclusive Ollama).'}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -1147,18 +1425,18 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
         </div>
       </section>
 
-      {/* Laboratório de Teste e Comparação de Modelos */}
+      {/* Laboratório de Teste, Telemetria VRAM e Comparação */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div className="flex items-start gap-2.5">
             <FlaskConical className="w-5 h-5 text-blue-900 shrink-0 mt-0.5" />
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                Laboratório de Teste e Comparação de Modelos
+                Laboratório de Teste Multimodal, Deep Think &amp; Benchmark
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Envie um prompt de teste para verificar latência, velocidade (tok/s) e qualidade da
-                resposta em português antes de definir o modelo padrão.
+                Teste texto, imagens (modelos Vision) ou arquivos, compare velocidade (tok/s),
+                tempo de carga em VRAM e raciocínio Deep Think (<span className="font-mono">&lt;think&gt;</span>).
               </p>
             </div>
           </div>
@@ -1175,20 +1453,105 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
           )}
         </div>
 
-        {/* Prompts de exemplo rápidos */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium text-slate-500">Testes prontos:</span>
-          {PROMPTS_EXEMPLO_SGRH.map((ex) => (
+        {/* Prompts de exemplo rápidos + Toggle System Prompt + Anexar */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-slate-500">Testes prontos:</span>
+            {PROMPTS_EXEMPLO_SGRH.map((ex) => (
+              <button
+                key={ex.titulo}
+                type="button"
+                onClick={() => setPromptTeste(ex.texto)}
+                className="px-2.5 py-1 text-xs font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md"
+              >
+                {ex.titulo}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
             <button
-              key={ex.titulo}
               type="button"
-              onClick={() => setPromptTeste(ex.texto)}
-              className="px-2.5 py-1 text-xs font-medium text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md"
+              onClick={() => setMostrarSystemPrompt((v) => !v)}
+              className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md"
             >
-              {ex.titulo}
+              {mostrarSystemPrompt ? 'Ocultar System Prompt' : 'Personalizar System Prompt'}
             </button>
-          ))}
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,.txt,.csv,.json,.md,.log"
+              onChange={(e) => void handleSelecionarAnexo(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={processandoAnexo}
+              onClick={() => fileInputRef.current?.click()}
+              className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md inline-flex items-center gap-1.5"
+            >
+              {processandoAnexo ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Paperclip className="w-3.5 h-3.5" />
+              )}
+              Anexar imagem / arquivo
+            </button>
+          </div>
         </div>
+
+        {/* System Prompt Opcional */}
+        {mostrarSystemPrompt && (
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-slate-700">
+              System Prompt personalizado (opcional — se vazio, usa o padrão institucional do SGRH)
+            </label>
+            <textarea
+              rows={2}
+              value={systemPromptTeste}
+              onChange={(e) => setSystemPromptTeste(e.target.value)}
+              placeholder="Ex.: Você é um assistente especialista em legislação municipal de Rio Claro/RJ..."
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+            />
+          </div>
+        )}
+
+        {/* Prévia do Anexo Multimodal */}
+        {anexoTeste && (
+          <div className="inline-flex items-center gap-2.5 px-3 py-2 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-950">
+            {anexoTeste.tipo === 'imagem' && anexoTeste.imageDataUrl ? (
+              <img
+                src={anexoTeste.imageDataUrl}
+                alt={anexoTeste.nome}
+                className="w-9 h-9 rounded object-cover border border-blue-200 shrink-0"
+              />
+            ) : (
+              <div className="w-8 h-8 rounded bg-white border border-blue-200 flex items-center justify-center shrink-0">
+                {anexoTeste.tipo === 'imagem' ? (
+                  <ImageIcon className="w-4 h-4 text-blue-900" />
+                ) : (
+                  <FileText className="w-4 h-4 text-blue-900" />
+                )}
+              </div>
+            )}
+            <div className="min-w-0">
+              <p className="font-semibold truncate max-w-[260px]">{anexoTeste.nome}</p>
+              <p className="text-[11px] text-blue-800">
+                {anexoTeste.tipo === 'imagem' ? 'Imagem Vision (JPEG otimizado)' : 'Arquivo de texto'}{' '}
+                {anexoTeste.tamanhoLabel ? `· ${anexoTeste.tamanhoLabel}` : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAnexoTeste(null)}
+              aria-label="Remover anexo"
+              className="p-1 text-blue-900 hover:bg-blue-100 rounded"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         <div className="space-y-3">
           <textarea
@@ -1234,6 +1597,102 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
           </div>
         </div>
 
+        {/* Telemetria Detalhada do Último Teste Ollama */}
+        {ultimoResultadoOllama && ultimoResultadoOllama.telemetria && (
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Activity className="w-4 h-4 text-blue-900" />
+                <span className="text-xs font-bold text-slate-900">
+                  Telemetria da Última Resposta Ollama ({ultimoResultadoOllama.modelo})
+                </span>
+                <span className="text-[11px] px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-600 font-medium">
+                  {ultimoResultadoOllama.telemetria.viaProxy
+                    ? 'Proxy HTTPS Anti-CORS'
+                    : 'Conexão Direta'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCopiarTexto(
+                    'telemetria_rep',
+                    montarRelatorioTelemetriaTexto(ultimoResultadoOllama)
+                  )
+                }
+                className="px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-white hover:bg-blue-50 border border-slate-300 rounded-md inline-flex items-center gap-1"
+              >
+                {copiadoCmd === 'telemetria_rep' ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-700" />
+                    Relatório copiado
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    Copiar relatório
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div className="p-3 rounded-lg bg-white border border-slate-200">
+                <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
+                  Velocidade
+                </span>
+                <p className="text-lg font-bold text-blue-950 font-mono tabular-nums mt-0.5">
+                  {ultimoResultadoOllama.tokPerSec ?? 0}{' '}
+                  <span className="text-xs font-normal text-slate-500">tok/s</span>
+                </p>
+              </div>
+
+              <div className="p-3 rounded-lg bg-white border border-slate-200">
+                <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
+                  Tempo Total
+                </span>
+                <p className="text-lg font-bold text-slate-900 font-mono tabular-nums mt-0.5">
+                  {formatarMsLegivel(
+                    ultimoResultadoOllama.telemetria.totalDurationMs ??
+                      ultimoResultadoOllama.totalMs
+                  )}
+                </p>
+                <span className="text-[10px] text-slate-500">
+                  Rede total: {formatarMsLegivel(ultimoResultadoOllama.totalMs)}
+                </span>
+              </div>
+
+              <div className="p-3 rounded-lg bg-white border border-slate-200">
+                <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
+                  Carregamento VRAM
+                </span>
+                <p className="text-lg font-bold text-slate-900 font-mono tabular-nums mt-0.5">
+                  {formatarMsLegivel(ultimoResultadoOllama.telemetria.loadDurationMs)}
+                </p>
+                <span className="text-[10px] text-slate-500">
+                  {ultimoResultadoOllama.telemetria.loadDurationMs !== undefined &&
+                  ultimoResultadoOllama.telemetria.loadDurationMs < 350
+                    ? 'Modelo aquecido na VRAM'
+                    : 'Carga em memória'}
+                </span>
+              </div>
+
+              <div className="p-3 rounded-lg bg-white border border-slate-200">
+                <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">
+                  Geração Pura / Tokens
+                </span>
+                <p className="text-lg font-bold text-slate-900 font-mono tabular-nums mt-0.5">
+                  {formatarMsLegivel(ultimoResultadoOllama.telemetria.evalDurationMs)}
+                </p>
+                <span className="text-[10px] text-slate-500">
+                  Prompt: {ultimoResultadoOllama.telemetria.promptEvalCount ?? '—'} · Gerados:{' '}
+                  {ultimoResultadoOllama.telemetria.evalCount ?? ultimoResultadoOllama.tokens ?? '—'}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Resultados dos Testes */}
         {resultadosTeste.length > 0 && (
           <div className="space-y-3 pt-2">
@@ -1243,7 +1702,7 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
                     <th className="py-2.5 px-3 font-semibold">Provedor / Modelo</th>
                     <th className="py-2.5 px-3 font-semibold">Status</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">1º Token</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">1º Token / Carga</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Tempo Total</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Velocidade</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Ação</th>
@@ -1270,10 +1729,10 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
                         )}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
-                        {r.ttftMs ? `${r.ttftMs} ms` : '—'}
+                        {r.ttftMs ? formatarMsLegivel(r.ttftMs) : '—'}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900 font-semibold">
-                        {r.totalMs} ms
+                        {formatarMsLegivel(r.totalMs)}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
                         {r.tokPerSec ? `${r.tokPerSec} tok/s` : '—'}
@@ -1295,7 +1754,7 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
               </table>
             </div>
 
-            {/* Prévia das Respostas */}
+            {/* Prévia das Respostas (com acordeão Deep Think quando presente) */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               {resultadosTeste.slice(0, 4).map((r) => (
                 <div
@@ -1311,9 +1770,23 @@ export function ConfigModelosIAPanel({ perfil, onNotify }: ConfigModelosIAPanelP
                       {r.provedorLabel} · <span className="font-mono font-normal">{r.modelo}</span>
                     </span>
                     <span className="font-mono text-[11px] text-slate-500 shrink-0">
-                      {r.totalMs} ms{r.tokPerSec ? ` · ${r.tokPerSec} tok/s` : ''}
+                      {formatarMsLegivel(r.totalMs)}
+                      {r.tokPerSec ? ` · ${r.tokPerSec} tok/s` : ''}
                     </span>
                   </div>
+
+                  {r.ok && r.raciocinioThink && (
+                    <details className="rounded-md bg-white border border-slate-200 p-2">
+                      <summary className="cursor-pointer text-[11px] font-semibold text-blue-900 inline-flex items-center gap-1.5 select-none">
+                        <Brain className="w-3.5 h-3.5" />
+                        Raciocínio interno (Deep Think)
+                      </summary>
+                      <p className="mt-2 pt-2 border-t border-slate-100 text-[11px] font-mono text-slate-600 whitespace-pre-wrap leading-relaxed max-h-44 overflow-y-auto">
+                        {r.raciocinioThink}
+                      </p>
+                    </details>
+                  )}
+
                   <p className="whitespace-pre-wrap leading-relaxed">
                     {r.ok ? r.resposta : r.erro || 'Sem resposta.'}
                   </p>

@@ -58,6 +58,7 @@ import {
   registrarDocumentacaoCentralCandidato,
   salvarModeloDocumento,
 } from '../services/rhRepository.ts';
+import { getCurrentUser } from '../services/gasApi.ts';
 import { baixarBlob, copiarHtmlParaSEI } from '../services/documentEngine.ts';
 import {
   CATALOGO_FORMULARIOS_PMRC,
@@ -346,8 +347,19 @@ export function DocumentStudioPanel({
       initialIntent.seiNup ||
       initialIntent.secretaria ||
       initialIntent.numeroDocumento ||
+      initialIntent.anoDocumento ||
+      initialIntent.dataEmissaoIso ||
       initialIntent.dataComparecimentoIso ||
-      initialIntent.editalCodigo
+      initialIntent.editalCodigo ||
+      initialIntent.chefeRhNome ||
+      initialIntent.chefeRhCargo ||
+      initialIntent.chefeRhMatricula !== undefined ||
+      initialIntent.mascararCpfLgpd !== undefined ||
+      initialIntent.layoutMemoFopag ||
+      initialIntent.memoFopagDe !== undefined ||
+      initialIntent.memoFopagPara !== undefined ||
+      initialIntent.memoFopagAssunto !== undefined ||
+      initialIntent.memoFopagIntroducao !== undefined
     ) {
       const paramsEd = initialIntent.editalCodigo
         ? carregarParametrosEdital(initialIntent.editalCodigo)
@@ -361,8 +373,19 @@ export function DocumentStudioPanel({
             ? initialIntent.secretaria
             : prev.filtroSecretariaEstagio,
         numeroDocumento: initialIntent.numeroDocumento ?? prev.numeroDocumento,
+        anoDocumento: initialIntent.anoDocumento ?? prev.anoDocumento,
+        dataEmissaoIso: initialIntent.dataEmissaoIso ?? prev.dataEmissaoIso,
         dataComparecimentoIso:
           initialIntent.dataComparecimentoIso ?? prev.dataComparecimentoIso,
+        chefeRhNome: initialIntent.chefeRhNome ?? prev.chefeRhNome,
+        chefeRhCargo: initialIntent.chefeRhCargo ?? prev.chefeRhCargo,
+        chefeRhMatricula: initialIntent.chefeRhMatricula ?? prev.chefeRhMatricula,
+        mascararCpfLgpd: initialIntent.mascararCpfLgpd ?? prev.mascararCpfLgpd,
+        layoutMemoFopag: initialIntent.layoutMemoFopag ?? prev.layoutMemoFopag,
+        memoFopagDe: initialIntent.memoFopagDe ?? prev.memoFopagDe,
+        memoFopagPara: initialIntent.memoFopagPara ?? prev.memoFopagPara,
+        memoFopagAssunto: initialIntent.memoFopagAssunto ?? prev.memoFopagAssunto,
+        memoFopagIntroducao: initialIntent.memoFopagIntroducao ?? prev.memoFopagIntroducao,
         ...(paramsEd
           ? {
               decretoHomologacao: paramsEd.decretoHomologacao,
@@ -2549,9 +2572,9 @@ export function DocumentStudioPanel({
               )}
 
               {specAtual.camposRelevantes.includes('fopag_layout') && (
-                <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                <div className="space-y-2.5 pt-2 border-t border-slate-100">
                   <p className="text-[11px] font-semibold text-blue-900">
-                    Layout do Memorando FoPag Estagiários
+                    Layout e Textos do Memorando FoPag Estagiários
                   </p>
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -2576,6 +2599,131 @@ export function DocumentStudioPanel({
                     >
                       Tabela Resumo (Paisagem)
                     </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">
+                        De (Remetente)
+                      </label>
+                      <input
+                        value={custom.memoFopagDe}
+                        onChange={(e) => setCustom((p) => ({ ...p, memoFopagDe: e.target.value }))}
+                        placeholder="Departamento de Recursos Humanos"
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">
+                        Para (Destinatário)
+                      </label>
+                      <input
+                        value={custom.memoFopagPara}
+                        onChange={(e) => setCustom((p) => ({ ...p, memoFopagPara: e.target.value }))}
+                        placeholder="Departamento Pessoal"
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] text-slate-500 mb-0.5">
+                      Assunto (vazio = automático da competência)
+                    </label>
+                    <input
+                      value={custom.memoFopagAssunto}
+                      onChange={(e) =>
+                        setCustom((p) => ({ ...p, memoFopagAssunto: e.target.value }))
+                      }
+                      placeholder="Folha de Pagamento dos Estagiários..."
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] text-slate-500 mb-0.5">
+                      Texto introdutório (vazio = padrão PMRC)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={custom.memoFopagIntroducao}
+                      onChange={(e) =>
+                        setCustom((p) => ({ ...p, memoFopagIntroducao: e.target.value }))
+                      }
+                      placeholder="Encaminho para o pagamento a frequência dos estagiários recebidos neste departamento na data presente."
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg resize-y"
+                    />
+                  </div>
+
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold text-slate-700 inline-flex items-center gap-1">
+                        <UserCheck className="w-3 h-3 text-blue-900" />
+                        Assinante do Memorando
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const u = getCurrentUser();
+                            if (!u?.nome?.trim()) return;
+                            const padrao = criarCamposPadraoPmrc(configs);
+                            const cargoLogado =
+                              u.funcaoGratificada?.trim() ||
+                              u.cargo?.trim() ||
+                              (u.departamento?.trim()
+                                ? `Responsável — ${u.departamento.trim()}`
+                                : padrao.chefeRhCargo);
+                            setCustom((p) => ({
+                              ...p,
+                              chefeRhNome: u.nome.trim(),
+                              chefeRhCargo: cargoLogado,
+                              chefeRhMatricula: u.matricula?.trim() || '',
+                            }));
+                          }}
+                          className="px-2 py-0.5 text-[10px] font-semibold text-blue-900 bg-white hover:bg-blue-50 border border-blue-200 rounded"
+                        >
+                          Usar meus dados
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const padrao = criarCamposPadraoPmrc(configs);
+                            setCustom((p) => ({
+                              ...p,
+                              chefeRhNome: padrao.chefeRhNome,
+                              chefeRhCargo: padrao.chefeRhCargo,
+                              chefeRhMatricula: padrao.chefeRhMatricula,
+                            }));
+                          }}
+                          className="px-2 py-0.5 text-[10px] font-medium text-slate-600 bg-white hover:bg-slate-100 border border-slate-300 rounded"
+                        >
+                          Chefe DRH
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      value={custom.chefeRhNome}
+                      onChange={(e) => setCustom((p) => ({ ...p, chefeRhNome: e.target.value }))}
+                      placeholder="Nome do assinante"
+                      className="w-full px-2.5 py-1 text-xs bg-white border border-slate-300 rounded"
+                    />
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <input
+                        value={custom.chefeRhCargo}
+                        onChange={(e) => setCustom((p) => ({ ...p, chefeRhCargo: e.target.value }))}
+                        placeholder="Cargo / Função"
+                        className="col-span-2 px-2 py-1 text-xs bg-white border border-slate-300 rounded"
+                      />
+                      <input
+                        value={custom.chefeRhMatricula}
+                        onChange={(e) =>
+                          setCustom((p) => ({ ...p, chefeRhMatricula: e.target.value }))
+                        }
+                        placeholder="Matrícula"
+                        className="px-2 py-1 text-xs bg-white border border-slate-300 rounded font-mono"
+                      />
+                    </div>
                   </div>
                 </div>
               )}

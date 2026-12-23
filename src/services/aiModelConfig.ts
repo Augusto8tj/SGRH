@@ -3,7 +3,7 @@ import { listarConfiguracoesRH, salvarConfiguracaoRH } from './rhRepository.ts';
 
 // =============================================================================
 // CONFIGURAÇÃO, DESCOBERTA E BENCHMARK DE MODELOS DE IA (SGRH-PMRC)
-// Suporta Google Gemini (servidor), NVIDIA NIM (servidor) e Local Ollama / Proxy
+// Suporta Google Gemini (servidor), NVIDIA NIM (servidor) e Local/Gateway Ollama
 // =============================================================================
 
 export type ProvedorIASgrh =
@@ -26,6 +26,7 @@ export interface ConfiguracaoIASgrh {
   ollamaKeepAlive: OllamaKeepAlive;
   ollamaNumCtx: number;
   ollamaTemperatura: number;
+  ollamaModoStream: boolean;
   fallbackServidorSeOffline: boolean;
   atualizadoEm?: string;
   atualizadoPor?: string;
@@ -69,18 +70,33 @@ export interface ResultadoConexaoOllama {
   ok: boolean;
   modelos: OllamaModeloInfo[];
   latenciaMs: number;
+  viaProxy?: boolean;
+  httpStatus?: number;
+  diagnosticoLog?: string;
   erro?: string;
   dicaCors?: boolean;
+}
+
+export interface TelemetriaOllama {
+  totalDurationMs?: number;
+  loadDurationMs?: number;
+  promptEvalDurationMs?: number;
+  evalDurationMs?: number;
+  promptEvalCount?: number;
+  evalCount?: number;
+  viaProxy?: boolean;
 }
 
 export interface ResultadoChatOllama {
   ok: boolean;
   texto: string;
+  raciocinioThink?: string;
   modelo: string;
   ttftMs: number;
   totalMs: number;
   tokens: number;
   tokPerSec: number;
+  telemetria?: TelemetriaOllama;
   erro?: string;
 }
 
@@ -91,10 +107,12 @@ export interface ResultadoTesteModeloIA {
   provedorLabel: string;
   modelo: string;
   resposta: string;
+  raciocinioThink?: string;
   ttftMs?: number;
   totalMs: number;
   tokens?: number;
   tokPerSec?: number;
+  telemetria?: TelemetriaOllama;
   erro?: string;
   testadoEm: string;
 }
@@ -166,6 +184,7 @@ export const CONFIG_IA_PADRAO: ConfiguracaoIASgrh = {
   ollamaKeepAlive: '5m',
   ollamaNumCtx: 8192,
   ollamaTemperatura: 0.3,
+  ollamaModoStream: false,
   fallbackServidorSeOffline: true,
 };
 
@@ -174,6 +193,23 @@ const STORAGE_OLLAMA_TOKEN_KEY = 'sgrh_ollama_tunnel_token_local_v1';
 export const EVENTO_CONFIG_IA_ATUALIZADA = 'sgrh:ai-config-updated';
 
 const GEMINI_IDS_VALIDOS = new Set(MODELOS_GEMINI_CATALOGO.map((m) => m.id));
+
+/**
+ * Impede que qualquer chave de API (ex.: nvapi-..., sk-..., AIza...) seja salva ou exibida
+ * acidentalmente como nome de modelo.
+ */
+export function ehChaveApiAcidental(valor?: string | null): boolean {
+  const lower = (valor || '').trim().toLowerCase();
+  if (!lower) return false;
+  return (
+    lower.startsWith('nvapi-') ||
+    lower.includes('nvapi-') ||
+    lower.startsWith('sk-') ||
+    lower.startsWith('aiza') ||
+    lower.startsWith('ghp_') ||
+    lower.startsWith('bearer ')
+  );
+}
 
 export function sanitizarConfigIA(raw?: Partial<ConfiguracaoIASgrh> | null): ConfiguracaoIASgrh {
   const provedoresValidos: ProvedorIASgrh[] = [
@@ -193,9 +229,12 @@ export function sanitizarConfigIA(raw?: Partial<ConfiguracaoIASgrh> | null): Con
     ? modeloGeminiRaw
     : CONFIG_IA_PADRAO.modeloGemini;
 
+  const modeloNvidiaRaw = typeof raw?.modeloNvidia === 'string' ? raw.modeloNvidia.trim() : '';
   const modeloNvidia =
-    typeof raw?.modeloNvidia === 'string' && raw.modeloNvidia.trim().length >= 3
-      ? raw.modeloNvidia.trim().slice(0, 120)
+    modeloNvidiaRaw.length >= 3 &&
+    !ehChaveApiAcidental(modeloNvidiaRaw) &&
+    /^[a-zA-Z0-9._:/-]{3,120}$/.test(modeloNvidiaRaw)
+      ? modeloNvidiaRaw
       : CONFIG_IA_PADRAO.modeloNvidia;
 
   const ollamaUrl =
@@ -236,6 +275,10 @@ export function sanitizarConfigIA(raw?: Partial<ConfiguracaoIASgrh> | null): Con
     ollamaKeepAlive,
     ollamaNumCtx,
     ollamaTemperatura,
+    ollamaModoStream:
+      typeof raw?.ollamaModoStream === 'boolean'
+        ? raw.ollamaModoStream
+        : CONFIG_IA_PADRAO.ollamaModoStream,
     fallbackServidorSeOffline:
       typeof raw?.fallbackServidorSeOffline === 'boolean'
         ? raw.fallbackServidorSeOffline
@@ -265,12 +308,29 @@ export function validarUrlEndpointLocal(url: string): { valida: boolean; motivo?
   }
 }
 
+function ehUrlHttpsPublica(url: string): boolean {
+  try {
+    const u = new URL(normalizarUrlEndpointLocal(url));
+    if (u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    return h !== 'localhost' && !h.startsWith('127.') && !h.startsWith('192.168.') && !h.startsWith('10.');
+  } catch {
+    return false;
+  }
+}
+
 export function lerConfigIALocal(): ConfiguracaoIASgrh {
   if (typeof window === 'undefined') return { ...CONFIG_IA_PADRAO };
   try {
     const raw = window.localStorage.getItem(STORAGE_CONFIG_IA_KEY);
     if (!raw) return { ...CONFIG_IA_PADRAO };
-    return sanitizarConfigIA(JSON.parse(raw) as Partial<ConfiguracaoIASgrh>);
+    const parsed = JSON.parse(raw) as Partial<ConfiguracaoIASgrh>;
+    const sanitized = sanitizarConfigIA(parsed);
+    // Se havia chave nvapi- salva acidentalmente no cache local, limpa imediatamente
+    if (parsed.modeloNvidia && ehChaveApiAcidental(parsed.modeloNvidia)) {
+      window.localStorage.setItem(STORAGE_CONFIG_IA_KEY, JSON.stringify(sanitized));
+    }
+    return sanitized;
   } catch {
     return { ...CONFIG_IA_PADRAO };
   }
@@ -290,7 +350,7 @@ export function salvarConfigIALocal(cfg: ConfiguracaoIASgrh): ConfiguracaoIASgrh
 }
 
 /**
- * Token opcional para túneis protegidos (ex.: ngrok / reverse proxy com Bearer).
+ * Token opcional para gateways/túneis protegidos (ex.: ngrok / Caddy com Bearer).
  * Fica armazenado APENAS localmente neste navegador — nunca é gravado na planilha compartilhada.
  */
 export function lerTokenTunelOllamaLocal(): string {
@@ -330,7 +390,6 @@ export async function carregarConfigIASincronizada(): Promise<{
     if (registro?.textoConteudo) {
       const parsed = JSON.parse(registro.textoConteudo) as Partial<ConfiguracaoIASgrh>;
       const fromSheet = sanitizarConfigIA(parsed);
-      // Se já existe configuração local mais recente, mantém a mais recente; caso contrário adota a da planilha
       const localTs = local.atualizadoEm ? Date.parse(local.atualizadoEm) : 0;
       const sheetTs = fromSheet.atualizadoEm ? Date.parse(fromSheet.atualizadoEm) : 0;
       if (!hasLocal || sheetTs >= localTs) {
@@ -394,7 +453,7 @@ export function descreverMotorAtivo(cfg: ConfiguracaoIASgrh): {
 } {
   if (cfg.provedorAtivo === 'ollama_local') {
     return {
-      provedorLabel: 'Local Ollama',
+      provedorLabel: 'Ollama',
       modeloLabel: cfg.ollamaModelo || 'Modelo não selecionado',
       ehLocal: true,
     };
@@ -430,28 +489,48 @@ export function descreverMotorAtivo(cfg: ConfiguracaoIASgrh): {
 }
 
 // =============================================================================
-// CLIENTE DIRETO DO NAVEGADOR PARA LOCAL OLLAMA / PROXY OPENAI-COMPATIBLE
+// CLIENTE OLLAMA / GATEWAY MULTIMODAL (DIRETO + CONTINGÊNCIA PROXY HTTPS)
 // =============================================================================
 
 export function formatarBytesLegivel(bytes?: number): string {
   if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
   if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
   return `${Math.round(bytes / 1024)} KB`;
 }
 
+/**
+ * Extrai bloco <think>...</think> de modelos Deep Think (DeepSeek-R1, QwQ, Qwen3)
+ * e retorna o texto principal limpo separadamente.
+ */
+export function extrairDeepThink(raw: string): { textoLimpo: string; raciocinioThink?: string } {
+  if (!raw) return { textoLimpo: '' };
+  const match = raw.match(/<think>([\s\S]*?)<\/think>/i);
+  if (match) {
+    const think = match[1].trim();
+    const limpo = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    return { textoLimpo: limpo, raciocinioThink: think || undefined };
+  }
+  return {
+    textoLimpo: raw
+      .replace(/<think>[\s\S]*$/gi, '')
+      .replace(/<\/think>/gi, '')
+      .trim(),
+  };
+}
+
 export function removerTagsThink(raw: string): string {
-  if (!raw) return '';
-  return raw
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/<think>[\s\S]*$/gi, '')
-    .replace(/<\/think>/gi, '')
-    .trim();
+  return extrairDeepThink(raw).textoLimpo;
+}
+
+function normalizarKeepAliveOllama(keepAlive?: OllamaKeepAlive): string | number {
+  if (keepAlive === '-1') return -1;
+  if (keepAlive === '0') return 0;
+  return keepAlive || '5m';
 }
 
 function montarHeadersLocal(token?: string, jsonBody = false): Record<string, string> {
   const headers: Record<string, string> = {
-    Accept: 'application/json',
     'ngrok-skip-browser-warning': 'true',
   };
   if (jsonBody) {
@@ -459,9 +538,116 @@ function montarHeadersLocal(token?: string, jsonBody = false): Record<string, st
   }
   const cleanToken = (token ?? lerTokenTunelOllamaLocal()).trim();
   if (cleanToken) {
-    headers.Authorization = `Bearer ${cleanToken}`;
+    headers.Authorization = cleanToken.toLowerCase().startsWith('bearer ')
+      ? cleanToken
+      : `Bearer ${cleanToken}`;
   }
   return headers;
+}
+
+async function chamarProxyHttpsOllama(params: {
+  baseUrl: string;
+  path: string;
+  method: 'GET' | 'POST';
+  token?: string;
+  payload?: unknown;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  statusText?: string;
+  latenciaMs: number;
+  data?: unknown;
+  rawText?: string;
+  error?: string;
+} | null> {
+  const sessionToken = getSessionToken();
+  if (!sessionToken || !ehUrlHttpsPublica(params.baseUrl)) return null;
+
+  try {
+    const resp = await fetch('/api/ai/ollama-proxy', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${sessionToken}`,
+      },
+      body: JSON.stringify({
+        baseUrl: normalizarUrlEndpointLocal(params.baseUrl),
+        path: params.path,
+        method: params.method,
+        token: (params.token ?? lerTokenTunelOllamaLocal()).trim(),
+        payload: params.payload,
+      }),
+    });
+    const body = (await resp.json().catch(() => null)) as {
+      success?: boolean;
+      status?: number;
+      statusText?: string;
+      latenciaMs?: number;
+      data?: unknown;
+      rawText?: string;
+      error?: string;
+    } | null;
+    if (!body) return null;
+    return {
+      ok: Boolean(body.success),
+      status: body.status ?? resp.status,
+      statusText: body.statusText,
+      latenciaMs: body.latenciaMs ?? 0,
+      data: body.data,
+      rawText: body.rawText,
+      error: body.error,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseModelosLista(
+  data: unknown,
+  apiTipo: OllamaApiTipo
+): OllamaModeloInfo[] {
+  const obj = (data ?? {}) as {
+    models?: Array<{
+      name?: string;
+      model?: string;
+      size?: number;
+      details?: {
+        family?: string;
+        parameter_size?: string;
+        quantization_level?: string;
+      };
+    }>;
+    data?: Array<{ id?: string; owned_by?: string }>;
+  };
+
+  const modelos: OllamaModeloInfo[] = [];
+  if (apiTipo === 'ollama' && Array.isArray(obj.models)) {
+    for (const m of obj.models) {
+      const id = (m.name || m.model || '').trim();
+      if (!id) continue;
+      modelos.push({
+        id,
+        nome: id,
+        tamanhoBytes: typeof m.size === 'number' ? m.size : undefined,
+        tamanhoLabel: formatarBytesLegivel(m.size),
+        familia: m.details?.family,
+        parametros: m.details?.parameter_size,
+        quantizacao: m.details?.quantization_level,
+      });
+    }
+  } else if (Array.isArray(obj.data)) {
+    for (const m of obj.data) {
+      const id = (m.id || '').trim();
+      if (!id) continue;
+      modelos.push({
+        id,
+        nome: id,
+        familia: m.owned_by,
+      });
+    }
+  }
+  modelos.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  return modelos;
 }
 
 export async function listarModelosOllama(params: {
@@ -481,16 +667,37 @@ export async function listarModelosOllama(params: {
   }
 
   const baseUrl = normalizarUrlEndpointLocal(params.url);
+  const apiPath = params.apiTipo === 'openai' ? '/v1/models' : '/api/tags';
   const endpoint =
-    params.apiTipo === 'openai'
-      ? baseUrl.endsWith('/v1')
-        ? `${baseUrl}/models`
-        : `${baseUrl}/v1/models`
-      : `${baseUrl}/api/tags`;
+    params.apiTipo === 'openai' && baseUrl.endsWith('/v1')
+      ? `${baseUrl}/models`
+      : `${baseUrl}${apiPath}`;
 
   const inicio = performance.now();
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), params.timeoutMs ?? 9000);
+  const timer = window.setTimeout(() => controller.abort(), params.timeoutMs ?? 12_000);
+
+  const montarLog = (opts: {
+    latencia: number;
+    statusTxt: string;
+    erroTxt?: string;
+    qtdModelos: number;
+    viaProxy: boolean;
+    rawBody?: string;
+  }) =>
+    [
+      '### DIAGNÓSTICO DE CONEXÃO OLLAMA',
+      `Data/Hora: ${new Date().toLocaleString('pt-BR')}`,
+      `Endpoint: ${endpoint}`,
+      `Modo: ${opts.viaProxy ? 'Proxy HTTPS Seguro (Anti-CORS)' : 'Conexão Direta pelo Navegador'}`,
+      `Latência: ${opts.latencia} ms`,
+      `Status: ${opts.statusTxt}`,
+      `Erro Detectado: ${opts.erroTxt || 'Nenhum'}`,
+      `Modelos Carregados: ${opts.qtdModelos}`,
+      opts.rawBody ? `\n=== RESPOSTA ===\n${opts.rawBody.slice(0, 1800)}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
 
   try {
     const resp = await fetch(endpoint, {
@@ -499,92 +706,144 @@ export async function listarModelosOllama(params: {
       signal: controller.signal,
     });
     const latenciaMs = Math.round(performance.now() - inicio);
+    const rawText = await resp.text().catch(() => '');
 
     if (!resp.ok) {
+      const erro =
+        resp.status === 401 || resp.status === 403
+          ? `Acesso recusado pelo gateway (HTTP ${resp.status}). Confira o Token/API Key do túnel.`
+          : `O servidor respondeu HTTP ${resp.status} em ${endpoint}.`;
       return {
         ok: false,
         modelos: [],
         latenciaMs,
-        erro:
-          resp.status === 401 || resp.status === 403
-            ? `Acesso recusado pelo endpoint (HTTP ${resp.status}). Confira o token do túnel local, se houver.`
-            : `O servidor respondeu HTTP ${resp.status} em ${endpoint}.`,
+        httpStatus: resp.status,
+        erro,
+        diagnosticoLog: montarLog({
+          latencia: latenciaMs,
+          statusTxt: `HTTP ${resp.status} ${resp.statusText}`,
+          erroTxt: erro,
+          qtdModelos: 0,
+          viaProxy: false,
+          rawBody: rawText,
+        }),
       };
     }
 
-    const data = (await resp.json()) as {
-      models?: Array<{
-        name?: string;
-        model?: string;
-        size?: number;
-        details?: {
-          family?: string;
-          parameter_size?: string;
-          quantization_level?: string;
-        };
-      }>;
-      data?: Array<{ id?: string; owned_by?: string }>;
-    };
-
-    const modelos: OllamaModeloInfo[] = [];
-
-    if (params.apiTipo === 'ollama' && Array.isArray(data.models)) {
-      for (const m of data.models) {
-        const id = (m.name || m.model || '').trim();
-        if (!id) continue;
-        modelos.push({
-          id,
-          nome: id,
-          tamanhoBytes: typeof m.size === 'number' ? m.size : undefined,
-          tamanhoLabel: formatarBytesLegivel(m.size),
-          familia: m.details?.family,
-          parametros: m.details?.parameter_size,
-          quantizacao: m.details?.quantization_level,
-        });
-      }
-    } else if (Array.isArray(data.data)) {
-      for (const m of data.data) {
-        const id = (m.id || '').trim();
-        if (!id) continue;
-        modelos.push({
-          id,
-          nome: id,
-          familia: m.owned_by,
-        });
-      }
+    let parsed: unknown = null;
+    try {
+      parsed = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      parsed = null;
     }
 
-    modelos.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
-
+    const modelos = parseModelosLista(parsed, params.apiTipo);
     return {
       ok: true,
       modelos,
       latenciaMs,
+      viaProxy: false,
+      httpStatus: resp.status,
+      diagnosticoLog: montarLog({
+        latencia: latenciaMs,
+        statusTxt: `HTTP ${resp.status} OK`,
+        qtdModelos: modelos.length,
+        viaProxy: false,
+        rawBody: parsed ? JSON.stringify(parsed, null, 2) : rawText,
+      }),
     };
   } catch (err) {
+    // Se for túnel HTTPS público (ex.: ngrok / Caddy) e falhou por CORS no navegador,
+    // tenta automaticamente via proxy HTTPS seguro no servidor SGRH!
+    if (ehUrlHttpsPublica(baseUrl)) {
+      const proxied = await chamarProxyHttpsOllama({
+        baseUrl,
+        path: apiPath,
+        method: 'GET',
+        token: params.token,
+      });
+      if (proxied) {
+        if (proxied.ok) {
+          const modelos = parseModelosLista(proxied.data, params.apiTipo);
+          return {
+            ok: true,
+            modelos,
+            latenciaMs: proxied.latenciaMs,
+            viaProxy: true,
+            httpStatus: proxied.status,
+            diagnosticoLog: montarLog({
+              latencia: proxied.latenciaMs,
+              statusTxt: `HTTP ${proxied.status} OK`,
+              qtdModelos: modelos.length,
+              viaProxy: true,
+              rawBody: proxied.data ? JSON.stringify(proxied.data, null, 2) : proxied.rawText,
+            }),
+          };
+        }
+        const erroProxy =
+          proxied.status === 401 || proxied.status === 403
+            ? `Token/API Key recusado pelo gateway HTTPS (HTTP ${proxied.status}).`
+            : proxied.error || `Gateway HTTPS retornou HTTP ${proxied.status}.`;
+        return {
+          ok: false,
+          modelos: [],
+          latenciaMs: proxied.latenciaMs,
+          viaProxy: true,
+          httpStatus: proxied.status,
+          erro: erroProxy,
+          diagnosticoLog: montarLog({
+            latencia: proxied.latenciaMs,
+            statusTxt: `HTTP ${proxied.status}`,
+            erroTxt: erroProxy,
+            qtdModelos: 0,
+            viaProxy: true,
+            rawBody: proxied.rawText,
+          }),
+        };
+      }
+    }
+
     const latenciaMs = Math.round(performance.now() - inicio);
     if (err instanceof Error && err.name === 'AbortError') {
+      const erro = `Tempo limite esgotado ao conectar em ${baseUrl}. Verifique se o Ollama/túnel está ativo.`;
       return {
         ok: false,
         modelos: [],
         latenciaMs,
-        erro: `Tempo limite esgotado ao conectar em ${baseUrl}. Verifique se o Ollama está em execução.`,
+        erro,
+        diagnosticoLog: montarLog({
+          latencia: latenciaMs,
+          statusTxt: 'Timeout',
+          erroTxt: erro,
+          qtdModelos: 0,
+          viaProxy: false,
+        }),
       };
     }
+
     const isHttpsPageToHttpRemote =
       typeof window !== 'undefined' &&
       window.location.protocol === 'https:' &&
       baseUrl.startsWith('http://') &&
       !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(baseUrl);
 
+    const erro = isHttpsPageToHttpRemote
+      ? 'O navegador bloqueia HTTP para IP remoto nesta página HTTPS. Use http://localhost:11434 localmente ou um túnel HTTPS (ngrok / Caddy / Cloudflare Tunnel).'
+      : `Não foi possível conectar em ${baseUrl}. Confirme se o Ollama ou túnel está em execução e com OLLAMA_ORIGINS=* liberado.`;
+
     return {
       ok: false,
       modelos: [],
       latenciaMs,
       dicaCors: true,
-      erro: isHttpsPageToHttpRemote
-        ? 'O navegador bloqueou conexão HTTP para um IP remoto a partir desta página HTTPS. Use http://localhost:11434 na própria máquina ou um túnel HTTPS (ex.: ngrok / Cloudflare Tunnel).'
-        : `Não foi possível conectar em ${baseUrl}. Confirme se o Ollama está rodando e com OLLAMA_ORIGINS=* liberado para acesso pelo navegador.`,
+      erro,
+      diagnosticoLog: montarLog({
+        latencia: latenciaMs,
+        statusTxt: 'Falha de Rede / CORS',
+        erroTxt: err instanceof Error ? err.message : erro,
+        qtdModelos: 0,
+        viaProxy: false,
+      }),
     };
   } finally {
     window.clearTimeout(timer);
@@ -596,6 +855,25 @@ export async function listarVramOllama(params: {
   token?: string;
 }): Promise<{ ok: boolean; itens: OllamaVramItem[] }> {
   const baseUrl = normalizarUrlEndpointLocal(params.url);
+  const parsePs = (data: unknown): OllamaVramItem[] => {
+    const obj = (data ?? {}) as {
+      models?: Array<{
+        name?: string;
+        size?: number;
+        size_vram?: number;
+        expires_at?: string;
+      }>;
+    };
+    return (obj.models || [])
+      .filter((m) => Boolean(m.name))
+      .map((m) => ({
+        nome: m.name || '',
+        sizeBytes: Number(m.size || 0),
+        sizeVramBytes: Number(m.size_vram || 0),
+        expiresAt: m.expires_at,
+      }));
+  };
+
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 5000);
   try {
@@ -605,24 +883,20 @@ export async function listarVramOllama(params: {
       signal: controller.signal,
     });
     if (!resp.ok) return { ok: false, itens: [] };
-    const data = (await resp.json()) as {
-      models?: Array<{
-        name?: string;
-        size?: number;
-        size_vram?: number;
-        expires_at?: string;
-      }>;
-    };
-    const itens: OllamaVramItem[] = (data.models || [])
-      .filter((m) => Boolean(m.name))
-      .map((m) => ({
-        nome: m.name || '',
-        sizeBytes: Number(m.size || 0),
-        sizeVramBytes: Number(m.size_vram || 0),
-        expiresAt: m.expires_at,
-      }));
-    return { ok: true, itens };
+    const data = await resp.json();
+    return { ok: true, itens: parsePs(data) };
   } catch {
+    if (ehUrlHttpsPublica(baseUrl)) {
+      const proxied = await chamarProxyHttpsOllama({
+        baseUrl,
+        path: '/api/ps',
+        method: 'GET',
+        token: params.token,
+      });
+      if (proxied?.ok) {
+        return { ok: true, itens: parsePs(proxied.data) };
+      }
+    }
     return { ok: false, itens: [] };
   } finally {
     window.clearTimeout(timer);
@@ -635,14 +909,25 @@ export async function descarregarModeloVramOllama(params: {
   token?: string;
 }): Promise<boolean> {
   const baseUrl = normalizarUrlEndpointLocal(params.url);
+  const payload = { model: params.modelo, keep_alive: 0 };
   try {
     const resp = await fetch(`${baseUrl}/api/generate`, {
       method: 'POST',
       headers: montarHeadersLocal(params.token, true),
-      body: JSON.stringify({ model: params.modelo, keep_alive: 0 }),
+      body: JSON.stringify(payload),
     });
     return resp.ok;
   } catch {
+    if (ehUrlHttpsPublica(baseUrl)) {
+      const proxied = await chamarProxyHttpsOllama({
+        baseUrl,
+        path: '/api/generate',
+        method: 'POST',
+        token: params.token,
+        payload,
+      });
+      return Boolean(proxied?.ok);
+    }
     return false;
   }
 }
@@ -657,6 +942,7 @@ export async function executarChatOllama(params: {
   temperature?: number;
   numCtx?: number;
   keepAlive?: OllamaKeepAlive;
+  usarStream?: boolean;
   token?: string;
   timeoutMs?: number;
   onDelta?: (partialText: string) => void;
@@ -678,26 +964,112 @@ export async function executarChatOllama(params: {
 
   const inicio = performance.now();
   let primeiroTokenMs = 0;
+  const timeoutMs = params.timeoutMs ?? 120_000;
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), params.timeoutMs ?? 90_000);
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
-  // Extrai base64 puro para Ollama /api/chat quando houver imagem
   const cleanImageBase64 =
     typeof params.imageBase64 === 'string' && params.imageBase64.includes('base64,')
       ? params.imageBase64.split('base64,')[1] || ''
       : '';
 
+  // Helper para extrair telemetria completa do JSON Ollama (stream: false)
+  const processarRespostaOllamaJson = (
+    raw: {
+      message?: { content?: string };
+      total_duration?: number;
+      load_duration?: number;
+      prompt_eval_duration?: number;
+      eval_duration?: number;
+      prompt_eval_count?: number;
+      eval_count?: number;
+      error?: string;
+    },
+    viaProxy: boolean
+  ): ResultadoChatOllama => {
+    const totalMs = Math.round(performance.now() - inicio);
+    if (raw.error) {
+      return {
+        ok: false,
+        texto: '',
+        modelo,
+        ttftMs: totalMs,
+        totalMs,
+        tokens: 0,
+        tokPerSec: 0,
+        erro: raw.error,
+      };
+    }
+
+    const bruto = raw.message?.content || '';
+    const { textoLimpo, raciocinioThink } = extrairDeepThink(bruto);
+    const totalDurationMs = Number.isFinite(Number(raw.total_duration))
+      ? Math.round(Number(raw.total_duration) / 1e6)
+      : undefined;
+    const loadDurationMs = Number.isFinite(Number(raw.load_duration))
+      ? Math.round(Number(raw.load_duration) / 1e6)
+      : undefined;
+    const promptEvalDurationMs = Number.isFinite(Number(raw.prompt_eval_duration))
+      ? Math.round(Number(raw.prompt_eval_duration) / 1e6)
+      : undefined;
+    const evalDurationMs = Number.isFinite(Number(raw.eval_duration))
+      ? Math.round(Number(raw.eval_duration) / 1e6)
+      : undefined;
+    const evalCount = Number(raw.eval_count || 0);
+    const promptEvalCount = Number(raw.prompt_eval_count || 0);
+
+    const tokens =
+      evalCount > 0
+        ? evalCount
+        : Math.max(1, Math.round(textoLimpo.split(/\s+/).filter(Boolean).length * 1.3));
+    const tokPerSec =
+      evalDurationMs && evalDurationMs > 0
+        ? Number((tokens / (evalDurationMs / 1000)).toFixed(1))
+        : totalMs > 0
+          ? Number(((tokens / totalMs) * 1000).toFixed(1))
+          : 0;
+
+    if (params.onDelta && textoLimpo) params.onDelta(textoLimpo);
+
+    return {
+      ok: Boolean(textoLimpo),
+      texto: textoLimpo,
+      raciocinioThink,
+      modelo,
+      ttftMs: loadDurationMs !== undefined && promptEvalDurationMs !== undefined
+        ? loadDurationMs + promptEvalDurationMs
+        : totalMs,
+      totalMs,
+      tokens,
+      tokPerSec,
+      telemetria: {
+        totalDurationMs,
+        loadDurationMs,
+        promptEvalDurationMs,
+        evalDurationMs,
+        promptEvalCount: promptEvalCount || undefined,
+        evalCount: evalCount || undefined,
+        viaProxy,
+      },
+      erro: textoLimpo ? undefined : 'O modelo Ollama retornou uma resposta vazia.',
+    };
+  };
+
   try {
+    // 1. Protocolo OpenAI-Compatível (/v1/chat/completions)
     if (params.apiTipo === 'openai') {
+      const apiPath = '/v1/chat/completions';
       const endpoint = baseUrl.endsWith('/v1')
         ? `${baseUrl}/chat/completions`
-        : `${baseUrl}/v1/chat/completions`;
+        : `${baseUrl}${apiPath}`;
 
       const apiMessages: Array<{
         role: 'system' | 'user' | 'assistant';
         content:
           | string
-          | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>;
+          | Array<
+              { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+            >;
       }> = [];
 
       if (params.systemPrompt.trim()) {
@@ -718,59 +1090,97 @@ export async function executarChatOllama(params: {
         }
       });
 
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: montarHeadersLocal(params.token, true),
-        body: JSON.stringify({
-          model: modelo,
-          messages: apiMessages,
-          temperature: params.temperature ?? 0.3,
-          stream: false,
-        }),
-        signal: controller.signal,
-      });
+      const payloadOpenAi = {
+        model: modelo,
+        messages: apiMessages,
+        temperature: params.temperature ?? 0.3,
+        stream: false,
+      };
 
-      const totalMs = Math.round(performance.now() - inicio);
-      if (!resp.ok) {
-        const errTxt = await resp.text().catch(() => '');
+      const parseOpenAi = (data: unknown, viaProxy: boolean): ResultadoChatOllama => {
+        const totalMs = Math.round(performance.now() - inicio);
+        const obj = (data ?? {}) as {
+          choices?: Array<{ message?: { content?: string } }>;
+          usage?: { completion_tokens?: number; prompt_tokens?: number };
+        };
+        const bruto = obj.choices?.[0]?.message?.content || '';
+        const { textoLimpo, raciocinioThink } = extrairDeepThink(bruto);
+        const tokens =
+          Number(obj.usage?.completion_tokens) ||
+          Math.max(1, Math.round(textoLimpo.split(/\s+/).filter(Boolean).length * 1.3));
+        const tokPerSec = totalMs > 0 ? Number(((tokens / totalMs) * 1000).toFixed(1)) : 0;
+        if (params.onDelta && textoLimpo) params.onDelta(textoLimpo);
         return {
-          ok: false,
-          texto: '',
+          ok: Boolean(textoLimpo),
+          texto: textoLimpo,
+          raciocinioThink,
           modelo,
           ttftMs: totalMs,
           totalMs,
-          tokens: 0,
-          tokPerSec: 0,
-          erro: `Endpoint local retornou HTTP ${resp.status}${errTxt ? `: ${errTxt.slice(0, 180)}` : ''}`,
+          tokens,
+          tokPerSec,
+          telemetria: {
+            promptEvalCount: obj.usage?.prompt_tokens,
+            evalCount: obj.usage?.completion_tokens,
+            viaProxy,
+          },
+          erro: textoLimpo ? undefined : 'O servidor local retornou uma resposta vazia.',
         };
+      };
+
+      try {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: montarHeadersLocal(params.token, true),
+          body: JSON.stringify(payloadOpenAi),
+          signal: controller.signal,
+        });
+        if (!resp.ok) {
+          const errTxt = await resp.text().catch(() => '');
+          const totalMs = Math.round(performance.now() - inicio);
+          return {
+            ok: false,
+            texto: '',
+            modelo,
+            ttftMs: totalMs,
+            totalMs,
+            tokens: 0,
+            tokPerSec: 0,
+            erro: `Endpoint retornou HTTP ${resp.status}${errTxt ? `: ${errTxt.slice(0, 180)}` : ''}`,
+          };
+        }
+        return parseOpenAi(await resp.json(), false);
+      } catch (err) {
+        if (ehUrlHttpsPublica(baseUrl)) {
+          const proxied = await chamarProxyHttpsOllama({
+            baseUrl,
+            path: apiPath,
+            method: 'POST',
+            token: params.token,
+            payload: payloadOpenAi,
+          });
+          if (proxied?.ok && proxied.data) {
+            return parseOpenAi(proxied.data, true);
+          }
+          if (proxied && !proxied.ok) {
+            const totalMs = Math.round(performance.now() - inicio);
+            return {
+              ok: false,
+              texto: '',
+              modelo,
+              ttftMs: totalMs,
+              totalMs,
+              tokens: 0,
+              tokPerSec: 0,
+              erro: proxied.error || `Gateway retornou HTTP ${proxied.status}.`,
+            };
+          }
+        }
+        throw err;
       }
-
-      const data = (await resp.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-        usage?: { completion_tokens?: number };
-      };
-      const rawText = data.choices?.[0]?.message?.content || '';
-      const texto = removerTagsThink(rawText);
-      const tokens =
-        Number(data.usage?.completion_tokens) ||
-        Math.max(1, Math.round(texto.split(/\s+/).filter(Boolean).length * 1.3));
-      const tokPerSec = totalMs > 0 ? Number(((tokens / totalMs) * 1000).toFixed(1)) : 0;
-
-      if (params.onDelta && texto) params.onDelta(texto);
-
-      return {
-        ok: Boolean(texto),
-        texto,
-        modelo,
-        ttftMs: totalMs,
-        totalMs,
-        tokens,
-        tokPerSec,
-        erro: texto ? undefined : 'O servidor local retornou uma resposta vazia.',
-      };
     }
 
-    // Protocolo nativo Ollama (/api/chat com streaming NDJSON para medir TTFT real)
+    // 2. Protocolo Nativo Ollama (/api/chat)
     const ollamaMessages: Array<{
       role: 'system' | 'user' | 'assistant';
       content: string;
@@ -789,42 +1199,55 @@ export async function executarChatOllama(params: {
       });
     });
 
-    const resp = await fetch(`${baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: montarHeadersLocal(params.token, true),
-      body: JSON.stringify({
-        model: modelo,
-        messages: ollamaMessages,
-        stream: true,
-        keep_alive: params.keepAlive ?? '5m',
-        options: {
-          temperature: params.temperature ?? 0.3,
-          num_ctx: params.numCtx ?? 8192,
-        },
-      }),
-      signal: controller.signal,
-    });
+    const usarStream = Boolean(params.usarStream);
+    const ollamaPayload = {
+      model: modelo,
+      messages: ollamaMessages,
+      stream: usarStream,
+      keep_alive: normalizarKeepAliveOllama(params.keepAlive),
+      options: {
+        temperature: params.temperature ?? 0.3,
+        num_ctx: params.numCtx ?? 8192,
+      },
+    };
 
-    if (!resp.ok) {
-      const errTxt = await resp.text().catch(() => '');
-      const totalMs = Math.round(performance.now() - inicio);
-      return {
-        ok: false,
-        texto: '',
-        modelo,
-        ttftMs: totalMs,
-        totalMs,
-        tokens: 0,
-        tokPerSec: 0,
-        erro: `Ollama retornou HTTP ${resp.status}${errTxt ? `: ${errTxt.slice(0, 180)}` : ''}`,
-      };
-    }
+    try {
+      const resp = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: montarHeadersLocal(params.token, true),
+        body: JSON.stringify(ollamaPayload),
+        signal: controller.signal,
+      });
 
-    let acumulado = '';
-    let evalCount = 0;
-    let evalDurationNs = 0;
+      if (!resp.ok) {
+        const errTxt = await resp.text().catch(() => '');
+        const totalMs = Math.round(performance.now() - inicio);
+        return {
+          ok: false,
+          texto: '',
+          modelo,
+          ttftMs: totalMs,
+          totalMs,
+          tokens: 0,
+          tokPerSec: 0,
+          erro: `Ollama retornou HTTP ${resp.status}${errTxt ? `: ${errTxt.slice(0, 200)}` : ''}`,
+        };
+      }
 
-    if (resp.body) {
+      if (!usarStream || !resp.body) {
+        const rawJson = (await resp.json()) as Parameters<typeof processarRespostaOllamaJson>[0];
+        return processarRespostaOllamaJson(rawJson, false);
+      }
+
+      // Modo streaming NDJSON opcional
+      let acumulado = '';
+      let evalCount = 0;
+      let evalDurationNs = 0;
+      let loadDurationNs = 0;
+      let promptEvalDurationNs = 0;
+      let totalDurationNs = 0;
+      let promptEvalCount = 0;
+
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -845,24 +1268,26 @@ export async function executarChatOllama(params: {
               done?: boolean;
               eval_count?: number;
               eval_duration?: number;
+              load_duration?: number;
+              prompt_eval_duration?: number;
+              total_duration?: number;
+              prompt_eval_count?: number;
               error?: string;
             };
-            if (obj.error) {
-              throw new Error(obj.error);
-            }
+            if (obj.error) throw new Error(obj.error);
             const chunk = obj.message?.content || '';
             if (chunk) {
-              if (!primeiroTokenMs) {
-                primeiroTokenMs = Math.round(performance.now() - inicio);
-              }
+              if (!primeiroTokenMs) primeiroTokenMs = Math.round(performance.now() - inicio);
               acumulado += chunk;
-              if (params.onDelta) {
-                params.onDelta(removerTagsThink(acumulado));
-              }
+              if (params.onDelta) params.onDelta(removerTagsThink(acumulado));
             }
             if (obj.done) {
               evalCount = Number(obj.eval_count || 0);
               evalDurationNs = Number(obj.eval_duration || 0);
+              loadDurationNs = Number(obj.load_duration || 0);
+              promptEvalDurationNs = Number(obj.prompt_eval_duration || 0);
+              totalDurationNs = Number(obj.total_duration || 0);
+              promptEvalCount = Number(obj.prompt_eval_count || 0);
             }
           } catch (parseErr) {
             if (parseErr instanceof Error && !parseErr.message.includes('JSON')) {
@@ -871,48 +1296,85 @@ export async function executarChatOllama(params: {
           }
         }
       }
-    } else {
-      const raw = (await resp.json()) as {
-        message?: { content?: string };
-        eval_count?: number;
-        eval_duration?: number;
+
+      const totalMs = Math.round(performance.now() - inicio);
+      const { textoLimpo, raciocinioThink } = extrairDeepThink(acumulado);
+      const tokens =
+        evalCount > 0
+          ? evalCount
+          : Math.max(1, Math.round(textoLimpo.split(/\s+/).filter(Boolean).length * 1.3));
+      const tokPerSec =
+        evalDurationNs > 0
+          ? Number((tokens / (evalDurationNs / 1e9)).toFixed(1))
+          : totalMs > 0
+            ? Number(((tokens / totalMs) * 1000).toFixed(1))
+            : 0;
+
+      return {
+        ok: Boolean(textoLimpo),
+        texto: textoLimpo,
+        raciocinioThink,
+        modelo,
+        ttftMs: primeiroTokenMs || totalMs,
+        totalMs,
+        tokens,
+        tokPerSec,
+        telemetria: {
+          totalDurationMs: totalDurationNs ? Math.round(totalDurationNs / 1e6) : undefined,
+          loadDurationMs: loadDurationNs ? Math.round(loadDurationNs / 1e6) : undefined,
+          promptEvalDurationMs: promptEvalDurationNs
+            ? Math.round(promptEvalDurationNs / 1e6)
+            : undefined,
+          evalDurationMs: evalDurationNs ? Math.round(evalDurationNs / 1e6) : undefined,
+          promptEvalCount: promptEvalCount || undefined,
+          evalCount: evalCount || undefined,
+          viaProxy: false,
+        },
+        erro: textoLimpo ? undefined : 'O modelo Ollama retornou uma resposta vazia.',
       };
-      acumulado = raw.message?.content || '';
-      evalCount = Number(raw.eval_count || 0);
-      evalDurationNs = Number(raw.eval_duration || 0);
+    } catch (directErr) {
+      // Contingência anti-CORS automática via proxy HTTPS seguro para túneis remotos (ngrok/Caddy)
+      if (ehUrlHttpsPublica(baseUrl)) {
+        const proxied = await chamarProxyHttpsOllama({
+          baseUrl,
+          path: '/api/chat',
+          method: 'POST',
+          token: params.token,
+          payload: { ...ollamaPayload, stream: false },
+        });
+        if (proxied?.ok && proxied.data) {
+          return processarRespostaOllamaJson(
+            proxied.data as Parameters<typeof processarRespostaOllamaJson>[0],
+            true
+          );
+        }
+        if (proxied && !proxied.ok) {
+          const totalMs = Math.round(performance.now() - inicio);
+          return {
+            ok: false,
+            texto: '',
+            modelo,
+            ttftMs: totalMs,
+            totalMs,
+            tokens: 0,
+            tokPerSec: 0,
+            erro:
+              proxied.status === 401 || proxied.status === 403
+                ? `Token/API Key recusado pelo gateway Ollama (HTTP ${proxied.status}).`
+                : proxied.error || `Gateway Ollama retornou HTTP ${proxied.status}.`,
+          };
+        }
+      }
+      throw directErr;
     }
-
-    const totalMs = Math.round(performance.now() - inicio);
-    const texto = removerTagsThink(acumulado);
-    const tokens =
-      evalCount > 0
-        ? evalCount
-        : Math.max(1, Math.round(texto.split(/\s+/).filter(Boolean).length * 1.3));
-    const tokPerSec =
-      evalDurationNs > 0
-        ? Number((tokens / (evalDurationNs / 1e9)).toFixed(1))
-        : totalMs > 0
-          ? Number(((tokens / totalMs) * 1000).toFixed(1))
-          : 0;
-
-    return {
-      ok: Boolean(texto),
-      texto,
-      modelo,
-      ttftMs: primeiroTokenMs || totalMs,
-      totalMs,
-      tokens,
-      tokPerSec,
-      erro: texto ? undefined : 'O modelo Ollama retornou uma resposta vazia.',
-    };
   } catch (err) {
     const totalMs = Math.round(performance.now() - inicio);
     const msg =
       err instanceof Error && err.name === 'AbortError'
-        ? 'Tempo limite esgotado aguardando resposta do Ollama Local.'
+        ? 'Tempo limite esgotado aguardando resposta do Ollama.'
         : err instanceof Error
           ? err.message
-          : 'Erro de comunicação com o Ollama Local.';
+          : 'Erro de comunicação com o Ollama.';
     return {
       ok: false,
       texto: '',
@@ -970,7 +1432,12 @@ export async function buscarStatusServidoresIA(): Promise<StatusServidorIA> {
         ? data.geminiDisponivel
         : Boolean(data.fallbackDisponivel) || (data.provedor || '').includes('Gemini');
 
-    const nvidiaModeloPadrao = data.nvidiaModeloPadrao || CONFIG_IA_PADRAO.modeloNvidia;
+    const rawNvidiaDefault = (data.nvidiaModeloPadrao || '').trim();
+    const nvidiaModeloPadrao =
+      rawNvidiaDefault && !ehChaveApiAcidental(rawNvidiaDefault)
+        ? rawNvidiaDefault
+        : CONFIG_IA_PADRAO.modeloNvidia;
+
     const modelosNvidia = MODELOS_NVIDIA_CATALOGO.some((m) => m.id === nvidiaModeloPadrao)
       ? MODELOS_NVIDIA_CATALOGO
       : [
@@ -1001,12 +1468,15 @@ export async function testarModeloIA(params: {
   provedor: Exclude<ProvedorIASgrh, 'auto'>;
   modelo: string;
   prompt: string;
+  systemPrompt?: string;
+  imageBase64?: string | null;
   ollamaUrl?: string;
   ollamaApiTipo?: OllamaApiTipo;
   ollamaToken?: string;
   ollamaNumCtx?: number;
   ollamaKeepAlive?: OllamaKeepAlive;
   ollamaTemperatura?: number;
+  ollamaModoStream?: boolean;
 }): Promise<ResultadoTesteModeloIA> {
   const id = `tst_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const testadoEm = new Date().toISOString();
@@ -1019,26 +1489,35 @@ export async function testarModeloIA(params: {
       apiTipo,
       modelo: params.modelo,
       systemPrompt:
-        'Você é o Assistente Técnico do SGRH da Prefeitura Municipal de Rio Claro/RJ. Responda em português do Brasil de forma clara, objetiva e direta (máximo 5 linhas).',
+        params.systemPrompt?.trim() ||
+        'Você é o Assistente Técnico do SGRH da Prefeitura Municipal de Rio Claro/RJ. Responda em português do Brasil de forma clara, objetiva e direta.',
       messages: [{ role: 'user', content: params.prompt }],
+      imageBase64: params.imageBase64 || null,
       temperature: params.ollamaTemperatura ?? 0.3,
       numCtx: params.ollamaNumCtx ?? 8192,
       keepAlive: params.ollamaKeepAlive ?? '5m',
+      usarStream: params.ollamaModoStream ?? false,
       token: params.ollamaToken,
-      timeoutMs: 60_000,
+      timeoutMs: 120_000,
     });
     return {
       id,
       ok: res.ok,
       provedor: params.provedor,
       provedorLabel:
-        params.provedor === 'openai_compat_local' ? 'Servidor Local OpenAI' : 'Local Ollama',
+        params.provedor === 'openai_compat_local'
+          ? 'Servidor Local OpenAI'
+          : res.telemetria?.viaProxy
+            ? 'Ollama (Gateway HTTPS)'
+            : 'Ollama',
       modelo: params.modelo,
       resposta: res.texto,
+      raciocinioThink: res.raciocinioThink,
       ttftMs: res.ttftMs,
       totalMs: res.totalMs,
       tokens: res.tokens,
       tokPerSec: res.tokPerSec,
+      telemetria: res.telemetria,
       erro: res.erro,
       testadoEm,
     };
