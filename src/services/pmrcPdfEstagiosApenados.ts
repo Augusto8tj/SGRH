@@ -742,85 +742,135 @@ export async function gerarPdfEstagioOuApenadoPmrc(
     }
 
     // -------------------------------------------------------------------------
-    // 25. FOLHA DE FREQUÊNCIA MENSAL DO ESTÁGIO (INDIVIDUAL OU LOTE SECRETARIA)
+    // -------------------------------------------------------------------------
+    // 25. FOLHA DE FREQUÊNCIA MENSAL DO ESTÁGIO (AVULSA 1 PÁG., INDIVIDUAL OU LOTE)
     // -------------------------------------------------------------------------
     case 'folha_frequencia_estagiario': {
-      const rec = reconciliarBaseEstagios({
-        estagiariosRaw: ctx.estagiarios || (ctx.estagiario ? [ctx.estagiario] : []),
-        tutoresRaw: ctx.tutores || [],
-        contratosRaw: ctx.contratosEstagiario || [],
-      });
-      const filtroSecCanon = chaveSecretariaCanon(custom.filtroSecretariaEstagio);
-      const estSelReconciliado = ctx.estagiario
-        ? rec.estagiarios.find((e) => e.id && e.id === ctx.estagiario?.id) ?? ctx.estagiario
-        : null;
-      const listaEstagiarios: Estagiario[] = estSelReconciliado
-        ? [estSelReconciliado]
-        : rec.estagiarios
-            .filter((e) => statusEstagiarioNorm(e) === 'ativo')
-            .filter((e) =>
-              filtroSecCanon ? chaveSecretariaCanon(e.secretaria) === filtroSecCanon : true
-            )
-            .slice(0, 40);
+      const ehAvulsa = Boolean(custom.folhaFrequenciaAvulsa);
+      const mesEfetivo = mes >= 1 && mes <= 12 ? mes : new Date().getMonth() + 1;
+      const anoEfetivo = ano >= 2000 && ano <= 2100 ? ano : new Date().getFullYear();
+      const compLabelEfetivo = `${nomeMesPTBR(mesEfetivo).toUpperCase()}/${anoEfetivo}`;
+      const compCodigoEfetivo = `${String(mesEfetivo).padStart(2, '0')}_${anoEfetivo}`;
 
-      const alvos = listaEstagiarios.length > 0 ? listaEstagiarios : [estagiarioExemplo()];
+      const rec = ehAvulsa
+        ? null
+        : reconciliarBaseEstagios({
+            estagiariosRaw: ctx.estagiarios || (ctx.estagiario ? [ctx.estagiario] : []),
+            tutoresRaw: ctx.tutores || [],
+            contratosRaw: ctx.contratosEstagiario || [],
+          });
+      const filtroSecCanon = chaveSecretariaCanon(custom.filtroSecretariaEstagio);
+      const estSelReconciliado =
+        !ehAvulsa && ctx.estagiario && rec
+          ? rec.estagiarios.find((e) => e.id && e.id === ctx.estagiario?.id) ?? ctx.estagiario
+          : null;
+      const listaEstagiarios: Estagiario[] = ehAvulsa || !rec
+        ? []
+        : estSelReconciliado
+          ? [estSelReconciliado]
+          : rec.estagiarios
+              .filter((e) => statusEstagiarioNorm(e) === 'ativo')
+              .filter((e) =>
+                filtroSecCanon ? chaveSecretariaCanon(e.secretaria) === filtroSecCanon : true
+              )
+              .slice(0, 40);
+
+      const alvos: Array<Estagiario | null> = ehAvulsa
+        ? [null]
+        : listaEstagiarios.length > 0
+          ? listaEstagiarios
+          : [estagiarioExemplo()];
+
       const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-      const feriadosMap = new Map(gerarFeriadosDoAno(ano).map((f) => [f.data, f.nome]));
-      const diasNoMes = new Date(ano, mes, 0).getDate();
+      const feriadosMap = new Map(gerarFeriadosDoAno(anoEfetivo).map((f) => [f.data, f.nome]));
+      const diasNoMes = new Date(anoEfetivo, mesEfetivo, 0).getDate();
 
       for (let idx = 0; idx < alvos.length; idx++) {
         const est = alvos[idx];
         if (idx > 0) doc.addPage();
 
-        const contratosEst = est.id ? rec.contratosPorEstagiario.get(est.id) ?? [] : [];
-        const contratoAtivo =
-          (est.id ? rec.contratoAtivoPorEstagiario.get(est.id) : undefined) ??
-          contratosEst.find((ct) => ct.ativo) ??
-          contratosEst[0] ??
-          (ctx.estagiario?.id === est.id
-            ? ctx.contratosEstagiario?.find((ct) => ct.ativo) ?? ctx.contratosEstagiario?.[0]
-            : undefined);
+        const contratosEst =
+          est && est.id && rec ? rec.contratosPorEstagiario.get(est.id) ?? [] : [];
+        const contratoAtivo = est
+          ? (est.id && rec ? rec.contratoAtivoPorEstagiario.get(est.id) : undefined) ??
+            contratosEst.find((ct) => ct.ativo) ??
+            contratosEst[0] ??
+            (ctx.estagiario?.id === est.id
+              ? ctx.contratosEstagiario?.find((ct) => ct.ativo) ?? ctx.contratosEstagiario?.[0]
+              : undefined)
+          : undefined;
 
         let y = await desenharCabecalhoInstitucional(doc, {
           titulo: 'Folha de Frequência de Estágio',
-          subtitulo: `Competência: ${competenciaLabel} • Lei Federal nº 11.788/2008`,
-          etiquetaCodigo: `${String(mes).padStart(2, '0')}/${ano}`,
+          subtitulo: `Competência: ${compLabelEfetivo} • Lei Federal nº 11.788/2008`,
+          etiquetaCodigo: `${String(mesEfetivo).padStart(2, '0')}/${anoEfetivo}`,
           compacto: true,
           configs,
         });
 
+        const cabecalhoLinhas = est
+          ? [
+              [
+                {
+                  content: `Estagiário(a): ${est.nome.toUpperCase()}`,
+                  colSpan: 2,
+                  styles: { fontStyle: 'bold' as const },
+                },
+                `CPF: ${cpfEstagiario(est, false)}`,
+              ],
+              [
+                `Curso: ${est.curso || '_______________________'}`,
+                `Nível: ${est.nivel.toUpperCase()}`,
+                `Regime: ${est.tipoRemuneracao === 'remunerado' ? 'Remunerado' : 'Obrigatório'}`,
+              ],
+              [
+                `Secretaria: ${est.secretaria}`,
+                `Lotação / Setor: ${est.setor || '____________________'}`,
+                `Supervisor(a): ${est.tutorNome || '____________________'}`,
+              ],
+              [
+                `Contrato CIEE: ${contratoAtivo?.numeroContrato || '________________'}`,
+                `Início: ${contratoAtivo?.dataInicio ? formatarDataBR(contratoAtivo.dataInicio) : '____/____/______'}`,
+                `Término: ${contratoAtivo?.dataFinal ? formatarDataBR(contratoAtivo.dataFinal) : '____/____/______'}`,
+              ],
+            ]
+          : [
+              [
+                {
+                  content: 'Estagiário(a):',
+                  colSpan: 2,
+                  styles: { fontStyle: 'bold' as const },
+                },
+                'CPF:',
+              ],
+              [
+                'Curso:',
+                'Nível:  (  ) Médio    (  ) Superior',
+                'Regime:  (  ) Remunerado   (  ) Obrigatório',
+              ],
+              ['Secretaria:', 'Lotação / Setor:', 'Supervisor(a):'],
+              ['Contrato CIEE / Matrícula:', 'Início: ____/____/______', 'Término: ____/____/______'],
+            ];
+
         autoTable(doc, {
           startY: y,
           theme: 'grid',
-          styles: { fontSize: 7.5, cellPadding: 1.4, textColor: PMRC_COLORS.ink, lineColor: PMRC_COLORS.border },
-          body: [
-            [
-              { content: `Estagiário(a): ${est.nome.toUpperCase()}`, colSpan: 2, styles: { fontStyle: 'bold' } },
-              `CPF: ${cpfEstagiario(est, false)}`,
-            ],
-            [
-              `Curso: ${est.curso || '_______________________'}`,
-              `Nível: ${est.nivel.toUpperCase()}`,
-              `Regime: ${est.tipoRemuneracao === 'remunerado' ? 'Remunerado' : 'Obrigatório'}`,
-            ],
-            [
-              `Secretaria: ${est.secretaria}`,
-              `Lotação / Setor: ${est.setor || '____________________'}`,
-              `Supervisor(a): ${est.tutorNome || '____________________'}`,
-            ],
-            [
-              `Contrato CIEE: ${contratoAtivo?.numeroContrato || '________________'}`,
-              `Início: ${contratoAtivo?.dataInicio ? formatarDataBR(contratoAtivo.dataInicio) : '____/____/______'}`,
-              `Término: ${contratoAtivo?.dataFinal ? formatarDataBR(contratoAtivo.dataFinal) : '____/____/______'}`,
-            ],
-          ],
+          styles: {
+            fontSize: 7.5,
+            cellPadding: est ? 1.4 : 1.75,
+            textColor: PMRC_COLORS.ink,
+            lineColor: PMRC_COLORS.border,
+          },
+          body: cabecalhoLinhas,
           margin: { left: 15, right: 15 },
         });
         y = obterFinalY(doc, y + 24) + 2.5;
 
-        const linhasDias: Array<Array<string | { content: string; colSpan?: number; styles?: Record<string, unknown> }>> = [];
+        const linhasDias: Array<
+          Array<string | { content: string; colSpan?: number; styles?: Record<string, unknown> }>
+        > = [];
         for (let dia = 1; dia <= diasNoMes; dia++) {
-          const iso = `${ano}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
+          const iso = `${anoEfetivo}-${String(mesEfetivo).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
           const dow = new Date(`${iso}T12:00:00`).getDay();
           const diaSemana = DIAS_SEMANA_CURTO[dow];
           const ehFimDeSemana = dow === 0 || dow === 6;
@@ -828,22 +878,39 @@ export async function gerarPdfEstagioOuApenadoPmrc(
 
           if (ehFimDeSemana) {
             linhasDias.push([
-              { content: String(dia).padStart(2, '0'), styles: { fillColor: [241, 245, 249], textColor: PMRC_COLORS.muted, fontStyle: 'bold' } },
+              {
+                content: String(dia).padStart(2, '0'),
+                styles: { fillColor: [241, 245, 249], textColor: PMRC_COLORS.muted, fontStyle: 'bold' },
+              },
               { content: diaSemana, styles: { fillColor: [241, 245, 249], textColor: PMRC_COLORS.muted } },
               {
                 content: dow === 0 ? 'DOMINGO' : 'SÁBADO',
                 colSpan: 6,
-                styles: { fillColor: [241, 245, 249], textColor: PMRC_COLORS.muted, halign: 'center', fontStyle: 'italic' },
+                styles: {
+                  fillColor: [241, 245, 249],
+                  textColor: PMRC_COLORS.muted,
+                  halign: 'center',
+                  fontStyle: 'italic',
+                },
               },
             ]);
           } else if (feriadoNome) {
             linhasDias.push([
-              { content: String(dia).padStart(2, '0'), styles: { fillColor: PMRC_COLORS.amberBg, textColor: PMRC_COLORS.amberInk, fontStyle: 'bold' } },
+              {
+                content: String(dia).padStart(2, '0'),
+                styles: { fillColor: PMRC_COLORS.amberBg, textColor: PMRC_COLORS.amberInk, fontStyle: 'bold' },
+              },
               { content: diaSemana, styles: { fillColor: PMRC_COLORS.amberBg, textColor: PMRC_COLORS.amberInk } },
               {
                 content: `FERIADO / PONTO FACULTATIVO — ${feriadoNome.toUpperCase()}`,
                 colSpan: 6,
-                styles: { fillColor: PMRC_COLORS.amberBg, textColor: PMRC_COLORS.amberInk, halign: 'center', fontStyle: 'bold', fontSize: 6.6 },
+                styles: {
+                  fillColor: PMRC_COLORS.amberBg,
+                  textColor: PMRC_COLORS.amberInk,
+                  halign: 'center',
+                  fontStyle: 'bold',
+                  fontSize: 6.6,
+                },
               },
             ]);
           } else {
@@ -865,8 +932,20 @@ export async function gerarPdfEstagioOuApenadoPmrc(
           ],
           body: linhasDias,
           theme: 'grid',
-          styles: { fontSize: 6.7, cellPadding: 0.95, textColor: PMRC_COLORS.ink, lineColor: PMRC_COLORS.border, halign: 'center' },
-          headStyles: { fillColor: PMRC_COLORS.navy, textColor: 255, fontSize: 7, fontStyle: 'bold', cellPadding: 1.1 },
+          styles: {
+            fontSize: 6.7,
+            cellPadding: 0.95,
+            textColor: PMRC_COLORS.ink,
+            lineColor: PMRC_COLORS.border,
+            halign: 'center',
+          },
+          headStyles: {
+            fillColor: PMRC_COLORS.navy,
+            textColor: 255,
+            fontSize: 7,
+            fontStyle: 'bold',
+            cellPadding: 1.1,
+          },
           columnStyles: {
             0: { cellWidth: 10 },
             1: { cellWidth: 12 },
@@ -884,7 +963,11 @@ export async function gerarPdfEstagioOuApenadoPmrc(
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.5);
         doc.setTextColor(...PMRC_COLORS.slate);
-        doc.text('Total de Faltas: ______   Dias de Recesso: ______   Observações: _____________________________________________________', 15, endY);
+        doc.text(
+          'Total de Faltas: ______   Dias de Recesso: ______   Observações: _____________________________________________________',
+          15,
+          endY
+        );
 
         const sigY = Math.min(endY + 14, 275);
         doc.setDrawColor(...PMRC_COLORS.ink);
@@ -894,29 +977,50 @@ export async function gerarPdfEstagioOuApenadoPmrc(
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(7.8);
         doc.setTextColor(...PMRC_COLORS.ink);
-        doc.text(est.nome.toUpperCase(), 56, sigY + 4, { align: 'center' });
+        doc.text(est ? est.nome.toUpperCase() : 'Assinatura do(a) Estagiário(a)', 56, sigY + 4, {
+          align: 'center',
+        });
         doc.text('Responsável do Setor / Supervisor', 154, sigY + 4, { align: 'center' });
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7);
         doc.setTextColor(...PMRC_COLORS.muted);
-        doc.text('Estagiário(a)', 56, sigY + 7.5, { align: 'center' });
-        doc.text(`Carimbo e Assinatura • ${formatarDataBR(dataIso)}`, 154, sigY + 7.5, { align: 'center' });
+        doc.text(est ? 'Estagiário(a)' : 'Nome legível / Assinatura', 56, sigY + 7.5, {
+          align: 'center',
+        });
+        doc.text(
+          est
+            ? `Carimbo e Assinatura • ${formatarDataBR(dataIso)}`
+            : 'Carimbo e Assinatura • ____/____/______',
+          154,
+          sigY + 7.5,
+          { align: 'center' }
+        );
       }
 
-      aplicarRodapeInstitucional(doc, dataIso, `Folha de Frequência Estágio — ${competenciaLabel}`);
+      aplicarRodapeInstitucional(doc, dataIso, `Folha de Frequência Estágio — ${compLabelEfetivo}`);
 
+      const primeiroEst = alvos[0];
       return {
         blob: doc.output('blob'),
-        nomeArquivo:
-          alvos.length === 1
-            ? `FolhaFrequencia_${sanitizarNomeArquivo(alvos[0].nome)}_${competenciaCodigo}.pdf`
-            : `FolhasFrequencia_Lote_${competenciaCodigo}_${alvos.length}est.pdf`,
-        titulo:
-          alvos.length === 1
-            ? `Folha de Frequência — ${alvos[0].nome}`
+        nomeArquivo: ehAvulsa
+          ? `FolhaFrequencia_Avulsa_${compCodigoEfetivo}.pdf`
+          : alvos.length === 1 && primeiroEst
+            ? `FolhaFrequencia_${sanitizarNomeArquivo(primeiroEst.nome)}_${compCodigoEfetivo}.pdf`
+            : `FolhasFrequencia_Lote_${compCodigoEfetivo}_${alvos.length}est.pdf`,
+        titulo: ehAvulsa
+          ? `Folha de Frequência Avulsa em Branco — ${compLabelEfetivo}`
+          : alvos.length === 1 && primeiroEst
+            ? `Folha de Frequência — ${primeiroEst.nome}`
             : `Folhas de Frequência em Lote (${alvos.length} estagiários)`,
-        subtitulo: `Competência ${competenciaLabel}`,
-        textoSei: `FOLHA DE FREQUÊNCIA DO ESTÁGIO — ${competenciaLabel}\nEstagiário(s): ${alvos.map((a) => `${a.nome} (${a.secretaria})`).join(', ')}`,
+        subtitulo: ehAvulsa
+          ? `Modelo 1 página sem dados pessoais • Competência ${compLabelEfetivo}`
+          : `Competência ${compLabelEfetivo}`,
+        textoSei: ehAvulsa
+          ? `FOLHA DE FREQUÊNCIA AVULSA EM BRANCO — ${compLabelEfetivo}\nModelo genérico de 1 página sem dados pessoais para preenchimento e assinatura.`
+          : `FOLHA DE FREQUÊNCIA DO ESTÁGIO — ${compLabelEfetivo}\nEstagiário(s): ${alvos
+              .filter((a): a is Estagiario => Boolean(a))
+              .map((a) => `${a.nome} (${a.secretaria})`)
+              .join(', ')}`,
         paginas: doc.getNumberOfPages(),
       };
     }

@@ -2422,20 +2422,55 @@ export function DocumentSmartSelector({
         {specAtual.targetMode === 'estagiario_unico' && (
           <div className="space-y-2">
             {specAtual.id === 'folha_frequencia_estagiario' && (
-              <button
-                type="button"
-                onClick={() => onSelectEstagiario('')}
-                className={`w-full px-3 py-2 text-xs font-semibold rounded-lg border text-left transition-colors flex items-center justify-between gap-2 ${
-                  !estagiarioId
-                    ? 'bg-blue-900 text-white border-blue-900'
-                    : 'bg-blue-50/70 text-blue-950 border-blue-200 hover:bg-blue-100/70'
-                }`}
-              >
-                <span className="truncate">
-                  Todos os estagiários ativos em lote (1 página por estagiário)
-                </span>
-                {!estagiarioId && <Check className="w-3.5 h-3.5 shrink-0" />}
-              </button>
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectEstagiario('');
+                    onUpdateCustom({
+                      folhaFrequenciaAvulsa: true,
+                      mesCompetencia:
+                        custom.mesCompetencia > 0
+                          ? custom.mesCompetencia
+                          : new Date().getMonth() + 1,
+                      anoCompetencia:
+                        custom.anoCompetencia > 0
+                          ? custom.anoCompetencia
+                          : new Date().getFullYear(),
+                    });
+                  }}
+                  className={`w-full px-3 py-2 text-xs font-semibold rounded-lg border text-left transition-colors flex items-center justify-between gap-2 ${
+                    custom.folhaFrequenciaAvulsa
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-emerald-50/80 text-emerald-950 border-emerald-200 hover:bg-emerald-100/80'
+                  }`}
+                >
+                  <span className="truncate">
+                    Folha Avulsa em Branco (1 pág. · ideal para WhatsApp — sem dados pessoais)
+                  </span>
+                  {custom.folhaFrequenciaAvulsa && <Check className="w-3.5 h-3.5 shrink-0" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectEstagiario('');
+                    onUpdateCustom({ folhaFrequenciaAvulsa: false });
+                  }}
+                  className={`w-full px-3 py-2 text-xs font-semibold rounded-lg border text-left transition-colors flex items-center justify-between gap-2 ${
+                    !estagiarioId && !custom.folhaFrequenciaAvulsa
+                      ? 'bg-blue-900 text-white border-blue-900'
+                      : 'bg-blue-50/70 text-blue-950 border-blue-200 hover:bg-blue-100/70'
+                  }`}
+                >
+                  <span className="truncate">
+                    Todos os estagiários ativos em lote (1 página por estagiário)
+                  </span>
+                  {!estagiarioId && !custom.folhaFrequenciaAvulsa && (
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                </button>
+              </div>
             )}
 
             <div className="max-h-52 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
@@ -2445,12 +2480,17 @@ export function DocumentSmartSelector({
                 </p>
               ) : (
                 estagiariosFiltrados.slice(0, 60).map((est) => {
-                  const selected = est.id === estagiarioId;
+                  const selected = est.id === estagiarioId && !custom.folhaFrequenciaAvulsa;
                   return (
                     <button
                       key={est.id}
                       type="button"
-                      onClick={() => est.id && onSelectEstagiario(est.id)}
+                      onClick={() => {
+                        if (custom.folhaFrequenciaAvulsa) {
+                          onUpdateCustom({ folhaFrequenciaAvulsa: false });
+                        }
+                        if (est.id) onSelectEstagiario(est.id);
+                      }}
                       className={`w-full text-left px-3 py-2 transition-colors flex items-start justify-between gap-2 ${
                         selected ? 'bg-blue-50/90 text-blue-950' : 'hover:bg-slate-50 text-slate-800'
                       }`}

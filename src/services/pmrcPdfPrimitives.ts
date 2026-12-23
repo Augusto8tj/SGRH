@@ -147,6 +147,7 @@ export interface PmrcFormCustomFields {
   // Estágios
   mesCompetencia: number;
   anoCompetencia: number;
+  folhaFrequenciaAvulsa: boolean;
   filtroSecretariaEstagio: string;
   filtroSupervisorEstagio: string;
   filtroStatusEstagio: 'ativo' | 'todos' | 'desligado' | 'suspenso';
@@ -854,6 +855,7 @@ export function criarCamposPadraoPmrc(
     comissaoMembro3: 'Claudinéia dos Santos Bueno — Mat. 21/865',
     mesCompetencia: agora.getMonth() + 1,
     anoCompetencia: agora.getFullYear(),
+    folhaFrequenciaAvulsa: false,
     filtroSecretariaEstagio: '',
     filtroSupervisorEstagio: '',
     filtroStatusEstagio: 'ativo',

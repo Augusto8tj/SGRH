@@ -51,6 +51,7 @@ import {
   calcularLancamentoEstagio,
   formatarMoedaBRL,
   hojeISO,
+  nomeMesPTBR,
   verificarTeto24Meses,
 } from '../services/domainRules.ts';
 import { gerarDocumentoPmrc } from '../services/pmrcFormsCatalog.ts';
@@ -180,6 +181,12 @@ export function EstagioFrequenciaFolhaWorkspace({
 
   // Impressão em lote de folhas de ponto em branco
   const [gerandoFolhasPonto, setGerandoFolhasPonto] = useState(false);
+
+  // Folha avulsa em branco (1 página sem dados pessoais — ideal para WhatsApp)
+  const [modalAvulsaAberto, setModalAvulsaAberto] = useState(false);
+  const [mesAvulsa, setMesAvulsa] = useState<number>(() => new Date().getMonth() + 1);
+  const [anoAvulsa, setAnoAvulsa] = useState<number>(() => new Date().getFullYear());
+  const [gerandoAvulsa, setGerandoAvulsa] = useState(false);
 
   // Resumo por Secretaria colapsável
   const [resumoSecAberto, setResumoSecAberto] = useState(true);
@@ -723,6 +730,48 @@ export function EstagioFrequenciaFolhaWorkspace({
     }
   }
 
+  async function handleBaixarFolhaAvulsaEmBranco(mesAlvo = mesAvulsa, anoAlvo = anoAvulsa) {
+    setGerandoAvulsa(true);
+    try {
+      const custom = criarCamposPadraoPmrc(configs);
+      custom.mesCompetencia = mesAlvo;
+      custom.anoCompetencia = anoAlvo;
+      custom.folhaFrequenciaAvulsa = true;
+      const gerado = await gerarDocumentoPmrc('folha_frequencia_estagiario', {
+        estagiario: null,
+        estagiarios: [],
+        tutores: [],
+        configs,
+        custom,
+      });
+      baixarBlob(gerado.blob, gerado.nomeArquivo);
+      onNotify(
+        'sucesso',
+        `Folha avulsa em branco (1 página) de ${nomeMesPTBR(mesAlvo)}/${anoAlvo} baixada — pronta para enviar no WhatsApp.`
+      );
+      setModalAvulsaAberto(false);
+    } catch (error) {
+      onNotify(
+        'erro',
+        error instanceof Error ? error.message : 'Erro ao gerar folha de frequência avulsa.'
+      );
+    } finally {
+      setGerandoAvulsa(false);
+    }
+  }
+
+  function abrirModalFolhaAvulsa() {
+    if (folhaAtual) {
+      setMesAvulsa(folhaAtual.mes);
+      setAnoAvulsa(folhaAtual.ano);
+    } else {
+      const agora = new Date();
+      setMesAvulsa(agora.getMonth() + 1);
+      setAnoAvulsa(agora.getFullYear());
+    }
+    setModalAvulsaAberto(true);
+  }
+
   async function handleConfirmarFinalizar() {
     if (!folhaAtual) return;
     if (dirtyIds.size > 0) {
@@ -795,31 +844,175 @@ export function EstagioFrequenciaFolhaWorkspace({
 
   const seiAlterado = Boolean(folhaAtual && seiNupEdit.trim() !== (folhaAtual.seiNup || '').trim());
 
+  const modalFolhaAvulsaNode = modalAvulsaAberto ? (
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+      onClick={() => !gerandoAvulsa && setModalAvulsaAberto(false)}
+    >
+      <div
+        className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-xl p-5 space-y-4 text-left"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Folha de Frequência Avulsa (1 página · WhatsApp)
+            </h3>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Gera 1 página A4 sem nome nem CPF preenchido — apenas com o mês/ano e os sábados,
+              domingos e feriados de Rio Claro marcados (seguro para LGPD em grupos).
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={gerandoAvulsa}
+            onClick={() => setModalAvulsaAberto(false)}
+            className="text-slate-400 hover:text-slate-700 text-xs font-semibold px-1.5 py-0.5 rounded"
+          >
+            Fechar
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-medium text-slate-500">Atalhos:</span>
+          {[
+            {
+              label: `Dezembro/${new Date().getFullYear()}`,
+              m: 12,
+              a: new Date().getFullYear(),
+            },
+            {
+              label: `Janeiro/${new Date().getFullYear() + 1}`,
+              m: 1,
+              a: new Date().getFullYear() + 1,
+            },
+            {
+              label: `${nomeMesPTBR(new Date().getMonth() + 1)}/${new Date().getFullYear()}`,
+              m: new Date().getMonth() + 1,
+              a: new Date().getFullYear(),
+            },
+          ]
+            .filter(
+              (item, idx, arr) =>
+                arr.findIndex((x) => x.m === item.m && x.a === item.a) === idx
+            )
+            .map((at) => (
+              <button
+                key={`${at.m}-${at.a}`}
+                type="button"
+                onClick={() => {
+                  setMesAvulsa(at.m);
+                  setAnoAvulsa(at.a);
+                }}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors ${
+                  mesAvulsa === at.m && anoAvulsa === at.a
+                    ? 'bg-emerald-700 text-white border-emerald-700'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {at.label}
+              </button>
+            ))}
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Mês</label>
+            <select
+              value={mesAvulsa}
+              onChange={(e) => setMesAvulsa(Number(e.target.value))}
+              className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+            >
+              {Array.from({ length: 12 }, (_, idx) => (
+                <option key={idx + 1} value={idx + 1}>
+                  {String(idx + 1).padStart(2, '0')} — {nomeMesPTBR(idx + 1)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Ano</label>
+            <select
+              value={anoAvulsa}
+              onChange={(e) => setAnoAvulsa(Number(e.target.value))}
+              className="w-full min-h-[40px] px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white tabular-nums"
+            >
+              {Array.from({ length: 6 }, (_, idx) => new Date().getFullYear() + 2 - idx).map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+          <button
+            type="button"
+            disabled={gerandoAvulsa}
+            onClick={() => setModalAvulsaAberto(false)}
+            className="min-h-[38px] px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            disabled={gerandoAvulsa}
+            onClick={() => void handleBaixarFolhaAvulsaEmBranco()}
+            className="min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5"
+          >
+            {gerandoAvulsa ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            {gerandoAvulsa
+              ? 'Gerando PDF...'
+              : `Baixar PDF (${String(mesAvulsa).padStart(2, '0')}/${anoAvulsa})`}
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   // Estado vazio: nenhuma folha criada ainda
   if (!folhaAtual) {
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-4">
-        <div className="w-12 h-12 rounded-xl bg-blue-50 text-blue-900 flex items-center justify-center mx-auto">
-          <FileSpreadsheet className="w-6 h-6" />
+      <>
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-4">
+          <div className="w-12 h-12 rounded-xl bg-blue-50 text-blue-900 flex items-center justify-center mx-auto">
+            <FileSpreadsheet className="w-6 h-6" />
+          </div>
+          <div className="max-w-md mx-auto">
+            <h3 className="text-base font-semibold text-slate-900">
+              Nenhuma competência de frequência aberta
+            </h3>
+            <p className="text-sm text-slate-600 mt-1">
+              Abra a competência do mês para controlar o recebimento das folhas de ponto, lançar
+              faltas ou recesso e emitir o Memorando de Pagamento oficial.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={onAbrirNovaFolha}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-blue-900 text-white text-sm font-semibold hover:bg-blue-800 transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              Abrir Nova Competência
+            </button>
+            <button
+              type="button"
+              onClick={abrirModalFolhaAvulsa}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-900 text-sm font-semibold hover:bg-emerald-100 transition-colors"
+            >
+              <Download className="w-4 h-4 text-emerald-700" />
+              Folha Avulsa (1 pág. WhatsApp)
+            </button>
+          </div>
         </div>
-        <div className="max-w-md mx-auto">
-          <h3 className="text-base font-semibold text-slate-900">
-            Nenhuma competência de frequência aberta
-          </h3>
-          <p className="text-sm text-slate-600 mt-1">
-            Abra a competência do mês para controlar o recebimento das folhas de ponto, lançar
-            faltas ou recesso e emitir o Memorando de Pagamento oficial.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onAbrirNovaFolha}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-blue-900 text-white text-sm font-semibold hover:bg-blue-800 transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          Abrir Nova Competência
-        </button>
-      </div>
+        {modalFolhaAvulsaNode}
+      </>
     );
   }
 
@@ -950,6 +1143,21 @@ export function EstagioFrequenciaFolhaWorkspace({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={abrirModalFolhaAvulsa}
+            disabled={gerandoAvulsa}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+            title="Baixa 1 página avulsa em branco (sem nome/CPF) para qualquer mês/ano — ideal para enviar no grupo do WhatsApp"
+          >
+            {gerandoAvulsa ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5 text-emerald-700" />
+            )}
+            Folha Avulsa (WhatsApp)
+          </button>
+
+          <button
+            type="button"
             data-tip="btn-estagios-folhas-branco"
             onClick={handleBaixarFolhasEmBrancoLote}
             disabled={gerandoFolhasPonto}
@@ -975,6 +1183,7 @@ export function EstagioFrequenciaFolhaWorkspace({
           </button>
         </div>
       </div>
+      {modalFolhaAvulsaNode}
 
       {/* 4 KPIs de elevação única */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
