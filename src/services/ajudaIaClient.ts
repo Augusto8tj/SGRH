@@ -5,11 +5,26 @@ import {
   type AlertaSensivelLgpd,
   type CategoriaPiiLgpd,
 } from '../lib/piiMasking.ts';
-import type { ContextoTelaAnonimizado, PassoGuiadoIA } from '../lib/sgrhHelpCatalog.ts';
+import {
+  DICAS_SGRH,
+  extractGuidedSteps,
+  type ContextoTelaAnonimizado,
+  type PassoGuiadoIA,
+} from '../lib/sgrhHelpCatalog.ts';
+import {
+  carregarConfigIASincronizada,
+  descreverMotorAtivo,
+  executarChatOllama,
+  lerConfigIALocal,
+  lerTokenTunelOllamaLocal,
+} from './aiModelConfig.ts';
+
+let configIaSincronizadaNaSessao = false;
 
 // =============================================================================
 // CLIENTE FRONTEND — AJUDA IA & SUPORTE AO SERVIDOR (SGRH-PMRC)
 // Aplica Escudo LGPD Reversível no navegador ANTES de enviar qualquer dado
+// Suporta roteamento dinâmico: Google Gemini, NVIDIA NIM e Local Ollama / Proxy
 // =============================================================================
 
 export interface ModeloAtivoIA {
@@ -37,7 +52,68 @@ export interface RespostaAjudaSistema {
   motivosLgpd?: AlertaSensivelLgpd[];
 }
 
+function montarSystemPromptLocalOllama(): string {
+  const alvosResumo = DICAS_SGRH.slice(0, 35)
+    .map((d) => `- "${d.id}": ${d.titulo}`)
+    .join('\n');
+
+  return [
+    'Você é o Especialista de Suporte Oficial do SGRH — Sistema de Gestão de Recursos Humanos da Prefeitura Municipal de Rio Claro/RJ.',
+    'Responda em português do Brasil de forma clara, objetiva e prática (4 a 10 linhas ou passos numerados curtos, usando **negrito** nos botões e abas reais).',
+    'Módulos do SGRH: Painel Executivo, Convocações e Pleitos (Nova Convocação, Pauta do Dia, Radar 10d, Histórico/AR, Desistentes/Decretos, Processos/Pleitos), Concursos e Posse, Estágios CIEE (Frequência & Folha, Estagiários com Matrícula Folha/DP e teto 24m/PcD, Tutores), Serviços Comunitários TJ-RJ, Central de Documentos (35 formulários PDF/HTML SEI/Docs PMRC), Importador Planilhas/Access e Configurações (Parâmetros, IA & Ollama, Cargos & Vagas, Higienização, Planilha & code.gs, Calendário, Usuários RBAC, Logs LGPD).',
+    'Respeite a LGPD: nunca solicite CPFs completos, laudos médicos ou dados sigilosos.',
+    'Quando a resposta exigir cliques na interface, você pode opcionalmente anexar ao final o bloco [[GUIA_BALOES]][{"alvo":"ID","titulo":"Título","texto":"Instrução"}][[/GUIA_BALOES]] usando somente IDs válidos abaixo:',
+    alvosResumo,
+  ].join('\n');
+}
+
+function formatarContextoTelaTexto(ctx?: ContextoTelaAnonimizado | null): string {
+  if (!ctx) return '';
+  return [
+    '[CONTEXTO ANONIMIZADO DA TELA ATUAL]',
+    `Módulo/Tela: ${ctx.telaTitulo || ctx.modulo} (${ctx.modulo})`,
+    ctx.abaAtiva ? `Aba ativa: ${ctx.abaAtiva}` : '',
+    ctx.perfilUsuario ? `Perfil RBAC: ${ctx.perfilUsuario}` : '',
+    ctx.secretariaUsuario ? `Secretaria: ${ctx.secretariaUsuario}` : '',
+    ctx.resumoTela ? `Resumo da tela: ${ctx.resumoTela}` : '',
+    ctx.camposVaziosObrigatorios?.length
+      ? `Campos obrigatórios vazios: ${ctx.camposVaziosObrigatorios.join(', ')}`
+      : '',
+    ctx.camposInvalidos?.length ? `Campos inválidos: ${ctx.camposInvalidos.join(', ')}` : '',
+    ctx.filtrosAtivos?.length ? `Filtros ativos: ${ctx.filtrosAtivos.join(', ')}` : '',
+    ctx.alvosVisiveis?.length ? `Elementos visíveis: ${ctx.alvosVisiveis.join(', ')}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 export async function buscarModeloAtivoIA(): Promise<ModeloAtivoIA> {
+  if (!configIaSincronizadaNaSessao && getSessionToken()) {
+    configIaSincronizadaNaSessao = true;
+    await carregarConfigIASincronizada().catch(() => undefined);
+  }
+
+  const cfg = lerConfigIALocal();
+  const desc = descreverMotorAtivo(cfg);
+
+  if (cfg.provedorAtivo === 'ollama_local' || cfg.provedorAtivo === 'openai_compat_local') {
+    return {
+      success: Boolean(cfg.ollamaModelo),
+      provedor: `${desc.provedorLabel}${cfg.ollamaModelo ? ` · ${cfg.ollamaModelo}` : ''}`,
+      modelo: cfg.ollamaModelo || 'não selecionado',
+      fallbackDisponivel: cfg.fallbackServidorSeOffline,
+    };
+  }
+
+  if (cfg.provedorAtivo === 'gemini' || cfg.provedorAtivo === 'nvidia') {
+    return {
+      success: true,
+      provedor: `${desc.provedorLabel} · ${cfg.provedorAtivo === 'gemini' ? cfg.modeloGemini : cfg.modeloNvidia}`,
+      modelo: cfg.provedorAtivo === 'gemini' ? cfg.modeloGemini : cfg.modeloNvidia,
+      fallbackDisponivel: true,
+    };
+  }
+
   const token = getSessionToken();
   if (!token) {
     return { success: false, provedor: 'Sessão expirada', modelo: 'indisponível' };
@@ -53,7 +129,14 @@ export async function buscarModeloAtivoIA(): Promise<ModeloAtivoIA> {
     if (!res.ok) {
       return { success: false, provedor: 'Indisponível', modelo: `HTTP ${res.status}` };
     }
-    return (await res.json()) as ModeloAtivoIA;
+    const data = (await res.json()) as ModeloAtivoIA;
+    return {
+      ...data,
+      provedor:
+        data.modelo && data.modelo !== 'indisponível'
+          ? `${data.provedor} · ${data.modelo}`
+          : data.provedor,
+    };
   } catch {
     return { success: false, provedor: 'Offline', modelo: 'indisponível' };
   }
@@ -66,8 +149,13 @@ export async function enviarPerguntaAjudaSistema(params: {
   termosSigilosos?: string[];
   imageBase64?: string | null;
 }): Promise<RespostaAjudaSistema> {
+  const cfg = lerConfigIALocal();
+  const usaMotorLocal =
+    (cfg.provedorAtivo === 'ollama_local' || cfg.provedorAtivo === 'openai_compat_local') &&
+    Boolean(cfg.ollamaModelo.trim());
+
   const token = getSessionToken();
-  if (!token) {
+  if (!token && !usaMotorLocal) {
     throw new Error('Sessão expirada. Faça login novamente para usar a Ajuda IA.');
   }
 
@@ -93,7 +181,7 @@ export async function enviarPerguntaAjudaSistema(params: {
 
     return {
       resposta:
-        `O **Escudo LGPD** bloqueou o envio desta mensagem ainda no seu computador (nada foi enviado à nuvem) devido a risco **ALTO**:\n\n` +
+        `O **Escudo LGPD** bloqueou o envio desta mensagem ainda no seu computador devido a risco **ALTO**:\n\n` +
         `${motivosTxt}\n\n` +
         `Reescreva sua dúvida sem colar laudos/CID, contracheques individuais, processos disciplinares (PAD), segredo de justiça ou dados de menores.`,
       passosGuiados: [],
@@ -113,6 +201,63 @@ export async function enviarPerguntaAjudaSistema(params: {
     content: maskPIIReversible(item.content, termos).masked,
   }));
 
+  // 2. Roteamento para Local Ollama / Proxy Local (quando selecionado em Configurações)
+  let erroLocalFallback: string | null = null;
+  if (usaMotorLocal) {
+    const contextoTexto = formatarContextoTelaTexto(params.contextoTela);
+    const perguntaComContexto = contextoTexto
+      ? `${contextoTexto}\n\n[PERGUNTA DO SERVIDOR]\n${analise.masked}`
+      : analise.masked;
+
+    const localRes = await executarChatOllama({
+      url: cfg.ollamaUrl,
+      apiTipo: cfg.provedorAtivo === 'openai_compat_local' ? 'openai' : cfg.ollamaApiTipo,
+      modelo: cfg.ollamaModelo,
+      systemPrompt: montarSystemPromptLocalOllama(),
+      messages: [...historicoMascarado, { role: 'user', content: perguntaComContexto }],
+      imageBase64: imagemValida,
+      temperature: cfg.ollamaTemperatura,
+      numCtx: cfg.ollamaNumCtx,
+      keepAlive: cfg.ollamaKeepAlive,
+      token: lerTokenTunelOllamaLocal(),
+      timeoutMs: 90_000,
+    });
+
+    if (localRes.ok && localRes.texto) {
+      const { textoLimpo, passosGuiados } = extractGuidedSteps(localRes.texto);
+      return {
+        resposta: analise.restore(textoLimpo),
+        passosGuiados,
+        fonte:
+          cfg.provedorAtivo === 'openai_compat_local'
+            ? `Servidor Local (${cfg.ollamaModelo} · ${localRes.totalMs} ms)`
+            : `Local Ollama (${cfg.ollamaModelo} · ${localRes.tokPerSec} tok/s)`,
+        modelo: cfg.ollamaModelo,
+        fallbackUsado: false,
+        piiProtegido: true,
+        totalMascarados: analise.count,
+        categoriasMascaradas: analise.categories,
+      };
+    }
+
+    erroLocalFallback = localRes.erro || 'Local Ollama indisponível no momento.';
+    if (!cfg.fallbackServidorSeOffline || !token) {
+      throw new Error(
+        `Local Ollama (${cfg.ollamaModelo}): ${erroLocalFallback} Verifique o servidor local em Configurações → IA & Ollama.`
+      );
+    }
+  }
+
+  // 3. Roteamento para o servidor SGRH (Google Gemini / NVIDIA NIM / Auto)
+  const providerOverride =
+    cfg.provedorAtivo === 'gemini' || cfg.provedorAtivo === 'nvidia' ? cfg.provedorAtivo : 'auto';
+  const modelOverride =
+    cfg.provedorAtivo === 'gemini'
+      ? cfg.modeloGemini
+      : cfg.provedorAtivo === 'nvidia'
+        ? cfg.modeloNvidia
+        : cfg.modeloGemini;
+
   const response = await fetch('/api/ai/ajuda-sistema', {
     method: 'POST',
     headers: {
@@ -125,6 +270,8 @@ export async function enviarPerguntaAjudaSistema(params: {
       contextoTela: params.contextoTela ?? null,
       termosSigilosos: termos,
       imageBase64: imagemValida,
+      providerOverride,
+      modelOverride,
     }),
   });
 
@@ -148,15 +295,21 @@ export async function enviarPerguntaAjudaSistema(params: {
     );
   }
 
-  // 2. Restaura localmente apenas os tokens seguros mascarados no navegador
+  // Restaura localmente apenas os tokens seguros mascarados no navegador
   const respostaRestaurada = analise.restore(data.resposta || '');
+
+  const fonteFinal = erroLocalFallback
+    ? `${data.fonte || 'Servidor SGRH'} (Contingência — Ollama offline)`
+    : data.modelo
+      ? `${data.fonte || 'Servidor SGRH'} · ${data.modelo}`
+      : data.fonte || 'Servidor SGRH';
 
   return {
     resposta: respostaRestaurada,
     passosGuiados: Array.isArray(data.passosGuiados) ? data.passosGuiados : [],
-    fonte: data.fonte || 'NVIDIA NIM',
+    fonte: fonteFinal,
     modelo: data.modelo,
-    fallbackUsado: Boolean(data.fallbackUsado),
+    fallbackUsado: Boolean(data.fallbackUsado || erroLocalFallback),
     piiProtegido: true,
     totalMascarados: Math.max(analise.count, data.totalMascarados ?? 0),
     categoriasMascaradas: analise.categories,

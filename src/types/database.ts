@@ -649,7 +649,8 @@ export type ChaveConfiguracaoRH =
   | 'lembretes_mural'
   | 'indice_concursos'
   | 'lotes_convocacao'
-  | 'lotes_desistencia';
+  | 'lotes_desistencia'
+  | 'config_ia';
 
 export interface ConfiguracaoRH {
   id?: string;

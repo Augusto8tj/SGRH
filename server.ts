@@ -4,7 +4,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import MDBReader from 'mdb-reader';
 import {
   calcularLancamentoEstagio,
@@ -1107,6 +1107,45 @@ Quando — e SOMENTE quando — a resposta exigir que o usuário clique em botõ
 LISTA DE IDs VÁLIDOS DO CATÁLOGO DICAS_SGRH:
 ${CATALOGO_ALVOS_PROMPT}`;
 
+const GEMINI_MODELS_ALLOWLIST = new Set([
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+]);
+
+function resolverModeloGeminiPermitido(raw?: unknown, fallback = 'gemini-helium'): string {
+  const candidate = typeof raw === 'string' ? raw.trim() : '';
+  return GEMINI_MODELS_ALLOWLIST.has(candidate) ? candidate : fallback;
+}
+
+function resolverModeloNvidiaPermitido(raw?: unknown): string | undefined {
+  const candidate = typeof raw === 'string' ? raw.trim() : '';
+  if (!candidate) return undefined;
+  if (/^[a-zA-Z0-9._:/-]{3,120}$/.test(candidate)) {
+    return candidate;
+  }
+  return undefined;
+}
+
+function extrairTextoInteraction(interaction: unknown): string {
+  const obj = interaction as {
+    output_text?: unknown;
+    outputs?: Array<{ type?: string; text?: string }>;
+  };
+  if (typeof obj?.output_text === 'string' && obj.output_text.trim()) {
+    return obj.output_text.trim();
+  }
+  if (Array.isArray(obj?.outputs)) {
+    const joined = obj.outputs
+      .filter((o) => o?.type === 'text' && typeof o.text === 'string')
+      .map((o) => o.text as string)
+      .join('\n')
+      .trim();
+    if (joined) return joined;
+  }
+  return '';
+}
+
 app.get('/api/ai/modelo-ativo', async (req: Request, res: Response) => {
   const sess = await exigirSessaoGasServidor(req, res, {
     mensagemErro: 'Autenticação necessária para consultar o motor de IA ativo.',
@@ -1116,13 +1155,17 @@ app.get('/api/ai/modelo-ativo', async (req: Request, res: Response) => {
 
   const nvidiaOk = isNvidiaConfigured();
   const geminiOk = Boolean(getGeminiClient());
+  const nvidiaModeloPadrao = getNvidiaConfig().model;
 
   if (nvidiaOk) {
     res.json({
       success: true,
       provedor: 'NVIDIA NIM',
-      modelo: getNvidiaConfig().model,
+      modelo: nvidiaModeloPadrao,
       fallbackDisponivel: geminiOk,
+      geminiDisponivel: geminiOk,
+      nvidiaDisponivel: true,
+      nvidiaModeloPadrao,
     });
     return;
   }
@@ -1130,9 +1173,12 @@ app.get('/api/ai/modelo-ativo', async (req: Request, res: Response) => {
   if (geminiOk) {
     res.json({
       success: true,
-      provedor: 'Google Gemini (Contingência)',
-      modelo: 'gemini-4-hydrogen',
+      provedor: 'Google Gemini',
+      modelo: 'gemini-helium',
       fallbackDisponivel: false,
+      geminiDisponivel: true,
+      nvidiaDisponivel: false,
+      nvidiaModeloPadrao,
     });
     return;
   }
@@ -1142,7 +1188,120 @@ app.get('/api/ai/modelo-ativo', async (req: Request, res: Response) => {
     provedor: 'Não configurado',
     modelo: 'indisponível',
     fallbackDisponivel: false,
+    geminiDisponivel: false,
+    nvidiaDisponivel: false,
+    nvidiaModeloPadrao,
   });
+});
+
+// Endpoint dedicado para testar e medir latência de modelos de IA configurados no servidor
+app.post('/api/ai/testar-modelo', async (req: Request, res: Response) => {
+  const sess = await exigirSessaoGasServidor(req, res, {
+    mensagemErro: 'Autenticação necessária para testar modelos de IA.',
+    jsonSuccessField: true,
+  });
+  if (!sess) return;
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const provedor = body.provedor === 'nvidia' ? 'nvidia' : 'gemini';
+  const promptRaw =
+    typeof body.prompt === 'string' && body.prompt.trim()
+      ? body.prompt.trim().slice(0, 1200)
+      : 'Responda em uma frase curta confirmando que o motor de IA do SGRH-PMRC está operando corretamente.';
+
+  const analiseLgpd = analyzeAndMaskLGPD(promptRaw, []);
+  if (analiseLgpd.bloqueado) {
+    res.status(400).json({
+      success: false,
+      error: 'Prompt de teste bloqueado preventivamente pelo Escudo LGPD. Use um exemplo genérico sem dados sensíveis.',
+    });
+    return;
+  }
+
+  const inicio = Date.now();
+  const systemTestPrompt =
+    'Você é o Assistente Técnico do SGRH da Prefeitura Municipal de Rio Claro/RJ. Responda em português do Brasil de forma clara, objetiva e direta (máximo 5 linhas).';
+
+  if (provedor === 'nvidia') {
+    if (!isNvidiaConfigured()) {
+      res.status(503).json({
+        success: false,
+        error: 'NVIDIA NIM não está habilitado no servidor (variável NVIDIA_API_KEY ausente).',
+        latenciaMs: Date.now() - inicio,
+      });
+      return;
+    }
+    const modelOverride = resolverModeloNvidiaPermitido(body.modelo);
+    try {
+      const nimRes = await callNvidiaNimChat({
+        systemPrompt: systemTestPrompt,
+        messages: [{ role: 'user', content: analiseLgpd.masked }],
+        temperature: 0.25,
+        maxTokens: 320,
+        timeoutMs: 45_000,
+        modelOverride,
+      });
+      res.json({
+        success: true,
+        provedorLabel: 'NVIDIA NIM',
+        modelo: nimRes.model,
+        resposta: analiseLgpd.restore(nimRes.text),
+        latenciaMs: Date.now() - inicio,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao testar modelo NVIDIA NIM.';
+      const status = err instanceof NvidiaNimError ? err.statusCode : 502;
+      res.status(status).json({
+        success: false,
+        error: msg,
+        latenciaMs: Date.now() - inicio,
+      });
+    }
+    return;
+  }
+
+  // Google Gemini (servidor via Interactions API)
+  const geminiClient = getGeminiClient();
+  if (!geminiClient) {
+    res.status(503).json({
+      success: false,
+      error: 'Google Gemini não está disponível no servidor no momento. Verifique Settings → Secrets.',
+      latenciaMs: Date.now() - inicio,
+    });
+    return;
+  }
+
+  const modeloGemini = resolverModeloGeminiPermitido(body.modelo, 'gemini-helium');
+  try {
+    const interaction = await geminiClient.interactions.create({
+      model: modeloGemini,
+      input: analiseLgpd.masked,
+      system_instruction: systemTestPrompt,
+      store: false,
+    });
+    const texto = extrairTextoInteraction(interaction);
+    if (!texto) {
+      throw new Error('O modelo Gemini retornou uma resposta vazia.');
+    }
+    res.json({
+      success: true,
+      provedorLabel: 'Google Gemini',
+      modelo: modeloGemini,
+      resposta: analiseLgpd.restore(texto),
+      latenciaMs: Date.now() - inicio,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro ao testar modelo Google Gemini.';
+    const status = msg.includes('429') ? 429 : msg.includes('403') ? 403 : 502;
+    res.status(status).json({
+      success: false,
+      error:
+        status === 429
+          ? 'Limite temporário de cota do Gemini atingido. Aguarde alguns instantes e tente novamente.'
+          : msg,
+      latenciaMs: Date.now() - inicio,
+    });
+  }
 });
 
 app.post('/api/ai/ajuda-sistema', async (req: Request, res: Response) => {
@@ -1279,14 +1438,21 @@ app.post('/api/ai/ajuda-sistema', async (req: Request, res: Response) => {
     ? `${blocoContexto}\n\n[PERGUNTA DO SERVIDOR]\n${analisePergunta.masked}`
     : analisePergunta.masked;
 
+  const providerPref =
+    body.providerOverride === 'gemini' || body.providerOverride === 'nvidia'
+      ? body.providerOverride
+      : 'auto';
+  const geminiModelSolicitado = resolverModeloGeminiPermitido(body.modelOverride, 'gemini-helium');
+  const nvidiaModelSolicitado = resolverModeloNvidiaPermitido(body.modelOverride);
+
   let respostaBruta = '';
   let fonte = '';
   let modeloUsado = '';
   let fallbackUsado = false;
   let erroPrimario: string | null = null;
 
-  // 1. Motor primário: NVIDIA NIM (texto: nemotron-3.5-bolt-e4b | visão/print: nemotron-3.5-super-vl-120b-a12b)
-  if (isNvidiaConfigured()) {
+  const tentarNvidia = async (comoFallback: boolean) => {
+    if (!isNvidiaConfigured()) return;
     try {
       const userMessageContent = hasImage
         ? [
@@ -1301,106 +1467,133 @@ app.post('/api/ai/ajuda-sistema', async (req: Request, res: Response) => {
         temperature: 0.25,
         maxTokens: 1280,
         timeoutMs: 60_000,
-        modelOverride: hasImage ? NVIDIA_MODEL_VISION : undefined,
+        modelOverride: hasImage ? NVIDIA_MODEL_VISION : nvidiaModelSolicitado,
       });
       respostaBruta = nimRes.text;
-      fonte = hasImage ? 'NVIDIA NIM (Visão)' : 'NVIDIA NIM';
+      fonte = comoFallback
+        ? hasImage
+          ? 'NVIDIA NIM Visão (Contingência)'
+          : 'NVIDIA NIM (Contingência)'
+        : hasImage
+          ? 'NVIDIA NIM (Visão)'
+          : 'NVIDIA NIM';
       modeloUsado = nimRes.model;
+      fallbackUsado = comoFallback;
     } catch (err) {
       erroPrimario = err instanceof Error ? err.message : 'Falha no gateway NVIDIA NIM.';
-      console.warn('[API /api/ai/ajuda-sistema] NVIDIA NIM indisponível, acionando fallback Gemini:', erroPrimario);
+      console.warn('[API /api/ai/ajuda-sistema] NVIDIA NIM indisponível:', erroPrimario);
     }
-  }
+  };
 
-  // 2. Contingência automática: @google/genai (GEMINI_API_KEY) — suporta texto e print (multimodal)
-  if (!respostaBruta) {
+  const tentarGemini = async (comoFallback: boolean) => {
     const geminiClient = getGeminiClient();
-    if (!geminiClient) {
+    if (!geminiClient) return;
+
+    const historicoTexto = mensagensHistorico
+      .map((m) => `${m.role === 'user' ? 'Servidor' : 'Assistente'}: ${m.content}`)
+      .join('\n');
+    const promptGemini = historicoTexto
+      ? `[HISTÓRICO RECENTE]\n${historicoTexto}\n\n${perguntaComContexto}`
+      : perguntaComContexto;
+
+    let interactionInput:
+      | string
+      | Array<
+          | { type: 'image'; mime_type: string; data: string }
+          | { type: 'text'; text: string }
+        > = promptGemini;
+
+    if (hasImage) {
+      const matchDataUrl = imageBase64Raw.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i);
+      if (matchDataUrl) {
+        const mimeType =
+          matchDataUrl[1].toLowerCase() === 'image/jpg'
+            ? 'image/jpeg'
+            : matchDataUrl[1].toLowerCase();
+        const base64Payload = matchDataUrl[2].replace(/\s+/g, '');
+        interactionInput = [
+          { type: 'image', mime_type: mimeType, data: base64Payload },
+          { type: 'text', text: promptGemini },
+        ];
+      }
+    }
+
+    const interaction = await geminiClient.interactions.create({
+      model: geminiModelSolicitado,
+      input: interactionInput,
+      system_instruction: SGRH_AJUDA_SYSTEM_INSTRUCTION,
+      store: false,
+    });
+
+    const txt = extrairTextoInteraction(interaction);
+    if (!txt) {
+      throw new Error('Resposta vazia do motor Google Gemini.');
+    }
+
+    respostaBruta = txt;
+    fonte = comoFallback
+      ? hasImage
+        ? 'Google Gemini Visão (Contingência)'
+        : 'Google Gemini (Contingência Automática)'
+      : hasImage
+        ? 'Google Gemini (Visão)'
+        : 'Google Gemini';
+    modeloUsado = geminiModelSolicitado;
+    fallbackUsado = comoFallback;
+  };
+
+  try {
+    if (providerPref === 'gemini') {
+      if (getGeminiClient()) {
+        try {
+          await tentarGemini(false);
+        } catch (err) {
+          erroPrimario = err instanceof Error ? err.message : 'Falha no motor Google Gemini.';
+          console.warn('[API /api/ai/ajuda-sistema] Gemini falhou, tentando contingência NVIDIA:', erroPrimario);
+        }
+      }
+      if (!respostaBruta && isNvidiaConfigured()) {
+        await tentarNvidia(Boolean(erroPrimario));
+      }
+    } else {
+      // 'auto' ou 'nvidia': prioriza NVIDIA NIM se configurado e faz contingência para Gemini
+      if (isNvidiaConfigured()) {
+        await tentarNvidia(false);
+      }
+      if (!respostaBruta && getGeminiClient()) {
+        await tentarGemini(Boolean(erroPrimario));
+      }
+    }
+
+    if (!respostaBruta) {
       res.status(503).json({
         success: false,
         error:
           erroPrimario ||
-          'Nenhum motor de IA está configurado no servidor. Configure NVIDIA_API_KEY (ou GEMINI_API_KEY para contingência) em Settings → Secrets.',
+          'Nenhum motor de IA está configurado no servidor. Verifique as chaves em Settings → Secrets ou selecione o Local Ollama em Configurações.',
       });
       return;
     }
-
-    try {
-      const historicoTexto = mensagensHistorico
-        .map((m) => `${m.role === 'user' ? 'Servidor' : 'Assistente'}: ${m.content}`)
-        .join('\n');
-      const promptGemini = historicoTexto
-        ? `[HISTÓRICO RECENTE]\n${historicoTexto}\n\n${perguntaComContexto}`
-        : perguntaComContexto;
-
-      let geminiContents:
-        | string
-        | {
-            parts: Array<
-              | { inlineData: { mimeType: string; data: string } }
-              | { text: string }
-            >;
-          } = promptGemini;
-
-      if (hasImage) {
-        const matchDataUrl = imageBase64Raw.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i);
-        if (matchDataUrl) {
-          const mimeType = matchDataUrl[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : matchDataUrl[1].toLowerCase();
-          const base64Payload = matchDataUrl[2].replace(/\s+/g, '');
-          geminiContents = {
-            parts: [
-              { inlineData: { mimeType, data: base64Payload } },
-              { text: promptGemini },
-            ],
-          };
-        }
-      }
-
-      const geminiResp = await geminiClient.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: geminiContents,
-        config: {
-          systemInstruction: SGRH_AJUDA_SYSTEM_INSTRUCTION,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
-
-      const txt = geminiResp.text?.trim();
-      if (!txt) {
-        throw new Error('Resposta vazia do motor de contingência Gemini.');
-      }
-
-      respostaBruta = txt;
-      fonte = erroPrimario
-        ? hasImage
-          ? 'Google Gemini Visão (Contingência)'
-          : 'Google Gemini (Contingência Automática)'
-        : hasImage
-          ? 'Google Gemini (Visão)'
-          : 'Google Gemini';
-      modeloUsado = 'gemini-4-hydrogen';
-      fallbackUsado = Boolean(erroPrimario);
-    } catch (geminiErr) {
-      const errMsg =
-        geminiErr instanceof Error ? geminiErr.message : 'Erro desconhecido no motor de IA.';
-      console.error('[API /api/ai/ajuda-sistema] erro no fallback Gemini:', errMsg);
-      const status =
-        geminiErr instanceof NvidiaNimError
-          ? geminiErr.statusCode
-          : errMsg.includes('429')
-            ? 429
-            : errMsg.includes('403')
-              ? 403
-              : 502;
-      res.status(status).json({
-        success: false,
-        error:
-          status === 429
-            ? 'Limite temporário de consultas atingido nos motores de IA. Aguarde alguns segundos e tente novamente.'
-            : 'Não foi possível obter resposta da Ajuda IA no momento. Tente novamente em instantes ou consulte o Guia de Orientações.',
-      });
-      return;
-    }
+  } catch (geminiErr) {
+    const errMsg =
+      geminiErr instanceof Error ? geminiErr.message : 'Erro desconhecido no motor de IA.';
+    console.error('[API /api/ai/ajuda-sistema] erro no motor de IA:', errMsg);
+    const status =
+      geminiErr instanceof NvidiaNimError
+        ? geminiErr.statusCode
+        : errMsg.includes('429')
+          ? 429
+          : errMsg.includes('403')
+            ? 403
+            : 502;
+    res.status(status).json({
+      success: false,
+      error:
+        status === 429
+          ? 'Limite temporário de consultas atingido nos motores de IA. Aguarde alguns segundos e tente novamente.'
+          : 'Não foi possível obter resposta da Ajuda IA no momento. Tente novamente em instantes ou consulte o Guia de Orientações.',
+    });
+    return;
   }
 
   const { textoLimpo, passosGuiados } = extractGuidedSteps(respostaBruta);
@@ -1470,10 +1663,18 @@ app.post('/api/convocacoes/analisar-lista', async (req: Request, res: Response) 
     proximoPcd: safeStr(body.proximoPcd, 180),
   };
 
+  const geminiModelSolicitado = resolverModeloGeminiPermitido(body.modelOverride, 'gemini-helium');
+  const nvidiaModelSolicitado = resolverModeloNvidiaPermitido(body.modelOverride);
+  const providerPref =
+    body.providerOverride === 'nvidia' || body.providerOverride === 'gemini'
+      ? body.providerOverride
+      : 'auto';
+
   const ai = getGeminiClient();
-  if (!ai) {
+  const nvidiaOk = isNvidiaConfigured();
+  if (!ai && !nvidiaOk) {
     res.status(503).json({
-      error: 'Serviço de IA indisponível (GEMINI_API_KEY não configurada no servidor).',
+      error: 'Serviço de IA indisponível no servidor.',
     });
     return;
   }
@@ -1492,39 +1693,68 @@ app.post('/api/convocacoes/analisar-lista', async (req: Request, res: Response) 
   ].join('\n');
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            listaRecomendada: {
-              type: Type.STRING,
-              description: 'Deve ser exatamente "ampla", "cota_racial" ou "pcd".',
-            },
-            tituloDecisao: {
-              type: Type.STRING,
-              description: 'Resumo curto da ação recomendada em até 90 caracteres.',
-            },
-            parecerTecnico: {
-              type: Type.STRING,
-              description: 'Justificativa objetiva de 2 a 3 frases explicando o motivo legal e numérico.',
-            },
-            alertaRisco: {
-              type: Type.STRING,
-              description:
-                'Alerta prático caso haja desistente/ausente em cota/PcD, esgotamento de lista ou saldo de vagas zerado; vazio se não houver ressalvas.',
-            },
-          },
-          required: ['listaRecomendada', 'tituloDecisao', 'parecerTecnico', 'alertaRisco'],
-        },
-      },
-    });
+    let raw = '';
 
-    const raw = (response.text ?? '').trim();
+    if (providerPref === 'nvidia' && nvidiaOk) {
+      const nimResp = await callNvidiaNimChat({
+        systemPrompt:
+          'Responda ESTRITAMENTE em JSON válido com as chaves "listaRecomendada" ("ampla"|"cota_racial"|"pcd"), "tituloDecisao", "parecerTecnico" e "alertaRisco".',
+        messages: [{ role: 'user', content: prompt }],
+        maxTokens: 500,
+        temperature: 0.2,
+        modelOverride: nvidiaModelSolicitado,
+      });
+      const limpo = nimResp.text.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      const match = limpo.match(/\{[\s\S]*\}/);
+      raw = match ? match[0] : limpo;
+    } else if (ai) {
+      const interaction = await ai.interactions.create({
+        model: geminiModelSolicitado,
+        input: prompt,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              listaRecomendada: {
+                type: 'string',
+                description: 'Deve ser exatamente "ampla", "cota_racial" ou "pcd".',
+              },
+              tituloDecisao: {
+                type: 'string',
+                description: 'Resumo curto da ação recomendada em até 90 caracteres.',
+              },
+              parecerTecnico: {
+                type: 'string',
+                description: 'Justificativa objetiva de 2 a 3 frases explicando o motivo legal e numérico.',
+              },
+              alertaRisco: {
+                type: 'string',
+                description:
+                  'Alerta prático caso haja desistente/ausente em cota/PcD, esgotamento de lista ou saldo de vagas zerado; vazio se não houver ressalvas.',
+              },
+            },
+            required: ['listaRecomendada', 'tituloDecisao', 'parecerTecnico', 'alertaRisco'],
+          },
+        },
+      });
+      raw = extrairTextoInteraction(interaction);
+    } else if (nvidiaOk) {
+      const nimResp = await callNvidiaNimChat({
+        systemPrompt:
+          'Responda ESTRITAMENTE em JSON válido com as chaves "listaRecomendada" ("ampla"|"cota_racial"|"pcd"), "tituloDecisao", "parecerTecnico" e "alertaRisco".',
+        messages: [{ role: 'user', content: prompt }],
+        maxTokens: 500,
+        temperature: 0.2,
+        modelOverride: nvidiaModelSolicitado,
+      });
+      const limpo = nimResp.text.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      const match = limpo.match(/\{[\s\S]*\}/);
+      raw = match ? match[0] : limpo;
+    }
+
     if (!raw) {
       res.status(502).json({ error: 'A IA não retornou uma análise estruturada. Tente novamente.' });
       return;
@@ -1577,6 +1807,12 @@ app.post('/api/convocacoes/sugerir-lote', async (req: Request, res: Response) =>
     typeof body.dataComparecimentoIso === 'string' ? body.dataComparecimentoIso.trim().slice(0, 20) : '';
   const totalSugeridos = Math.max(0, Math.min(500, Number(body.totalSugeridos) || 0));
   const resumoCargos = Array.isArray(body.resumoCargos) ? body.resumoCargos.slice(0, 25) : [];
+  const providerPref =
+    body.providerOverride === 'nvidia' || body.providerOverride === 'gemini'
+      ? body.providerOverride
+      : 'auto';
+  const geminiModelSolicitado = resolverModeloGeminiPermitido(body.modelOverride, 'gemini-helium');
+  const nvidiaModelSolicitado = resolverModeloNvidiaPermitido(body.modelOverride);
 
   const prompt = [
     'Você é especialista jurídico-administrativo do RH da Prefeitura Municipal de Rio Claro/RJ.',
@@ -1603,19 +1839,18 @@ app.post('/api/convocacoes/sugerir-lote', async (req: Request, res: Response) =>
 
   try {
     const ai = getGeminiClient();
-    if (ai) {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: prompt,
-        store: false,
+    const nvidiaOk = isNvidiaConfigured();
+
+    if (providerPref === 'nvidia' && nvidiaOk) {
+      const resp = await callNvidiaNimChat({
+        systemPrompt:
+          'Responda apenas em JSON válido com as chaves "parecerIa" e "alertaIa" em português do Brasil.',
+        messages: [{ role: 'user', content: prompt }],
+        maxTokens: 320,
+        temperature: 0.2,
+        modelOverride: nvidiaModelSolicitado,
       });
-      const outputs =
-        (interaction as unknown as { outputs?: Array<{ type?: string; text?: string }> }).outputs ??
-        [];
-      const textOutput = outputs.find(
-        (o) => o?.type === 'text' && typeof o.text === 'string'
-      );
-      const parsed = textOutput?.text ? extrairJson(textOutput.text) : null;
+      const parsed = extrairJson(resp.text || '');
       if (parsed?.parecerIa) {
         res.json({
           ok: true,
@@ -1627,13 +1862,33 @@ app.post('/api/convocacoes/sugerir-lote', async (req: Request, res: Response) =>
       }
     }
 
-    if (isNvidiaConfigured()) {
+    if (ai) {
+      const interaction = await ai.interactions.create({
+        model: geminiModelSolicitado,
+        input: prompt,
+        store: false,
+      });
+      const textOutput = extrairTextoInteraction(interaction);
+      const parsed = textOutput ? extrairJson(textOutput) : null;
+      if (parsed?.parecerIa) {
+        res.json({
+          ok: true,
+          usouIa: true,
+          parecerIa: parsed.parecerIa.slice(0, 900),
+          alertaIa: (parsed.alertaIa || '').slice(0, 400),
+        });
+        return;
+      }
+    }
+
+    if (nvidiaOk) {
       const resp = await callNvidiaNimChat({
         systemPrompt:
           'Responda apenas em JSON válido com as chaves "parecerIa" e "alertaIa" em português do Brasil.',
         messages: [{ role: 'user', content: prompt }],
         maxTokens: 320,
         temperature: 0.2,
+        modelOverride: nvidiaModelSolicitado,
       });
       const parsed = extrairJson(resp.text || '');
       if (parsed?.parecerIa) {

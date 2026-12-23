@@ -27,6 +27,7 @@ import {
   type HistoricoAjudaItem,
   type ModeloAtivoIA,
 } from '../services/ajudaIaClient.ts';
+import { EVENTO_CONFIG_IA_ATUALIZADA } from '../services/aiModelConfig.ts';
 import {
   capturarPrintTela,
   compressImageBlobToJpeg,
@@ -247,11 +248,16 @@ export function AjudaAssistenteIA({
 
   useEffect(() => {
     let cancelled = false;
-    void buscarModeloAtivoIA().then((res) => {
-      if (!cancelled) setModeloAtivo(res);
-    });
+    const atualizarModelo = () => {
+      void buscarModeloAtivoIA().then((res) => {
+        if (!cancelled) setModeloAtivo(res);
+      });
+    };
+    atualizarModelo();
+    window.addEventListener(EVENTO_CONFIG_IA_ATUALIZADA, atualizarModelo);
     return () => {
       cancelled = true;
+      window.removeEventListener(EVENTO_CONFIG_IA_ATUALIZADA, atualizarModelo);
     };
   }, []);
 

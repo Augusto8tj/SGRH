@@ -55,10 +55,12 @@ import { SGRH_THEMES, useSgrhTheme } from '../contexts/ThemeContext.tsx';
 import { AppsScriptConfigPanel } from '../components/AppsScriptConfigPanel.tsx';
 import { ConfigCargosVagasTab } from '../components/ConfigCargosVagasTab.tsx';
 import { ConfigHigienizacaoNomesTab } from '../components/ConfigHigienizacaoNomesTab.tsx';
+import { ConfigModelosIAPanel } from '../components/ConfigModelosIAPanel.tsx';
 import type { CentralDocumentosIntent } from '../services/pmrcPdfPrimitives.ts';
 
 export type ConfiguracoesSubtab =
   | 'parametros'
+  | 'modelos_ia'
   | 'cargos'
   | 'higienizacao'
   | 'apps_script'
@@ -581,6 +583,7 @@ export function ConfiguracoesPage({
           {(
             [
               { id: 'parametros', label: 'Parâmetros', adminOnly: false },
+              { id: 'modelos_ia', label: 'IA & Ollama', adminOnly: false },
               { id: 'cargos', label: 'Cargos & Vagas', adminOnly: false },
               { id: 'higienizacao', label: 'Higienização / Nomes', adminOnly: false },
               { id: 'apps_script', label: 'Planilha & code.gs', adminOnly: false },
@@ -611,6 +614,9 @@ export function ConfiguracoesPage({
             ))}
         </div>
       </div>
+
+      {/* ABA MODELOS DE IA & LOCAL OLLAMA */}
+      {subtab === 'modelos_ia' && <ConfigModelosIAPanel perfil={perfil} onNotify={onNotify} />}
 
       {/* ABA CARGOS & VAGAS (ABSORVIDA DA ANTIGA TELA CARGOS E PLEITOS) */}
       {subtab === 'cargos' && <ConfigCargosVagasTab perfil={perfil} onNotify={onNotify} />}

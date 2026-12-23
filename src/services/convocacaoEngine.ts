@@ -6,6 +6,11 @@ import {
   registerBeforeLogoutHook,
   type GasBatchOperation,
 } from './gasApi.ts';
+import {
+  executarChatOllama,
+  lerConfigIALocal,
+  lerTokenTunelOllamaLocal,
+} from './aiModelConfig.ts';
 import type {
   Candidato,
   CargoVaga,
@@ -1125,8 +1130,13 @@ export async function consultarParecerIAConvocacao(params: {
   secretariaSolicitante?: string;
   analise: AnaliseDeterministicaCargo;
 }): Promise<ParecerIAConvocacao> {
+  const cfgIA = lerConfigIALocal();
+  const usaOllamaLocal =
+    (cfgIA.provedorAtivo === 'ollama_local' || cfgIA.provedorAtivo === 'openai_compat_local') &&
+    Boolean(cfgIA.ollamaModelo.trim());
+
   const token = getSessionToken();
-  if (!token) {
+  if (!token && !usaOllamaLocal) {
     throw new Error('Sessão expirada. Faça login novamente para consultar a IA.');
   }
   const {
@@ -1142,6 +1152,76 @@ export async function consultarParecerIAConvocacao(params: {
     c
       ? `${c.nome} (AC:${c.posicaoAmpla ?? '-'} / Cota:${c.posicaoCotaRacial ?? '-'} / PcD:${c.posicaoPcd ?? '-'})`
       : 'Nenhum disponível';
+
+  if (usaOllamaLocal) {
+    const promptLocal = [
+      'Você é especialista jurídico-administrativo em concursos públicos da Prefeitura Municipal de Rio Claro/RJ.',
+      `Edital: ${editalCodigo} | Cargo: ${cargoNome}`,
+      `Regra de alternância: ${analise.regraTexto} | Próxima vaga: ${analise.proximaVagaNumero}ª`,
+      `Lista calculada: ${analise.listaTeorica} | Lista efetiva disponível: ${analise.listaEfetiva}`,
+      `Reposição reservada: ${analise.ehReposicaoReservada ? 'Sim' : 'Não'} | Reversão para Ampla: ${analise.houveFallback ? 'Sim' : 'Não'}`,
+      `Disponíveis -> Ampla: ${analise.disponiveisAmpla.length} (${fmtCand(analise.disponiveisAmpla[0])}); Cota: ${analise.disponiveisCota.length} (${fmtCand(analise.disponiveisCota[0])}); PcD: ${analise.disponiveisPcd.length} (${fmtCand(analise.disponiveisPcd[0])}).`,
+      'Responda ESTRITAMENTE um JSON válido com as chaves: "listaRecomendada" ("ampla"|"cota_racial"|"pcd"), "tituloDecisao" (até 90 chars), "parecerTecnico" (2 a 3 frases objetivas) e "alertaRisco" (string curta ou vazia).',
+    ].join('\n');
+
+    const localResp = await executarChatOllama({
+      url: cfgIA.ollamaUrl,
+      apiTipo: cfgIA.provedorAtivo === 'openai_compat_local' ? 'openai' : cfgIA.ollamaApiTipo,
+      modelo: cfgIA.ollamaModelo,
+      systemPrompt: 'Responda exclusivamente em JSON válido em português do Brasil.',
+      messages: [{ role: 'user', content: promptLocal }],
+      temperature: Math.min(0.25, cfgIA.ollamaTemperatura),
+      numCtx: cfgIA.ollamaNumCtx,
+      keepAlive: cfgIA.ollamaKeepAlive,
+      token: lerTokenTunelOllamaLocal(),
+      timeoutMs: 60_000,
+    });
+
+    if (localResp.ok && localResp.texto) {
+      const limpo = localResp.texto.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      const match = limpo.match(/\{[\s\S]*\}/);
+      if (match) {
+        try {
+          const parsed = JSON.parse(match[0]) as Partial<ParecerIAConvocacao>;
+          return {
+            listaRecomendada:
+              parsed.listaRecomendada === 'cota_racial' || parsed.listaRecomendada === 'pcd'
+                ? parsed.listaRecomendada
+                : analise.listaEfetiva,
+            tituloDecisao:
+              parsed.tituloDecisao || `Chamar ${LABEL_LISTA_CONVOCACAO[analise.listaEfetiva]}`,
+            parecerTecnico: parsed.parecerTecnico || analise.motivoDeterministico,
+            alertaRisco: parsed.alertaRisco || '',
+          };
+        } catch {
+          // cai para resposta textual ou fallback
+        }
+      }
+      return {
+        listaRecomendada: analise.listaEfetiva,
+        tituloDecisao: `Chamar ${LABEL_LISTA_CONVOCACAO[analise.listaEfetiva]}`,
+        parecerTecnico: localResp.texto.slice(0, 900),
+        alertaRisco: '',
+      };
+    }
+
+    if (!cfgIA.fallbackServidorSeOffline || !token) {
+      throw new Error(
+        localResp.erro || 'Local Ollama indisponível para gerar parecer de convocação.'
+      );
+    }
+  }
+
+  const providerOverride =
+    cfgIA.provedorAtivo === 'gemini' || cfgIA.provedorAtivo === 'nvidia'
+      ? cfgIA.provedorAtivo
+      : 'auto';
+  const modelOverride =
+    cfgIA.provedorAtivo === 'gemini'
+      ? cfgIA.modeloGemini
+      : cfgIA.provedorAtivo === 'nvidia'
+        ? cfgIA.modeloNvidia
+        : cfgIA.modeloGemini;
 
   const res = await fetch('/api/convocacoes/analisar-lista', {
     method: 'POST',
@@ -1178,6 +1258,8 @@ export async function consultarParecerIAConvocacao(params: {
       proximoAmpla: fmtCand(analise.disponiveisAmpla[0]),
       proximoCota: fmtCand(analise.disponiveisCota[0]),
       proximoPcd: fmtCand(analise.disponiveisPcd[0]),
+      providerOverride,
+      modelOverride,
     }),
   });
 
@@ -3303,10 +3385,70 @@ export async function consultarParecerIaLoteProcesso(params: {
       ? `Atenção: faltaram ${totalFaltantes} candidato(s) em relação às ${totalSolicitado} vaga(s) solicitada(s) — verifique se há cadastro reserva em outro edital ou necessidade de novo PSS.`
       : '';
 
+  const cfgIA = lerConfigIALocal();
+  const usaOllamaLocal =
+    (cfgIA.provedorAtivo === 'ollama_local' || cfgIA.provedorAtivo === 'openai_compat_local') &&
+    Boolean(cfgIA.ollamaModelo.trim());
+
+  if (usaOllamaLocal) {
+    try {
+      const localResp = await executarChatOllama({
+        url: cfgIA.ollamaUrl,
+        apiTipo: cfgIA.provedorAtivo === 'openai_compat_local' ? 'openai' : cfgIA.ollamaApiTipo,
+        modelo: cfgIA.ollamaModelo,
+        systemPrompt:
+          'Responda ESTRITAMENTE um JSON válido com as chaves "parecerIa" (2 a 3 frases) e "alertaIa" (string curta ou vazia) em português do Brasil.',
+        messages: [
+          {
+            role: 'user',
+            content: `Processo ${params.solicitacao.protocolo} (${params.solicitacao.secretaria}), Edital ${params.editalCodigo}, Data ${params.dataComparecimentoIso}, Total sugeridos: ${params.totalSugeridos}. Cargos: ${JSON.stringify(params.resumoCargos)}`,
+          },
+        ],
+        temperature: Math.min(0.25, cfgIA.ollamaTemperatura),
+        numCtx: cfgIA.ollamaNumCtx,
+        keepAlive: cfgIA.ollamaKeepAlive,
+        token: lerTokenTunelOllamaLocal(),
+        timeoutMs: 45_000,
+      });
+      if (localResp.ok && localResp.texto) {
+        const limpo = localResp.texto.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+        const match = limpo.match(/\{[\s\S]*\}/);
+        if (match) {
+          const parsed = JSON.parse(match[0]) as { parecerIa?: string; alertaIa?: string };
+          if (parsed.parecerIa) {
+            return {
+              parecerIa: parsed.parecerIa.trim(),
+              alertaIa: (parsed.alertaIa || '').trim() || fallbackAlerta,
+              usouIa: true,
+            };
+          }
+        }
+      }
+      if (!cfgIA.fallbackServidorSeOffline) {
+        return { parecerIa: fallbackParecer, alertaIa: fallbackAlerta, usouIa: false };
+      }
+    } catch {
+      if (!cfgIA.fallbackServidorSeOffline) {
+        return { parecerIa: fallbackParecer, alertaIa: fallbackAlerta, usouIa: false };
+      }
+    }
+  }
+
   const token = getSessionToken();
   if (!token) {
     return { parecerIa: fallbackParecer, alertaIa: fallbackAlerta, usouIa: false };
   }
+
+  const providerOverride =
+    cfgIA.provedorAtivo === 'gemini' || cfgIA.provedorAtivo === 'nvidia'
+      ? cfgIA.provedorAtivo
+      : 'auto';
+  const modelOverride =
+    cfgIA.provedorAtivo === 'gemini'
+      ? cfgIA.modeloGemini
+      : cfgIA.provedorAtivo === 'nvidia'
+        ? cfgIA.modeloNvidia
+        : cfgIA.modeloGemini;
 
   try {
     const res = await fetch('/api/convocacoes/sugerir-lote', {
@@ -3322,6 +3464,8 @@ export async function consultarParecerIaLoteProcesso(params: {
         dataComparecimentoIso: params.dataComparecimentoIso,
         totalSugeridos: params.totalSugeridos,
         resumoCargos: params.resumoCargos,
+        providerOverride,
+        modelOverride,
       }),
     });
     if (!res.ok) {
