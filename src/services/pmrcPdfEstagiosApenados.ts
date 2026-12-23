@@ -1128,21 +1128,29 @@ export async function gerarPdfEstagioOuApenadoPmrc(
             doc.text(truncarTexto(l.estagiarioNome, 29), 32, y + 3.8);
 
             // CPF
+            doc.setFillColor(250, 252, 255);
             doc.rect(81.2, y, 25.5, 5.4, 'FD');
             doc.setFont('helvetica', 'normal');
             doc.setFontSize(7.3);
+            doc.setTextColor(...PMRC_COLORS.ink);
             doc.text(cpfTxt, 82.4, y + 3.8);
 
             // Secretaria
+            doc.setFillColor(250, 252, 255);
             doc.rect(107.3, y, 27.5, 5.4, 'FD');
+            doc.setTextColor(...PMRC_COLORS.ink);
             doc.text(truncarTexto(l.secretaria, 16), 108.5, y + 3.8);
 
             // LocalEstágio
+            doc.setFillColor(250, 252, 255);
             doc.rect(135.4, y, 29.5, 5.4, 'FD');
+            doc.setTextColor(...PMRC_COLORS.ink);
             doc.text(truncarTexto(est?.setor || l.secretaria, 17), 136.6, y + 3.8);
 
             // Curso
+            doc.setFillColor(250, 252, 255);
             doc.rect(165.5, y, 32.5, 5.4, 'FD');
+            doc.setTextColor(...PMRC_COLORS.ink);
             doc.text(truncarTexto(est?.curso || '—', 19), 166.7, y + 3.8);
 
             // Linha 2 do cartão: ContaBanco | Início C. | Fim C. | Status Hoje
