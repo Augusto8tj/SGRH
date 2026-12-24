@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   ChevronDown,
   ChevronUp,
+  MonitorSmartphone,
 } from 'lucide-react';
 import type {
   Candidato,
@@ -73,6 +74,7 @@ import {
   PastaFotosBar,
 } from '../components/CandidatePhotoComponents.tsx';
 import { CandidateDossierNavigatorModal } from '../components/CandidateDossierNavigatorModal.tsx';
+import { TotemPublicacaoModal } from '../components/TotemPublicacaoModal.tsx';
 import {
   inferirCategoriaPmrcPorTipo,
   type PmrcBridgeDraftInput,
@@ -115,6 +117,7 @@ function classificarSituacaoGrupo(c: Candidato): Exclude<FiltroSituacao, 'todos'
 
 interface ConcursosPageProps {
   onAbrirCentralDocumentos?: (intent: CentralDocumentosIntent) => void;
+  onAbrirTotemPreview?: () => void;
   onNotify: (tipo: 'sucesso' | 'erro' | 'info', texto: string) => void;
   onContextSummary: (summary: string) => void;
 }
@@ -183,6 +186,7 @@ const EMPTY_FORM = {
 
 export function ConcursosPage({
   onAbrirCentralDocumentos,
+  onAbrirTotemPreview,
   onNotify,
   onContextSummary,
 }: ConcursosPageProps) {
@@ -213,6 +217,7 @@ export function ConcursosPage({
   const [candFotoViewer, setCandFotoViewer] = useState<Candidato | null>(null);
   const [candConsultasModal, setCandConsultasModal] = useState<Candidato | null>(null);
   const [preparandoPmrcKey, setPreparandoPmrcKey] = useState<string | null>(null);
+  const [totemModalAberto, setTotemModalAberto] = useState(false);
   const [pmrcDraft, setPmrcDraft] = useState<PmrcBridgeDraftInput | null>(null);
 
   // Drawer de Cadastro/Edição
@@ -1089,6 +1094,15 @@ export function ConcursosPage({
               Central de Documentos
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setTotemModalAberto(true)}
+            title="Publicar e configurar a tela pública externa de consulta no Totem 49 polegadas"
+            className="min-h-[40px] px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-sm font-semibold rounded-lg inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <MonitorSmartphone className="w-4 h-4 text-blue-900" />
+            Totem Público
+          </button>
           <button
             type="button"
             onClick={abrirNovo}
@@ -2693,6 +2707,14 @@ export function ConcursosPage({
         onBaixarPacote8Pdfs={(c) => void handleBaixarPacote8Pdfs(c)}
         onAbrirDocsPmrc={(c) => setCandPickerPmrc(c)}
         onAbrirPosse={(c) => abrirModalPosse(c)}
+      />
+
+      <TotemPublicacaoModal
+        aberto={totemModalAberto}
+        editaisDisponiveis={editaisDisponiveis}
+        onClose={() => setTotemModalAberto(false)}
+        onAbrirPreviewTotem={onAbrirTotemPreview}
+        onNotify={onNotify}
       />
     </div>
   );

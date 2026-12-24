@@ -33,7 +33,8 @@ app.use((req, res, next) => {
   if (
     req.path === '/api/integracao/enviar-docs-pmrc' ||
     req.path === '/api/ask-ai' ||
-    req.path === '/api/ai/ollama-proxy'
+    req.path === '/api/ai/ollama-proxy' ||
+    req.path === '/api/totem/publicar'
   ) {
     next();
     return;
@@ -2459,6 +2460,346 @@ app.post(
     }
   }
 );
+
+// =============================================================================
+// TOTEM PÚBLICO VERTICAL 49" — CONSULTA DE CONCURSOS & PROCESSOS SELETIVOS
+// Blindagem LGPD no servidor: lista branca estrita de campos públicos
+// =============================================================================
+
+const TOTEM_DATA_DIR = path.resolve(__dirname, '.sgrh-data');
+const TOTEM_SNAPSHOT_FILE = path.resolve(TOTEM_DATA_DIR, 'totem-concursos-publico.json');
+
+interface TotemSnapshotCache {
+  snapshot: Record<string, unknown>;
+  loadedAt: number;
+}
+
+let totemSnapshotMemCache: TotemSnapshotCache | null = null;
+let totemGasLiveCache: { snapshot: Record<string, unknown>; fetchedAt: number } | null = null;
+const TOTEM_GAS_LIVE_TTL_MS = 5 * 60 * 1000;
+
+function limparTextoCurtoTotem(v: unknown, maxLen = 180): string {
+  if (typeof v !== 'string') return '';
+  return v.trim().slice(0, maxLen);
+}
+
+function limparTextoOpcionalTotem(v: unknown, maxLen = 180): string | undefined {
+  const s = limparTextoCurtoTotem(v, maxLen);
+  return s || undefined;
+}
+
+function limparInteiroPositivoTotem(v: unknown): number | undefined {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+}
+
+function limparInteiroNaoNegativoTotem(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+}
+
+function sanitizarCpfParcialTotem(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const trimmed = v.trim();
+  // Aceita apenas formato estritamente mascarado (***.123.***-**) — nunca CPF completo
+  const match = trimmed.match(/^\*{3}\.(\d{3})\.\*{3}-\*{2}$/);
+  if (match) return `***.${match[1]}.***-**`;
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length === 11) {
+    return `***.${digits.slice(3, 6)}.***-**`;
+  }
+  return undefined;
+}
+
+function sanitizarSnapshotTotemServidor(raw: unknown, operador?: string): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.editais) || !Array.isArray(obj.candidatos)) return null;
+
+  const rawCfg = (obj.config && typeof obj.config === 'object' ? obj.config : {}) as Record<string, unknown>;
+  const tempoInat = Number(rawCfg.tempoInatividadeSeg);
+  const configLimpa = {
+    tituloOrgao: limparTextoCurtoTotem(rawCfg.tituloOrgao, 120) || 'Prefeitura Municipal de Rio Claro — RJ',
+    subtituloPainel:
+      limparTextoCurtoTotem(rawCfg.subtituloPainel, 160) ||
+      'Consulta Pública de Concursos e Processos Seletivos',
+    orientacaoAtendimento:
+      limparTextoCurtoTotem(rawCfg.orientacaoAtendimento, 360) ||
+      'Dúvidas sobre documentação ou prazos? Procure o Departamento de Recursos Humanos (DRH).',
+    exibirCpfParcial: typeof rawCfg.exibirCpfParcial === 'boolean' ? rawCfg.exibirCpfParcial : true,
+    tempoInatividadeSeg:
+      Number.isFinite(tempoInat) && tempoInat >= 30 && tempoInat <= 300 ? Math.round(tempoInat) : 90,
+    editaisOcultos: Array.isArray(rawCfg.editaisOcultos)
+      ? rawCfg.editaisOcultos
+          .filter((x): x is string => typeof x === 'string')
+          .map((x) => x.trim().slice(0, 80))
+          .filter(Boolean)
+          .slice(0, 100)
+      : [],
+  };
+
+  // Lista branca estrita de candidatos públicos (ZERO CPF completo, RG, telefone, e-mail, endereço, CID, foto)
+  const candidatosLimpos = (obj.candidatos as unknown[])
+    .slice(0, 30000)
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null;
+      const c = item as Record<string, unknown>;
+      const editalCodigo = limparTextoCurtoTotem(c.editalCodigo, 80);
+      const cargoNome = limparTextoCurtoTotem(c.cargoNome, 140);
+      const nome = limparTextoCurtoTotem(c.nome, 160);
+      if (!editalCodigo || !cargoNome || !nome) return null;
+
+      const grupo =
+        c.grupoSituacao === 'empossado' ||
+        c.grupoSituacao === 'convocado' ||
+        c.grupoSituacao === 'desistente'
+          ? c.grupoSituacao
+          : 'aguardando';
+
+      return {
+        id: limparTextoCurtoTotem(c.id, 80) || `${editalCodigo}_${nome}`.slice(0, 80),
+        editalCodigo,
+        cargoNome,
+        nome,
+        inscricao: limparTextoOpcionalTotem(c.inscricao, 40),
+        cpfParcial: configLimpa.exibirCpfParcial ? sanitizarCpfParcialTotem(c.cpfParcial) : undefined,
+        posicaoAmpla: limparInteiroPositivoTotem(c.posicaoAmpla),
+        posicaoCotaRacial: limparInteiroPositivoTotem(c.posicaoCotaRacial),
+        posicaoPcd: limparInteiroPositivoTotem(c.posicaoPcd),
+        notaFinal:
+          typeof c.notaFinal === 'number' && Number.isFinite(c.notaFinal)
+            ? Number(c.notaFinal.toFixed(2))
+            : undefined,
+        status: limparTextoCurtoTotem(c.status, 40) || 'habilitado',
+        statusLabel: limparTextoCurtoTotem(c.statusLabel, 60) || 'Aguardando Convocação',
+        grupoSituacao: grupo,
+        convocado: Boolean(c.convocado),
+        tipoConvocacao:
+          c.tipoConvocacao === 'efetiva' || c.tipoConvocacao === 'temporaria'
+            ? c.tipoConvocacao
+            : 'nao_convocado',
+        numeracaoConvocacao: limparTextoOpcionalTotem(c.numeracaoConvocacao, 80),
+        eventoComparecimento: limparTextoOpcionalTotem(c.eventoComparecimento, 120),
+        secretariaDestino: limparTextoOpcionalTotem(c.secretariaDestino, 120),
+        portariaNomeacaoNumero: limparTextoOpcionalTotem(c.portariaNomeacaoNumero, 60),
+        portariaNomeacaoData: limparTextoOpcionalTotem(c.portariaNomeacaoData, 30),
+        desistenciaDecretoNumero: limparTextoOpcionalTotem(c.desistenciaDecretoNumero, 60),
+        desistenciaDecretoData: limparTextoOpcionalTotem(c.desistenciaDecretoData, 30),
+        desistenciaDecretoDiarioOficial: limparTextoOpcionalTotem(c.desistenciaDecretoDiarioOficial, 80),
+        filaFrenteAmpla:
+          typeof c.filaFrenteAmpla === 'number' && Number.isFinite(c.filaFrenteAmpla)
+            ? Math.max(0, Math.round(c.filaFrenteAmpla))
+            : undefined,
+        filaFrenteCota:
+          typeof c.filaFrenteCota === 'number' && Number.isFinite(c.filaFrenteCota)
+            ? Math.max(0, Math.round(c.filaFrenteCota))
+            : undefined,
+        filaFrentePcd:
+          typeof c.filaFrentePcd === 'number' && Number.isFinite(c.filaFrentePcd)
+            ? Math.max(0, Math.round(c.filaFrentePcd))
+            : undefined,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  const editaisLimpos = (obj.editais as unknown[])
+    .slice(0, 200)
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null;
+      const e = item as Record<string, unknown>;
+      const editalCodigo = limparTextoCurtoTotem(e.editalCodigo, 80);
+      if (!editalCodigo) return null;
+      const cargos = Array.isArray(e.cargos)
+        ? (e.cargos as unknown[])
+            .slice(0, 400)
+            .map((cgItem) => {
+              if (!cgItem || typeof cgItem !== 'object') return null;
+              const cg = cgItem as Record<string, unknown>;
+              const cargoNome = limparTextoCurtoTotem(cg.cargoNome, 140);
+              if (!cargoNome) return null;
+              return {
+                cargoNome,
+                vagasPrevistas: limparInteiroNaoNegativoTotem(cg.vagasPrevistas),
+                vagasOcupadasCadastro: limparInteiroNaoNegativoTotem(cg.vagasOcupadasCadastro),
+                totalAprovados: limparInteiroNaoNegativoTotem(cg.totalAprovados),
+                totalEmpossados: limparInteiroNaoNegativoTotem(cg.totalEmpossados),
+                totalConvocadosAndamento: limparInteiroNaoNegativoTotem(cg.totalConvocadosAndamento),
+                totalDesistentes: limparInteiroNaoNegativoTotem(cg.totalDesistentes),
+                totalAguardando: limparInteiroNaoNegativoTotem(cg.totalAguardando),
+                ultimoChamadoAmpla: limparInteiroNaoNegativoTotem(cg.ultimoChamadoAmpla),
+                ultimoChamadoCota: limparInteiroNaoNegativoTotem(cg.ultimoChamadoCota),
+                ultimoChamadoPcd: limparInteiroNaoNegativoTotem(cg.ultimoChamadoPcd),
+                saldoVagasEstimado: limparInteiroNaoNegativoTotem(cg.saldoVagasEstimado),
+                nivelEscolaridade: limparTextoOpcionalTotem(cg.nivelEscolaridade, 60),
+                regime: limparTextoOpcionalTotem(cg.regime, 40),
+              };
+            })
+            .filter((x): x is NonNullable<typeof x> => Boolean(x))
+        : [];
+
+      return {
+        editalCodigo,
+        tipoLabel: e.tipoLabel === 'Processo Seletivo' ? 'Processo Seletivo' : 'Concurso Público',
+        totalCargos: cargos.length,
+        totalAprovados: limparInteiroNaoNegativoTotem(e.totalAprovados),
+        totalVagasPrevistas: limparInteiroNaoNegativoTotem(e.totalVagasPrevistas),
+        totalEmpossados: limparInteiroNaoNegativoTotem(e.totalEmpossados),
+        totalConvocadosAndamento: limparInteiroNaoNegativoTotem(e.totalConvocadosAndamento),
+        totalDesistentes: limparInteiroNaoNegativoTotem(e.totalDesistentes),
+        totalAguardando: limparInteiroNaoNegativoTotem(e.totalAguardando),
+        cargos,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  const rawResumo = (obj.resumoGeral && typeof obj.resumoGeral === 'object' ? obj.resumoGeral : {}) as Record<string, unknown>;
+
+  return {
+    versao: '1.0',
+    atualizadoEm: new Date().toISOString(),
+    publicadoPor: limparTextoOpcionalTotem(operador || obj.publicadoPor, 100),
+    origem: obj.origem === 'planilha_live' ? 'planilha_live' : 'servidor',
+    config: configLimpa,
+    resumoGeral: {
+      totalEditais: editaisLimpos.length,
+      totalCargos: editaisLimpos.reduce((acc, e) => acc + e.totalCargos, 0),
+      totalAprovados: candidatosLimpos.length,
+      totalVagasPrevistas: limparInteiroNaoNegativoTotem(rawResumo.totalVagasPrevistas),
+      totalEmpossados: limparInteiroNaoNegativoTotem(rawResumo.totalEmpossados),
+      totalConvocadosAndamento: limparInteiroNaoNegativoTotem(rawResumo.totalConvocadosAndamento),
+      totalDesistentes: limparInteiroNaoNegativoTotem(rawResumo.totalDesistentes),
+      totalAguardando: limparInteiroNaoNegativoTotem(rawResumo.totalAguardando),
+    },
+    editais: editaisLimpos,
+    candidatos: candidatosLimpos,
+  };
+}
+
+function lerSnapshotTotemDisco(): Record<string, unknown> | null {
+  if (totemSnapshotMemCache) return totemSnapshotMemCache.snapshot;
+  try {
+    if (!TOTEM_SNAPSHOT_FILE.startsWith(TOTEM_DATA_DIR + path.sep)) return null;
+    if (!fs.existsSync(TOTEM_SNAPSHOT_FILE)) return null;
+    const raw = fs.readFileSync(TOTEM_SNAPSHOT_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    totemSnapshotMemCache = { snapshot: parsed, loadedAt: Date.now() };
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function gravarSnapshotTotemDisco(snapshot: Record<string, unknown>): void {
+  if (!TOTEM_SNAPSHOT_FILE.startsWith(TOTEM_DATA_DIR + path.sep)) {
+    throw new Error('Caminho de armazenamento inválido.');
+  }
+  fs.mkdirSync(TOTEM_DATA_DIR, { recursive: true });
+  const tmpFile = path.resolve(TOTEM_DATA_DIR, `totem-concursos-publico.${process.pid}.tmp.json`);
+  if (!tmpFile.startsWith(TOTEM_DATA_DIR + path.sep)) {
+    throw new Error('Caminho temporário inválido.');
+  }
+  fs.writeFileSync(tmpFile, JSON.stringify(snapshot), 'utf8');
+  fs.renameSync(tmpFile, TOTEM_SNAPSHOT_FILE);
+  totemSnapshotMemCache = { snapshot, loadedAt: Date.now() };
+}
+
+async function tentarLerTotemLiveGas(): Promise<Record<string, unknown> | null> {
+  if (totemGasLiveCache && Date.now() - totemGasLiveCache.fetchedAt < TOTEM_GAS_LIVE_TTL_MS) {
+    return totemGasLiveCache.snapshot;
+  }
+  try {
+    const gasUrl = getServerGasWebAppUrl();
+    const url = `${gasUrl}?action=PUBLIC_TOTEM_CONCURSOS`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    try {
+      const resp = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      if (!resp.ok) return null;
+      const body = (await resp.json().catch(() => null)) as {
+        success?: boolean;
+        snapshot?: unknown;
+      } | null;
+      if (!body?.success || !body.snapshot) return null;
+      const sanitized = sanitizarSnapshotTotemServidor(
+        { ...(body.snapshot as Record<string, unknown>), origem: 'planilha_live' },
+        'Sincronização automática da Planilha'
+      );
+      if (sanitized) {
+        totemGasLiveCache = { snapshot: sanitized, fetchedAt: Date.now() };
+      }
+      return sanitized;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return null;
+  }
+}
+
+app.post(
+  '/api/totem/publicar',
+  express.json({ limit: '10mb' }),
+  async (req: Request, res: Response) => {
+    const sessao = await exigirSessaoGasServidor(req, res, {
+      exigirEscrita: true,
+      jsonSuccessField: true,
+      mensagemErro: 'Autenticação necessária para publicar o painel do Totem Público.',
+    });
+    if (!sessao) return;
+
+    const { snapshot } = (req.body || {}) as { snapshot?: unknown };
+    const sanitized = sanitizarSnapshotTotemServidor(snapshot, sessao.nome || sessao.matricula);
+    if (!sanitized) {
+      res.status(400).json({
+        success: false,
+        error: 'Formato inválido do espelho público do Totem.',
+      });
+      return;
+    }
+
+    try {
+      gravarSnapshotTotemDisco(sanitized);
+      const resumo = (sanitized.resumoGeral || {}) as Record<string, number>;
+      res.json({
+        success: true,
+        atualizadoEm: sanitized.atualizadoEm,
+        totalEditais: resumo.totalEditais ?? 0,
+        totalCandidatos: resumo.totalAprovados ?? 0,
+      });
+    } catch (error) {
+      console.error('[API /api/totem/publicar] erro ao gravar snapshot:', error);
+      res.status(500).json({
+        success: false,
+        error: 'Não foi possível salvar os dados públicos do Totem no servidor.',
+      });
+    }
+  }
+);
+
+app.get('/api/public/totem-concursos', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  let snapshot = lerSnapshotTotemDisco();
+  if (!snapshot) {
+    snapshot = await tentarLerTotemLiveGas();
+  }
+  if (!snapshot) {
+    res.json({
+      success: true,
+      publicado: false,
+      snapshot: null,
+    });
+    return;
+  }
+  res.json({
+    success: true,
+    publicado: true,
+    snapshot,
+  });
+});
 
 // Tratamento JSON para uploads acima do limite ou corpo malformado em /api/*
 app.use('/api', (err: { status?: number; type?: string; message?: string }, _req: Request, res: Response, next: express.NextFunction) => {

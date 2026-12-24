@@ -885,6 +885,147 @@ function doGet(e) {
       });
     }
 
+    if (action === 'PUBLIC_TOTEM_CONCURSOS') {
+      var mapaPub = carregarMapaPartes_(ss);
+      var candsRaw = lerColecaoInterna_(ss, 'candidatos', mapaPub);
+      var cargosRaw = lerColecaoInterna_(ss, 'cargos_vagas', mapaPub);
+      var cargoMap = {};
+      for (var ci = 0; ci < cargosRaw.length; ci++) {
+        var cg = cargosRaw[ci];
+        if (cg && cg.nome) cargoMap[String(cg.nome).trim().toLowerCase()] = cg;
+      }
+      var editaisMap = {};
+      var candsPub = [];
+      for (var j = 0; j < candsRaw.length; j++) {
+        var c = candsRaw[j];
+        var ed = String((c && c.editalCodigo) || '').trim();
+        var cgNome = String((c && c.cargoNome) || '').trim();
+        var nm = String((c && c.nome) || '').trim();
+        if (!ed || !cgNome || !nm) continue;
+        var st = String(c.status || 'habilitado');
+        var grupo = st === 'empossado'
+          ? 'empossado'
+          : (st === 'desistente' || st === 'nao_compareceu' || st === 'eliminado' || c.naoCompareceu)
+            ? 'desistente'
+            : (c.convocado || st === 'convocado' || st === 'compareceu' || st === 'documentacao_pendente' || st === 'apto_posse')
+              ? 'convocado'
+              : 'aguardando';
+        var cpfDigits = String(c.cpf || c.cpfMascarado || '').replace(/\\D/g, '');
+        var cpfParcial = cpfDigits.length === 11 ? '***.'.concat(cpfDigits.substring(3, 6), '.***-**') : undefined;
+        var itemPub = {
+          id: String(c.id || (ed + '_' + j)),
+          editalCodigo: ed,
+          cargoNome: cgNome,
+          nome: nm,
+          inscricao: c.inscricao ? String(c.inscricao).trim() : undefined,
+          cpfParcial: cpfParcial,
+          posicaoAmpla: Number(c.posicaoAmpla) > 0 ? Math.round(Number(c.posicaoAmpla)) : undefined,
+          posicaoCotaRacial: Number(c.posicaoCotaRacial) > 0 ? Math.round(Number(c.posicaoCotaRacial)) : undefined,
+          posicaoPcd: Number(c.posicaoPcd) > 0 ? Math.round(Number(c.posicaoPcd)) : undefined,
+          status: st,
+          statusLabel: st === 'empossado' ? 'Empossado / Contratado'
+            : st === 'convocado' ? 'Convocado'
+            : st === 'compareceu' ? 'Compareceu ao DRH'
+            : st === 'apto_posse' ? 'Apto para Posse'
+            : st === 'documentacao_pendente' ? 'Documentação em Análise'
+            : st === 'desistente' ? 'Desistente'
+            : st === 'nao_compareceu' ? 'Não Compareceu'
+            : 'Aguardando Convocação',
+          grupoSituacao: grupo,
+          convocado: Boolean(c.convocado || grupo === 'convocado' || grupo === 'empossado'),
+          tipoConvocacao: c.tipoConvocacao || 'nao_convocado',
+          numeracaoConvocacao: c.numeracaoConvocacao ? String(c.numeracaoConvocacao).trim() : undefined,
+          eventoComparecimento: c.eventoComparecimento ? String(c.eventoComparecimento).trim() : undefined,
+          secretariaDestino: c.secretariaDestino ? String(c.secretariaDestino).trim() : undefined,
+          portariaNomeacaoNumero: c.portariaNomeacaoNumero ? String(c.portariaNomeacaoNumero).trim() : undefined,
+          portariaNomeacaoData: c.portariaNomeacaoData ? String(c.portariaNomeacaoData).trim() : undefined,
+          desistenciaDecretoNumero: c.desistenciaDecretoNumero ? String(c.desistenciaDecretoNumero).trim() : undefined,
+          desistenciaDecretoData: c.desistenciaDecretoData ? String(c.desistenciaDecretoData).trim() : undefined
+        };
+        candsPub.push(itemPub);
+        if (!editaisMap[ed]) editaisMap[ed] = {};
+        if (!editaisMap[ed][cgNome]) {
+          var refCg = cargoMap[cgNome.toLowerCase()] || {};
+          editaisMap[ed][cgNome] = {
+            cargoNome: cgNome,
+            vagasPrevistas: Number(refCg.totalVagas) || 0,
+            vagasOcupadasCadastro: Number(refCg.vagasOcupadas) || 0,
+            totalAprovados: 0,
+            totalEmpossados: 0,
+            totalConvocadosAndamento: 0,
+            totalDesistentes: 0,
+            totalAguardando: 0,
+            ultimoChamadoAmpla: 0,
+            ultimoChamadoCota: 0,
+            ultimoChamadoPcd: 0,
+            saldoVagasEstimado: 0
+          };
+        }
+        var agg = editaisMap[ed][cgNome];
+        agg.totalAprovados += 1;
+        if (grupo === 'empossado') agg.totalEmpossados += 1;
+        else if (grupo === 'convocado') agg.totalConvocadosAndamento += 1;
+        else if (grupo === 'desistente') agg.totalDesistentes += 1;
+        else agg.totalAguardando += 1;
+        if (itemPub.convocado || grupo !== 'aguardando') {
+          if (itemPub.posicaoAmpla && itemPub.posicaoAmpla > agg.ultimoChamadoAmpla) agg.ultimoChamadoAmpla = itemPub.posicaoAmpla;
+          if (itemPub.posicaoCotaRacial && itemPub.posicaoCotaRacial > agg.ultimoChamadoCota) agg.ultimoChamadoCota = itemPub.posicaoCotaRacial;
+          if (itemPub.posicaoPcd && itemPub.posicaoPcd > agg.ultimoChamadoPcd) agg.ultimoChamadoPcd = itemPub.posicaoPcd;
+        }
+      }
+      var editaisList = [];
+      var edKeys = Object.keys(editaisMap);
+      for (var ek = 0; ek < edKeys.length; ek++) {
+        var edKey = edKeys[ek];
+        var cgKeys = Object.keys(editaisMap[edKey]);
+        var cgArr = [];
+        var sumAprov = 0, sumVagas = 0, sumEmp = 0, sumConv = 0, sumDes = 0, sumAg = 0;
+        for (var ck = 0; ck < cgKeys.length; ck++) {
+          var cr = editaisMap[edKey][cgKeys[ck]];
+          cr.saldoVagasEstimado = cr.vagasPrevistas > 0 ? Math.max(0, cr.vagasPrevistas - Math.max(cr.vagasOcupadasCadastro, cr.totalEmpossados)) : 0;
+          cgArr.push(cr);
+          sumAprov += cr.totalAprovados;
+          sumVagas += cr.vagasPrevistas;
+          sumEmp += cr.totalEmpossados;
+          sumConv += cr.totalConvocadosAndamento;
+          sumDes += cr.totalDesistentes;
+          sumAg += cr.totalAguardando;
+        }
+        editaisList.push({
+          editalCodigo: edKey,
+          tipoLabel: /pss|seletivo|^ps\\b/i.test(edKey) ? 'Processo Seletivo' : 'Concurso Público',
+          totalCargos: cgArr.length,
+          totalAprovados: sumAprov,
+          totalVagasPrevistas: sumVagas,
+          totalEmpossados: sumEmp,
+          totalConvocadosAndamento: sumConv,
+          totalDesistentes: sumDes,
+          totalAguardando: sumAg,
+          cargos: cgArr
+        });
+      }
+      return respostaJson_({
+        success: true,
+        snapshot: {
+          versao: '1.0',
+          atualizadoEm: agoraIso_(),
+          origem: 'planilha_live',
+          editais: editaisList,
+          candidatos: candsPub,
+          resumoGeral: {
+            totalEditais: editaisList.length,
+            totalCargos: editaisList.reduce(function (a, b) { return a + b.totalCargos; }, 0),
+            totalAprovados: candsPub.length,
+            totalVagasPrevistas: editaisList.reduce(function (a, b) { return a + b.totalVagasPrevistas; }, 0),
+            totalEmpossados: editaisList.reduce(function (a, b) { return a + b.totalEmpossados; }, 0),
+            totalConvocadosAndamento: editaisList.reduce(function (a, b) { return a + b.totalConvocadosAndamento; }, 0),
+            totalDesistentes: editaisList.reduce(function (a, b) { return a + b.totalDesistentes; }, 0),
+            totalAguardando: editaisList.reduce(function (a, b) { return a + b.totalAguardando; }, 0)
+          }
+        }
+      });
+    }
+
     var sess = exigirSessao({ token: params.token });
 
     if (action === 'GET_ALL') {

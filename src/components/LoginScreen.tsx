@@ -8,6 +8,7 @@ import {
   FileCheck2,
   KeyRound,
   Loader2,
+  MonitorSmartphone,
   Scale,
   ShieldCheck,
   UserPlus,
@@ -23,7 +24,7 @@ import {
 import { BRASAO_PMRC_URL } from '../services/templatesCatalog.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 
-export function LoginScreen() {
+export function LoginScreen({ onAbrirTotemPublico }: { onAbrirTotemPublico?: () => void }) {
   const [matricula, setMatricula] = useState('');
   const [senha, setSenha] = useState('');
   const [mostrarSenha, setMostrarSenha] = useState(false);
@@ -304,7 +305,20 @@ export function LoginScreen() {
             <PWAInstallButton />
           </div>
 
-          <div className="mt-6 pt-5 border-t border-slate-200 text-xs text-slate-500 leading-relaxed">
+          {onAbrirTotemPublico && (
+            <div className="mt-5 pt-4 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={onAbrirTotemPublico}
+                className="w-full min-h-[42px] px-4 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold rounded-lg inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <MonitorSmartphone className="w-4 h-4 text-blue-900 shrink-0" />
+                <span>Consulta Pública de Concursos (Totem 49&quot;)</span>
+              </button>
+            </div>
+          )}
+
+          <div className="mt-5 pt-4 border-t border-slate-200 text-xs text-slate-500 leading-relaxed">
             Sessão protegida com bloqueio automático por inatividade para computadores
             compartilhados · Conformidade LGPD (Lei nº 13.709/2018).
           </div>

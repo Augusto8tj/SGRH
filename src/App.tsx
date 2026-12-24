@@ -32,9 +32,23 @@ import { EstagiosPage } from './pages/EstagiosPage.tsx';
 import { ApenadosPage } from './pages/ApenadosPage.tsx';
 import { ImportadorPage } from './pages/ImportadorPage.tsx';
 import { ConfiguracoesPage, type ConfiguracoesSubtab } from './pages/ConfiguracoesPage.tsx';
+import { TotemPublicoPage } from './pages/TotemPublicoPage.tsx';
 import type { CentralDocumentosIntent } from './services/pmrcPdfPrimitives.ts';
 
-function SgrhApplication() {
+function detectarRotaTotem(): { ativo: boolean; preview: boolean } {
+  if (typeof window === 'undefined') return { ativo: false, preview: false };
+  const pathname = window.location.pathname || '';
+  const search = new URLSearchParams(window.location.search || '');
+  const hash = (window.location.hash || '').toLowerCase();
+  const ativo =
+    /^\/totem(\/|$)/i.test(pathname) ||
+    search.get('modo')?.toLowerCase() === 'totem' ||
+    hash.startsWith('#/totem');
+  const preview = search.get('preview') === '1';
+  return { ativo, preview };
+}
+
+function SgrhApplication({ onAbrirTotemPreview }: { onAbrirTotemPreview: () => void }) {
   const [session, setSession] = useState<GasSessionState>(() => getSessionState());
   const [activeSection, setActiveSection] = useState<NavSectionId>('dashboard');
   const [guiaOpen, setGuiaOpen] = useState(false);
@@ -234,7 +248,7 @@ function SgrhApplication() {
   }
 
   if (!autenticado || !perfil) {
-    return <LoginScreen />;
+    return <LoginScreen onAbrirTotemPublico={onAbrirTotemPreview} />;
   }
 
   if (!perfil.ativo) {
@@ -387,6 +401,7 @@ function SgrhApplication() {
           {safeSection === 'concursos' && (
             <ConcursosPage
               onAbrirCentralDocumentos={handleAbrirCentralDocumentos}
+              onAbrirTotemPreview={onAbrirTotemPreview}
               onNotify={handleNotify}
               onContextSummary={setScreenSummary}
             />
@@ -482,11 +497,48 @@ function SgrhApplication() {
 }
 
 export default function App() {
+  const [rotaTotem, setRotaTotem] = useState<{ ativo: boolean; preview: boolean }>(() =>
+    detectarRotaTotem()
+  );
+
+  useEffect(() => {
+    const atualizarRota = () => setRotaTotem(detectarRotaTotem());
+    window.addEventListener('popstate', atualizarRota);
+    window.addEventListener('hashchange', atualizarRota);
+    return () => {
+      window.removeEventListener('popstate', atualizarRota);
+      window.removeEventListener('hashchange', atualizarRota);
+    };
+  }, []);
+
+  const abrirTotemPreview = useCallback(() => {
+    window.history.pushState({}, '', '/totem?preview=1');
+    setRotaTotem({ ativo: true, preview: true });
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const sairTotemPreview = useCallback(() => {
+    window.history.pushState({}, '', '/');
+    setRotaTotem({ ativo: false, preview: false });
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  if (rotaTotem.ativo) {
+    return (
+      <ErrorBoundary>
+        <TotemPublicoPage
+          isPreview={rotaTotem.preview}
+          onSairPreview={rotaTotem.preview ? sairTotemPreview : undefined}
+        />
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
       <ThemeProvider>
         <DrivePhotosProvider>
-          <SgrhApplication />
+          <SgrhApplication onAbrirTotemPreview={abrirTotemPreview} />
           <OfflineIndicator />
         </DrivePhotosProvider>
       </ThemeProvider>
